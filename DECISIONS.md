@@ -112,9 +112,19 @@ deleted, and `INTEGRATION_MAP.md` §2.2 keeps the verb `defer` against each one.
 - **Per milestone, before the checkpoint:** add the slow git/subprocess tier **and** `guardian demo
   run all` for S1-S14 in full. Red blocks the milestone.
 
-*Plan deviation: rule 7 asks for S1-S14 green after every commit; measured at I0 that tier costs
-~16 min, so it moves to the milestone gate. The intent - no silent regression reaches a checkpoint -
-is preserved.*
+*Plan deviation: rule 7 asks for S1-S14 green after every commit; measured at I0 the pytest slow
+tier costs ~16 min, so it moves to the milestone gate. The intent - no silent regression reaches a
+checkpoint - is preserved.*
+
+**D-I1-03a - open offer, not yet taken: S1-S14 could run per commit after all.** Measured after
+Q3 was answered: `guardian demo run all` runs all 14 scenarios, 60/60 checks, in **125 s** (S13
+crash_safety 55.8 s dominates; nine scenarios finish under 1.5 s). The ~16 min belongs to the
+*pytest* slow tier (cleanup 136 s, publish 229 s, apply_crash 122 s, cleanup_crash 376 s), which
+overlaps S10-S13 in coverage. So the gate named by rule 7 is cheap and the expensive tier is the
+one rule 7 does not name. A tighter gate - `pytest -m "unit or fixtures"` **plus**
+`guardian demo run all` per commit, ~170 s, with only the pytest slow tier left to the milestone -
+would satisfy rule 7 almost literally. **`D-I1-03` stands as the user decided it**; this is recorded
+as an offer and flagged in `checkpoints/I0.md`, to be taken only if the user says so.
 
 **D-I1-04 - `fixtures/meta.json` is imported with a fake key.** (answers Q4, confirms `D-I0-02`)
 The real environment client api_key is replaced with `fs_test_FAKE_0000` on import. The I2

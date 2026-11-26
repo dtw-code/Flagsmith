@@ -122,6 +122,9 @@ The four answers, because I1 depends on all of them:
   registered but parametrises six (S1, S4, S5, S6, S7, S9); the other eight run only under
   `guardian demo run all`, which no pytest file calls (`D-I1-05`). The milestone gate must call the
   runner itself.
+- **`guardian demo run all` is cheap: 14/14 PASS, 60 checks, 125 s** (S13 crash_safety 55.8 s
+  dominates; nine scenarios are under 1.5 s). The ~16 min belongs to the *pytest* slow tier, which
+  rule 7 never names. Hence the standing offer `D-I1-03a` to run S1–S14 per commit too.
 - **Phase 2b's layout is flat**, not the plan's §5 nested layout. There is no `mapping.py`,
   `models.py`, `llm.py` or `graphs/` package to copy (`V1`).
 - **Raw Flagsmith field names are in 14 Phase 2b modules** (~76 uses), `stats.py` among them with
