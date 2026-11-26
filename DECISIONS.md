@@ -257,3 +257,28 @@ entirely - it appears in no I0 timing table, so the I0 figure of "406 tests" was
 `tests/test_sandbox.py` is marked `fixtures`, not `sandbox`, because the sandbox adapters are tested
 against a stub of the real server (`D-2B-37`) and need no credentials; the `sandbox` and `live` sets
 are deliberately empty until I4 and I6.
+
+**D-I1-09 - Two INTEGRATION_MAP verbs were wrong, found by reading the modules before moving
+them.** Both were written at I0 from the module *names*; reading the code reversed them.
+`guardian/verdicts.py` holds no verdict types - it is the renderer behind `guardian verdicts` and
+`verdicts-detail` (`dummy_steps`, `real_evidence`, `table`, `render`, `detail`), a view over
+`stats`. Folding it into `stats.py` as the map said would put presentation inside the decision
+engine, which rule 3 keeps clean, so it is retargeted at `report.py` in I3 and left alone in I1.
+`guardian/shapes.py` holds no data models either: `shape()` and `diff()` reduce a payload to its key
+structure for the contract and drift checks (`doctor --live --check-drift`). Merging it into
+`models.py` would mix "our types" with "the shape of their payloads", so it keeps its own module and
+`models.py` is built from Mini-Graph 1's `state.py` alone. Lesson for the remaining milestones:
+read the module before trusting a verb in the map, which is what I0 said in the first place ("where
+the code differs, the code is the truth").
+
+**D-I1-10 - The slow tier runs at `-n 4 --dist loadfile`, not `-n 8`.** `D-I1-07` measured `-n 8`
+at 296 s over 108 tests, green - but that run did not include `tests/test_proposal_crash.py`, which
+`D-I1-08` then revealed had been missed. With all six slow files (126 tests), `-n 8` failed:
+`test_apply_crash.py::test_kill_at_every_boundary_then_resume_live[request_approval:after]` died on
+`TimeoutExpired`. It is **not** a logic failure - run alone, that test's 18 cases pass in 185 s. It
+is contention: both crash files spawn child processes with a hard `timeout=120`, so eight workers
+each spawning children oversubscribe the box and a child misses its 120 s window.
+**Resolution:** fewer workers and file-level grouping (`-n 4 --dist loadfile`), so the two heavy
+crash files each own a worker and the concurrent child count stays near the core count. The
+alternative - raising the test's 120 s timeout - would be editing a regression test to make it pass,
+which rule 7 forbids without justification, and would hide real slowness. No test was changed.

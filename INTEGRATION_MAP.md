@@ -78,14 +78,14 @@ Tiers come from the measured suite (§4) and drive **when** a module is imported
 | --- | --- | --- | --- | --- | --- |
 | `guardian/stats.py` | 348 | A | keep | `guardian/stats.py` | Verdict ladder. **52 tests green.** No threshold literals (AST test, 2b D14). Raw-key reads must move out (V2) |
 | `guardian/policy.py` | 191 | A | keep | `guardian/policy.py` | **17 tests green.** Gains the §6 keys and `policy_version: 3` in I5 |
-| `guardian/verdicts.py` | 78 | A | merge | `guardian/stats.py` | Verdict enum/ladder types; fold in next to stats |
+| `guardian/verdicts.py` | 78 | A | ~~merge into `stats.py`~~ → **defer to `report.py` (I3)** | `guardian/report.py` | **Corrected at I1 by reading it.** It holds no verdict types: it is the *renderer* for `guardian verdicts` / `verdicts-detail` (`dummy_steps`, `real_evidence`, `table`, `render`, `detail`). It is a view over `stats`, so folding it into `stats.py` would put presentation inside the decision engine. It belongs with the read-only reporting surface, which `report.py` becomes in I3. Left where it is in I1 |
 | `guardian/approvals.py` | 134 | A | keep | `guardian/approvals.py` | HMAC mint/verify. **12 tests green** |
 | `guardian/store/{db,audit}.py`, `schema.sql` | 377 | A | keep | `guardian/store/` | Append-only triggers, hash chain. **20 tests green**, `audit verify` passes |
 | `guardian/gateway.py` | 303 | A | merge | `guardian/gateway/core.py` | Write path **byte-for-byte**; Mini1 read behaviours added. **40 tests green** |
 | `guardian/sources.py` | 202 | A | merge | `guardian/sources/{base,fixture}.py` | `ResultsSource` seam + `FixtureResultsSource`. **16 tests green**. `McpResultsSource` is I3 |
 | `guardian/toolpolicy.py` | 57 | A | keep | `guardian/gateway/toolpolicy.py` | Read/write gating (2b D2, D19) |
 | `guardian/redact.py` | 60 | A | keep | `guardian/gateway/redact.py` | One redactor; fed by the I2 credential broker |
-| `guardian/shapes.py` | 46 | A | merge | `guardian/models.py` | Merge with Mini1 `state.py` |
+| `guardian/shapes.py` | 46 | A | ~~merge into `models.py`~~ → **keep** | `guardian/shapes.py` | **Corrected at I1 by reading it.** Not data models: `shape()` and `diff()` reduce a payload to its key structure for the contract and **drift** checks (`doctor --live --check-drift`, I3). Merging it into `models.py` would confuse "our types" with "the shape of their payloads". Stays its own module; `models.py` is built from Mini-Graph 1's `state.py` alone |
 | `guardian/mgmt_routes.py` | 26 | A | keep | `guardian/gateway/mgmt_api.py` | The `ALLOWED` route list (2b D7); the S4 `complete/` route lives here |
 | `guardian/monitor_graph.py` | 316 | B | merge | `guardian/graphs/monitor.py` | **37 tests green / 10 s.** Absorbs Mini1's node names + "errors never fatal" |
 | `guardian/proposal_graph.py` | 618 | B | keep | `guardian/graphs/proposal.py` | P1–P13. **29 tests green / 12 s** (plus `test_apply` 21 / 10 s) |
