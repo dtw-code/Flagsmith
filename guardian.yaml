@@ -12,10 +12,10 @@ flagsmith:
     name: Development
   target_environments: []
 github:
-  repo: dtw-code
-  default_branch: ''
+  repo: dtw-code/Flagsmith_dummy
+  default_branch: main
   auth: token
-target_repo_path: fixtures/demo_app
+target_repo_path: C:/Users/KIIT/Desktop/AI_Proj/Flagsmith_dummy_app
 llm:
   enabled: false
   narrator_model: ''

@@ -793,3 +793,40 @@ The default stays the opposite: a person drives the gate, and `guardian review` 
 a winner and inventing results would corrupt the one thing the system exists to judge (`D-I7-04`). The rollout path
 stays covered by the fixture suite, the stub-server tests (including the `rollout_variant` option-id body) and the
 sandbox. Record it as "rollback proven live, rollout proven against a stub" rather than claiming both.
+
+## I9
+
+`D-I9-01` **The real cleanup target is `dtw-code/Flagsmith_dummy`** at `C:/Users/KIIT/Desktop/AI_Proj/Flagsmith_dummy_app`
+- the Streamlit app that has been feeding events to Flagsmith. The user chose it over the demo app when told that
+`fixtures/demo_app` only references `checkout_cta`, so a cleanup for 661's flag would have found nothing there.
+`guardian.yaml` now names it (`target_repo_path`, `github.repo`, `default_branch: main`).
+
+`D-I9-02` **The live runtime gained the cleanup wiring** (`repo_path`, its own `worktree_root`, `cleanup_dir`, coder,
+GitHub) - it was read-only through I8, so `guardian cleanup --live` had no repository at all. The git and gh backends
+are added **only in live mode**, so I8's guarantee holds exactly as written: a dry run has no write backend of any
+kind. Asserted now through `app.build_runtime`, not just a hand-built gateway. GitHub stays `FakeGithub` unless
+`GITHUB_MODE=real`, and nothing can push without an A3 token regardless.
+
+`D-I9-03` **`guardian setup --only llm` was inert for the coder.** `OpenRouterCoder` only ever read `LLM_MODEL_CODER`
+and `ALLOW_SOURCE_TO_LLM` from the environment, so the model id and the `llm_for_code` consent that setup wrote into
+`guardian.yaml` were ignored. `app.build_coder` now builds it from the config plus the broker's key, and the coder
+takes an explicit `consent` argument; the environment variables remain one-off overrides.
+
+`D-I9-04` **A target repo with no tests can never pass cleanup verification, and that is correct.**
+`Flagsmith_dummy_app` had none, so `pytest` exited 5 and `cleanup.compare` reported `tests_error`
+("the test run did not complete"). Rather than weaken the guard, tests were written for the flag-gated behaviour:
+`get_effective_success_rate` is extracted from `app.py` by AST and executed on its own, because importing the module
+runs Streamlit and evaluates live experiment flags. They are in two deliberate groups - invariants that must survive
+the cleanup (the control path is the identity, an unknown variation behaves as control, `track_event` survives) and
+the `high_failure` arm that a correct cleanup must delete along with its tests. Baseline: lint rc=0, 12 passed.
+
+`D-I9-05` **There are two different `cleanup.yaml` schemas and only one is read.** `cleanup.Config.load` reads
+`<target repo>/cleanup.yaml` (`sdk_calls`, `exclude`, `keep_patterns`, `window_lines`, `max_changed_lines`,
+`commands`), while `guardian setup` writes a *different* shape to the project root (`repo_path`, `language_pack`,
+`limits`, `llm_allowlist`) that nothing loads. The per-repo file is the real one and now exists in the target repo,
+with no `build` command on purpose: importing `app.py` would make live Flagsmith calls. Reconcile the setup writer
+at I12; it is a documentation bug, not a safety one.
+
+`D-I9-06` **`flags stale` now takes `--live`/`--replay`** like the other commands. It read the fixture database, so it
+silently reported nothing for live proposals. Against the real repo it correctly reports
+`STALE payment_failure_guard prop_1355fb3f53ee VERIFIED local_hits=4`.

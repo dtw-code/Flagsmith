@@ -94,15 +94,20 @@ class OpenRouterCoder:
     """The real model through OpenRouter. Refuses to run unless a model id is set AND sending source to the provider was
     allowed explicitly (ALLOW_SOURCE_TO_LLM=1): open question 5 of the slice plan is not answered yet."""
 
-    def __init__(self, model: str | None = None, api_key: str | None = None, base_url: str | None = None, post=None):
+    def __init__(self, model: str | None = None, api_key: str | None = None, base_url: str | None = None, post=None,
+                 consent: bool | None = None):
         self.model = model or os.environ.get("LLM_MODEL_CODER", "")
         self.key = api_key or os.environ.get("OPENROUTER_API_KEY", "")
         self.base = (base_url or os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")).rstrip("/")
         self._post = post
         if not self.model or not self.key:
             raise NoScript("LLM_MODEL_CODER and OPENROUTER_API_KEY must be set to use the real coder")
-        if os.environ.get("ALLOW_SOURCE_TO_LLM") != "1":
-            raise NoScript("sending source files to the model provider is not allowed (set ALLOW_SOURCE_TO_LLM=1 once you agree)")
+        # `consent` lets guardian.yaml's `llm_for_code` drive this, so the answer given to `guardian setup` is the one
+        # that counts; the environment variable remains the override for a one-off run (I9).
+        allowed = consent if consent is not None else os.environ.get("ALLOW_SOURCE_TO_LLM") == "1"
+        if not allowed:
+            raise NoScript("sending source files to the model provider is not allowed "
+                           "(run `guardian setup --only llm` and consent, or set ALLOW_SOURCE_TO_LLM=1 for one run)")
 
     def edits(self, job: dict, files: dict[str, str], feedback: list[str] | None) -> list[dict]:
         shown = {p: t for p, t in files.items() if p in job["reference_files"]}        # only files that contain a reference

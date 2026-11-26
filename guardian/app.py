@@ -121,6 +121,23 @@ def db_path() -> str:
     return ".guardian/guardian.db"
 
 
+def build_coder(cfg, broker, *, channel=None):
+    """The real coder when `guardian setup --only llm` configured one and consent was given, else the scripted one.
+
+    `CODER=openrouter` stays an explicit override. The model id comes from `guardian.yaml` (the coder itself only ever
+    read `LLM_MODEL_CODER`, so what setup wrote was being ignored) and the key from the broker, never from a plan.
+    """
+    forced = os.environ.get("CODER") == "openrouter"
+    configured = bool(cfg.llm.enabled and cfg.llm.coder_model)
+    if not (forced or configured):
+        return ScriptedCoder()
+    key = broker.optional("OPENROUTER_API_KEY", "write cleanup edits")
+    if not key:
+        return ScriptedCoder()
+    return OpenRouterCoder(model=os.environ.get("LLM_MODEL_CODER") or cfg.llm.coder_model, api_key=key,
+                           consent=True if forced and os.environ.get("ALLOW_SOURCE_TO_LLM") == "1" else cfg.llm.llm_for_code)
+
+
 def _replay_now(directory: str) -> str:
     """Just after the recorded results' as_of, so the staleness gate (D-I5-04) judges the recording as fresh."""
     import json
@@ -204,6 +221,24 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
     gw = Gateway(policy=policy, conn=conn, tools={t["name"]: t for t in doctor.load_tools()}, results_source=source,
                  backends=backends, mode=mode, hmac_secret=broker.optional("APPROVAL_HMAC_SECRET", "mint approval tokens"),
                  redactor=redactor, env_keys=env_keys)
+    # Cleanup wiring (I9): the live target repository, a worktree root of its own, and the coder. GitHub stays fake
+    # unless GITHUB_MODE=real, and nothing can push anyway without an A3 approval token.
+    repo = os.environ.get("TARGET_REPO_PATH") or cfg.target_repo_path or None
+    github = FakeGithub(os.environ.get("FAKE_GITHUB_PATH", FAKE_GITHUB_FILE), os.environ.get("FAKE_REMOTE_PATH", FAKE_REMOTE))
+    if os.environ.get("GITHUB_MODE") == "real":
+        try:
+            github = RealGithub(os.environ.get("GITHUB_REPO") or cfg.github.repo,
+                                broker.require("GITHUB_TOKEN", "push a branch and open a pull request"))
+        except GithubError as e:
+            raise NotWired(str(e)) from e
+    worktree_root = os.environ.get("WORKTREE_ROOT", ".guardian/live_worktrees")
+    if mode == "live":                      # dry_run keeps its I8 guarantee: no write backend of any kind exists
+        gw.backends.setdefault("git", GitBackend(worktree_root, github.remote_url,
+                                                 broker.optional("GITHUB_TOKEN", "git push")
+                                                 if os.environ.get("GITHUB_MODE") == "real" else None))
+        gw.backends.setdefault("gh", GhBackend(github))
     return Runtime(policy=policy, conn=conn, gateway=gw, channel=channel or CliChannel(), source=source,
                    evidence_dir=Path(".guardian/evidence"), advance_clock=False, wait_between_cycles=True,
-                   max_cycles=max_cycles, prober=prober, **extra)
+                   max_cycles=max_cycles, prober=prober, repo_path=repo, worktree_root=worktree_root,
+                   cleanup_dir=os.environ.get("CLEANUP_DIR", ".guardian/live_cleanup"),
+                   github=github, coder=build_coder(cfg, broker, channel=channel), **extra)

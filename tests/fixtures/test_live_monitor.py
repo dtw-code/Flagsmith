@@ -93,6 +93,17 @@ def test_a_dry_run_has_no_write_backend_at_all(tmp_path):
     assert rt.gateway.mode == "dry_run" and rt.gateway.backends == {} and rt.prober is None
 
 
+def test_the_real_dry_run_runtime_also_has_no_write_backend(monkeypatch, tmp_path):
+    """The same property through `app.build_runtime`, which I9 gave git and gh backends for cleanup (`D-I9-02`)."""
+    from guardian import app
+    monkeypatch.setenv("RESULTS_SOURCE", "mcp")
+    monkeypatch.setenv("GUARDIAN_MODE", "dry_run")
+    monkeypatch.setenv("GUARDIAN_REPLAY_DIR", str(REAL.parent / "replay_661"))
+    monkeypatch.setenv("GUARDIAN_DB_PATH", str(tmp_path / "x.db"))
+    rt = app.build_runtime()
+    assert rt.gateway.backends == {} and rt.prober is None
+
+
 def test_an_unknown_mode_is_refused(monkeypatch, tmp_path):
     from guardian import app
     monkeypatch.setenv("RESULTS_SOURCE", "mcp")
