@@ -8,7 +8,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from guardian import toolpolicy as tp
+from guardian.gateway import toolpolicy as tp
 load_dotenv()
 KEY = os.environ["FLAGSMITH_API_KEY"]; URL = os.environ["FLAGSMITH_MCP_URL"]
 PROD_MARKERS = ("119157", "PHdJeihFuN7pb3DwibkJof")

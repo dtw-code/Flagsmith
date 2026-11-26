@@ -26,7 +26,12 @@ severe_requires_ci_below_zero: true
 severe_min_relative_worsening: 0.25     # placeholder
 guardrail_warn_win_probability_max: 0.20
 
-# S3 UNVERIFIED: is chance_to_win in the metric's good direction, or P(metric higher)?
+# S3 SETTLED at I4 against live experiment 661 (decrease metric, deliberately bad variant):
+# the variant's failure rate was higher (85.04% vs 49.58%, lift +0.7153, interval excluding
+# zero) and Flagsmith reported chance_to_win = 0.0000. P(metric higher) would be ~1, so the
+# probability is about the variant being BETTER. Do not change this without new live evidence;
+# `metric_higher` is contradicted by that payload and gate G5 refuses it (tests/fixtures/
+# test_s3_semantics.py). NOTE: `lift` is NOT good-direction - it is the raw relative change.
 win_probability_semantics: good_direction
 
 # declared by a person, never inferred from names. Ceilings are placeholders you confirm.

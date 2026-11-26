@@ -54,7 +54,7 @@ class Policy:
     guardrail_warn_win_probability_max: float = 0.20
     metrics: dict[str, MetricPolicy] = field(default_factory=dict)
     primary_metric_map: dict[str, str] = field(default_factory=dict)
-    win_probability_semantics: str = "good_direction"   # good_direction | metric_higher (S3, UNVERIFIED)
+    win_probability_semantics: str = "good_direction"   # S3 SETTLED at I4 by live exp 661; see policy.yaml
     # confirmation and autonomy
     confirmation_cycles: int = 1
     poll_interval_seconds: int = 300

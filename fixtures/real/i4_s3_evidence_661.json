@@ -1,0 +1,145 @@
+{
+  "experiment": {
+    "id": 661,
+    "feature": {
+      "id": 305596,
+      "name": "payment_failure_guard",
+      "type": "MULTIVARIATE",
+      "initial_value": "control",
+      "multivariate_options": [
+        {
+          "id": 37284,
+          "uuid": "b01f937d-3dcf-4c54-95a2-404da32e655a",
+          "type": "unicode",
+          "integer_value": null,
+          "string_value": "high_failure",
+          "boolean_value": null,
+          "default_percentage_allocation": 0.0,
+          "key": "Variant_1"
+        }
+      ]
+    },
+    "name": "Guardian Payment Failure Test",
+    "hypothesis": "Better for testing",
+    "status": "running",
+    "metrics": [
+      {
+        "id": 741,
+        "metric": 381,
+        "metric_name": "Payment Failure Rate",
+        "aggregation": "occurrence",
+        "direction": "down",
+        "expected_direction": "decrease",
+        "created_at": "2026-11-26T13:53:57.311140Z"
+      }
+    ],
+    "experiment_rollout": {
+      "enabled": true,
+      "rollout_percentage": 100.0,
+      "feature_state_value": {
+        "type": "string",
+        "value": "control"
+      },
+      "multivariate_feature_state_values": [
+        {
+          "multivariate_feature_option": 37284,
+          "percentage_allocation": 50.0
+        }
+      ],
+      "audience": {
+        "match": "any",
+        "segments": []
+      }
+    },
+    "created_at": "2026-11-26T13:53:57.309129Z",
+    "updated_at": "2026-11-26T13:53:58.148086Z",
+    "started_at": "2026-11-26T13:53:58.145738Z",
+    "ended_at": null,
+    "rollout_decision": null,
+    "rollout_variant": null
+  },
+  "results": {
+    "results": {
+      "as_of": "2026-11-26T13:59:00.906420Z",
+      "last_error_at": null,
+      "refresh_requested_at": "2026-11-26T13:59:00.691399Z",
+      "payload": {
+        "metrics": [
+          {
+            "variants": {
+              "control": {
+                "n": 236,
+                "sum": 117.0,
+                "sum_squares": 117.0
+              },
+              "Variant_1": {
+                "n": 254,
+                "sum": 216.0,
+                "sum_squares": 216.0
+              }
+            },
+            "inference": {
+              "Variant_1": {
+                "lift": 0.7153240460327075,
+                "ci_low": 0.47704054613744484,
+                "ci_high": 0.9536075459279701,
+                "chance_to_win": 2.0049186755244364e-09
+              }
+            },
+            "metric_id": 381,
+            "conversions_timeseries": {
+              "points": [
+                {
+                  "bucket": "2026-11-26T13:00:00+00:00",
+                  "converted_identities": {
+                    "control": 117,
+                    "Variant_1": 216
+                  }
+                }
+              ],
+              "granularity": "hour"
+            }
+          }
+        ],
+        "srm_p_value": null,
+        "exposures_timeseries": {
+          "points": [
+            {
+              "bucket": "2026-11-26T13:00:00+00:00",
+              "new_identities": {
+                "control": 236,
+                "Variant_1": 254
+              }
+            }
+          ],
+          "granularity": "hour"
+        }
+      },
+      "is_final": false
+    }
+  },
+  "exposures": {
+    "exposures": {
+      "as_of": "2026-11-26T13:59:00.827601Z",
+      "last_error_at": null,
+      "refresh_requested_at": "2026-11-26T13:59:00.629028Z",
+      "payload": {
+        "timeseries": {
+          "points": [
+            {
+              "bucket": "2026-11-26T13:00:00+00:00",
+              "new_identities": {
+                "control": 236,
+                "Variant_1": 254
+              }
+            }
+          ],
+          "granularity": "hour"
+        },
+        "excluded_identities": 0
+      },
+      "is_final": false
+    }
+  },
+  "now": "2026-11-26T14:05:09.284165+00:00"
+}

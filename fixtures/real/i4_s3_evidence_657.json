@@ -1,0 +1,145 @@
+{
+  "experiment": {
+    "id": 657,
+    "feature": {
+      "id": 305586,
+      "name": "parity_check",
+      "type": "MULTIVARIATE",
+      "initial_value": "control",
+      "multivariate_options": [
+        {
+          "id": 37281,
+          "uuid": "ae2bf413-c301-457e-8daa-5db45422373f",
+          "type": "unicode",
+          "integer_value": null,
+          "string_value": "treatment",
+          "boolean_value": null,
+          "default_percentage_allocation": 0.0,
+          "key": "Variant_1"
+        }
+      ]
+    },
+    "name": "Parity Check A/A Test",
+    "hypothesis": "Good the better",
+    "status": "running",
+    "metrics": [
+      {
+        "id": 736,
+        "metric": 643,
+        "metric_name": "parity_payment_success",
+        "aggregation": "occurrence",
+        "direction": "up",
+        "expected_direction": "increase",
+        "created_at": "2026-11-26T13:43:57.671310Z"
+      }
+    ],
+    "experiment_rollout": {
+      "enabled": true,
+      "rollout_percentage": 100.0,
+      "feature_state_value": {
+        "type": "string",
+        "value": "control"
+      },
+      "multivariate_feature_state_values": [
+        {
+          "multivariate_feature_option": 37281,
+          "percentage_allocation": 50.0
+        }
+      ],
+      "audience": {
+        "match": "any",
+        "segments": []
+      }
+    },
+    "created_at": "2026-11-26T13:43:57.669037Z",
+    "updated_at": "2026-11-26T13:43:58.889301Z",
+    "started_at": "2026-11-26T13:43:58.883963Z",
+    "ended_at": null,
+    "rollout_decision": null,
+    "rollout_variant": null
+  },
+  "results": {
+    "results": {
+      "as_of": "2026-11-26T13:50:05.242935Z",
+      "last_error_at": null,
+      "refresh_requested_at": "2026-11-26T13:50:05.108482Z",
+      "payload": {
+        "metrics": [
+          {
+            "variants": {
+              "control": {
+                "n": 254,
+                "sum": 146.0,
+                "sum_squares": 146.0
+              },
+              "Variant_1": {
+                "n": 247,
+                "sum": 143.0,
+                "sum_squares": 143.0
+              }
+            },
+            "inference": {
+              "Variant_1": {
+                "lift": 0.007209805335256027,
+                "ci_low": -0.14416880332254184,
+                "ci_high": 0.1585884139930539,
+                "chance_to_win": 0.5371866295401496
+              }
+            },
+            "metric_id": 643,
+            "conversions_timeseries": {
+              "points": [
+                {
+                  "bucket": "2026-11-26T13:00:00+00:00",
+                  "converted_identities": {
+                    "control": 146,
+                    "Variant_1": 143
+                  }
+                }
+              ],
+              "granularity": "hour"
+            }
+          }
+        ],
+        "srm_p_value": null,
+        "exposures_timeseries": {
+          "points": [
+            {
+              "bucket": "2026-11-26T13:00:00+00:00",
+              "new_identities": {
+                "control": 254,
+                "Variant_1": 247
+              }
+            }
+          ],
+          "granularity": "hour"
+        }
+      },
+      "is_final": false
+    }
+  },
+  "exposures": {
+    "exposures": {
+      "as_of": "2026-11-26T13:50:05.044684Z",
+      "last_error_at": null,
+      "refresh_requested_at": "2026-11-26T13:50:04.970994Z",
+      "payload": {
+        "timeseries": {
+          "points": [
+            {
+              "bucket": "2026-11-26T13:00:00+00:00",
+              "new_identities": {
+                "control": 254,
+                "Variant_1": 247
+              }
+            }
+          ],
+          "granularity": "hour"
+        },
+        "excluded_identities": 0
+      },
+      "is_final": false
+    }
+  },
+  "now": "2026-11-26T14:05:09.284165+00:00"
+}

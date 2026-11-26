@@ -103,13 +103,65 @@ Pre-flight consequence: `list_feature_segments` and the version states show the 
 
 | # | Question | Milestone |
 | --- | --- | --- |
-| S3 | Is `chance_to_win` reported in the good direction? Gates policy `win_probability_semantics` and G5 | **I4** |
-| S9b | What is served in the seconds right after `complete/`? | I4 |
-| S10 | Segment / identity overrides listing | I4 |
+| ~~S3~~ | **SETTLED at I4** — yes, the good direction. See below | done |
+| S9b | What is served in the seconds right after `complete/`? | **I8** (needs a write; deferred from I4) |
+| ~~S10~~ | **SETTLED at I4** — segment overrides are listable and identifiable | done |
 | — | 429 and timeout behaviour never observed; the read gateway retries nothing below HTTP 500, so a 429 is not retried (INTEGRATION_MAP V7) | I4 |
 | — | Server-side `status` filter casing (docs say UPPER, payloads are lower); filtered client-side for now | I3 |
 | — | Variation `key` labels exist but cannot be set through the API | pre-flight check only, I7 |
 | — | Re-list the 54 tools and diff against the B1 list | I4 |
+
+## S3 SETTLED (I4, 2026-11-26): `chance_to_win` is in the metric's GOOD direction
+
+Two experiments were created in the Flagsmith UI for this, in project 55611 / Development, and
+driven to inference in both arms:
+
+| id | name | metric | direction | control | variant | lift | ci | chance_to_win |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 661 | Guardian Payment Failure Test | 381 Payment Failure Rate | **decrease** | n=236 sum=117 (49.58%) | n=254 sum=216 (**85.04%**) | **+0.7153** | [+0.4770, +0.9536] | **0.0000** |
+| 657 | Parity Check A/A Test | 643 parity_payment_success | increase | n=254 sum=146 (57.48%) | n=247 sum=143 (57.89%) | +0.0072 | [-0.1442, +0.1586] | 0.5372 |
+
+**The argument, in four numbers from 661.** The variant made the failure rate *worse* — 85.04%
+against 49.58% — on a metric whose good direction is **down**. The relative lift is **+0.7153** and
+its interval excludes zero, so the metric is unambiguously higher in the variant. Flagsmith reports
+`chance_to_win = 0.0000`. A `chance_to_win` meaning "probability the metric is higher" would have to
+be near **1**. It is **0**. Therefore `chance_to_win` is the probability that the variant is
+**better**, in the metric's own declared good direction. `win_probability_semantics: good_direction`
+is now set with evidence, and the UNVERIFIED markers it gated are cleared.
+
+**The second finding, which is the easier one to get wrong.** `lift` does **not** follow that
+convention. It is the **raw** relative change in the metric: positive means *higher*, not *better*.
+On a decrease metric the two fields therefore disagree in sign — here `lift` is +0.72 while
+`chance_to_win` is 0.00, both describing the same bad variant. Anything reading one of these without
+the metric's direction in hand will be wrong half the time. `stats.normalise` absorbs exactly this,
+and it is why it takes `sign` separately for the interval and for the probability.
+
+**G5 is a real guard, and this proves it.** Read the same payload as `metric_higher` and the
+interval (variant clearly worse) and the probability (now 1.0, variant clearly better) disagree
+about which way is better: gate G5 raises `direction_semantics` and the ladder lands on
+**DATA_UNTRUSTED**, taking the no-action branch rather than acting on a contradiction. So a
+mis-set policy fails closed instead of inverting every harm verdict. Both readings are pinned in
+`tests/fixtures/test_s3_semantics.py` against the recorded payloads
+(`fixtures/real/i4_s3_evidence_661.json`, `..._657.json`).
+
+**What the A/A test contributes.** 657 is an `increase` metric, so by construction it cannot settle
+S3 — both readings agree there, as at I3. Its job is the opposite: lift +0.0072 with
+`chance_to_win` 0.5372 shows the instrument sits near a coin flip at the null, which is what makes
+the 0.0000 in 661 a real signal rather than an artefact of how the traffic was generated. Under
+both semantics it reads INCONCLUSIVE with no G5 complaint.
+
+**Note on 657's metric id 643** (`parity_payment_success`): it is not in `policy.primary_metric_map`,
+so the verdict also carries `no_primary_metric`. That is expected — the map stays a placeholder
+until I5 — but it means a new metric needs a policy entry before the ladder can reach a WINNER on it.
+
+### Side finding: the Management API refuses identity listing to the master key
+
+`GET /api/v1/environments/{client_key}/identities/` returns **403**
+`{"detail":"You do not have permission to perform this action."}` with a valid `Api-Key` master
+key. So identities cannot be enumerated with the credential this project holds, and the simulator's
+own traffic cannot be confirmed from the API side. Consequence: `timestamp_unit` in
+`guardian/sim/traffic.py` stays **UNVERIFIED** (seconds by default, `--timestamp-unit milliseconds`
+available). It affects only the test instrument, never the decision path.
 
 ## Which environment key (settled at I2, from the recorded payload and a live run)
 
@@ -152,8 +204,8 @@ positive lift goes with `chance_to_win` > 0.5, negative lift with < 0.5. That co
 is higher") - give the **same** answer, because higher *is* better there. Only a `decrease` metric
 can distinguish them. Experiment 496 is exactly that case and would answer it, but its inference is
 not computed yet (control has 0 conversions, so there is nothing to infer from).
-`win_probability_semantics` therefore stays UNVERIFIED and G5 keeps the no-action branch, as
-planned. **I4 needs a `decrease` metric with enough traffic in both arms for inference to appear** -
+`win_probability_semantics` therefore stayed UNVERIFIED through I3 and G5 kept the no-action
+branch, as planned. **Superseded at I4** — see "S3 SETTLED" above; experiment 661 provided exactly this case. **I4 needs a `decrease` metric with enough traffic in both arms for inference to appear** -
 which is what the deliberately-bad-variant experiment is for.
 
 Also confirmed live: `excluded_identities` is present and 0 (not missing); `srm_p_value` is null on

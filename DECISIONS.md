@@ -609,3 +609,32 @@ override. Pre-flight should test those fields rather than match `segment_name`, 
 convention `experiment-<id>-rollout` identifies which experiment owns it. This closes the item left
 open in `D-2B-29`. The argument names are not in the tool's advertised schema - it declares no
 properties - so they were read off the server's own 400 response.
+
+`D-I4-04` **S3 settled: `chance_to_win` is in the metric's good direction.** Live experiment 661, a
+`decrease` metric with a variant whose failure rate is 85.04% against the control's 49.58% (lift
++0.7153, interval excluding zero), reports `chance_to_win = 0.0000`. P(metric higher) would be ~1.
+`win_probability_semantics: good_direction` is now evidence-backed; the UNVERIFIED markers in
+`policy.py` and `models.py` are cleared. Pinned by `tests/fixtures/test_s3_semantics.py` against
+recorded payloads, so a refactor cannot flip it silently.
+
+`D-I4-05` **`lift` is raw, `chance_to_win` is good-direction — deliberately kept apart.** They
+disagree in sign on every decrease metric. We do **not** normalise at the mapping boundary: `lift`
+is recorded exactly as Flagsmith reports it and `stats.normalise` applies `sign` at the point of
+decision. Reason: `evidence_hash` is taken over the raw evidence (`D-I3-02`), and a stored row that
+silently re-signed a reported number would make the audit trail unreproducible against the API.
+
+`D-I4-06` **A wrong semantics setting fails closed, and that is tested.** Reading 661 as
+`metric_higher` makes the interval and the probability disagree about which way is better; G5 raises
+`direction_semantics` and the verdict is DATA_UNTRUSTED, not an inverted harm call. Kept as a test
+rather than a runtime self-check: the contradiction is only detectable on a decrease metric with
+computed inference, so a startup assertion would pass vacuously on most data.
+
+`D-I4-07` **S9b deferred from I4 to I8.** "What is served in the seconds right after `complete/`"
+cannot be answered by a read: it needs an experiment completed against the live API, which is a
+write and needs an approval token (rule 2). I8 performs that write anyway, so the observation is
+recorded there instead of spending an approval on a spike.
+
+`D-I4-08` **`timestamp_unit` stays UNVERIFIED.** `GET /api/v1/environments/{key}/identities/`
+returns 403 to the master key, so the simulator's own events cannot be confirmed from the API side,
+and the events endpoint accepts a batch without echoing what it attributed. The unit stays a flag
+(`--timestamp-unit`), defaulting to seconds. It affects the test instrument only, never a verdict.

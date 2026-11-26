@@ -36,10 +36,12 @@ class ArmResult(BaseModel):
     total: float | None = None            # the metric's summed value ("sum")
     sum_squares: float | None = None
     metric_value: float | None = None     # total / n (a rate for 'occurrence'), derived
-    lift: float | None = None             # relative to control, as reported
+    # RAW relative change vs control: positive means the metric is HIGHER, not that the variant is
+    # better. On a decrease metric this is the opposite convention to `win_probability` below (I4).
+    lift: float | None = None
     ci_low: float | None = None
     ci_high: float | None = None
-    win_probability: float | None = None  # 'chance_to_win' as reported; direction is UNVERIFIED (S3)
+    win_probability: float | None = None  # 'chance_to_win'; reported in the metric's GOOD direction (S3, I4)
     raw: dict = Field(default_factory=dict)
 
     @property
