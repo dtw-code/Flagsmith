@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I5 complete** · 2026-11-26
+Last updated: **I6 complete** · 2026-11-26
 
 ---
 
@@ -88,8 +88,8 @@ nothing** — the contended resource is process creation, which is the very thin
 | **I3** | Live read path and `guardian report` | **Yes** | **DONE** - read live and verified against the UI by the user |
 | **I4** | Live spikes on a real seeded experiment | **Yes** | **DONE** - S3 settled, S10 settled, `guardian sim` built |
 | **I5** | Verdicts on live data, thresholds approved | **Yes** | **DONE** - thresholds approved, `verdicts --live` built |
-| I6 | Monitor graph live, read-only soak | no | **NEXT** |
-| I7 | Proposal graph to the gate on live evidence, dry run | **Yes** | not started |
+| I6 | Monitor graph live, read-only soak | no | **DONE** - 7-cycle soak clean, `watch --live` |
+| I7 | Proposal graph to the gate on live evidence, dry run | **Yes** | **NEXT** |
 | I8 | Real end experiment and traffic shift in the sandbox | **Yes** | not started |
 | I9 | Cleanup on the real target repo, no push | **Yes** | not started |
 | I10 | Real PR, `guardian finish`, flag deletion | **Yes** | not started |
@@ -98,7 +98,7 @@ nothing** — the contended resource is process creation, which is the very thin
 
 ## 5. Resume point — what to do next
 
-**Everything through I5 is done and reviewed. The next milestone is I6.** A new session needs
+**Everything through I6 is done. The next milestone is I7.** I6: `guardian watch --live` is read-only and ends with a soak check; event storage is OFF on Development (`D-I6-03`), so every live experiment reads DATA_UNTRUSTED and no live proposal exists yet - see `checkpoints/I6.md`. Say "continue to I7" and ignore the I6 section below. A new session needs
 nothing beyond this file: no extra context, no pasted output, no re-reading the sub-projects. Say
 "continue to I6" and follow §1's read-this-much rule.
 

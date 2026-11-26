@@ -675,3 +675,23 @@ reading is the same either way.
 `D-I5-05` **Only metric 381 is critical.** `criticality` drives priority and `alert`, not the
 verdict. A payment failure regression is the one case here that warrants paging; marking the
 success-rate goal metrics critical would alert on every payment experiment. Approved at I5.
+
+## I6
+
+`D-I6-01` **`RESULTS_SOURCE=mcp` builds a deliberately minimal runtime** (`app._build_live_runtime`):
+`McpResultsSource` over the real transport, a gateway with **no write backends**, a CLI channel, and
+its own database `.guardian/live.db` so live evaluations never mix with the fixture world's dummy
+experiment ids. `GUARDIAN_MODE=live` is refused there until I8 ("read-only until I8"), so a soak
+cannot write even by misconfiguration. Proposal creation (DB rows only) is allowed in dry_run.
+
+`D-I6-02` **`guardian watch --live` ends with `soak.check`**, which reads the run back from the
+database rather than trusting stdout: only read tools in the action log, at most one open proposal
+per experiment, no evaluation repeated on identical evidence, audit chain intact. Exit code 1 on any
+problem. There is no `--interval`: the policy's 300 s is the floor and the poll interval is part of
+the policy hash, so overriding it would change the hash and force re-evaluation.
+
+`D-I6-03` **Event ingestion can be switched off per environment.** `POST /api/v1/events/` on
+Development now answers `404 "This environment does not store events in Flagsmith."` (I6), so
+`guardian sim --send` can no longer refresh metric results here. Identity evaluation (the exposure
+half) still works. Not changed: enabling event storage is an environment setting, which is the
+person's call. Consequence: experiments stay `stale_results` -> DATA_UNTRUSTED in the soak.

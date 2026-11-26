@@ -38,8 +38,10 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
     cfg = load_config(root=ROOT)
     mode = os.environ.get("GUARDIAN_MODE", "dry_run")
     source_name = os.environ.get("RESULTS_SOURCE", policy.results_source)
+    if source_name == "mcp":
+        return _build_live_runtime(policy, cfg, mode, max_cycles=max_cycles, channel=channel)
     if source_name != "fixtures":
-        raise NotWired("RESULTS_SOURCE=mcp is wired in B6 (sandbox); use RESULTS_SOURCE=fixtures")
+        raise NotWired(f"RESULTS_SOURCE must be fixtures or mcp, got {source_name!r}")
     conn = db.open_db(os.environ.get("GUARDIAN_DB_PATH", ".guardian/guardian.db"))
     source = FixtureResultsSource(clock=FixtureClock(CLOCK_FILE))
     # The credential broker (plan section 7.2). Adapters get their secrets through it, so every
@@ -102,3 +104,41 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
                    evidence_dir=Path(".guardian/evidence"), advance_clock=advance_clock, wait_between_cycles=False,
                    max_cycles=max_cycles, prober=prober, repo_path=os.environ.get("TARGET_REPO_PATH", DEMO_REPO),
                    worktree_root=worktree_root, github=github, coder=OpenRouterCoder() if os.environ.get("CODER") == "openrouter" else ScriptedCoder(), **extra)
+
+
+
+LIVE_DB = ".guardian/live.db"
+
+
+def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None) -> Runtime:
+    """The monitor on live Flagsmith data, READ-ONLY (plan I6).
+
+    Deliberately minimal: a results source over the real MCP server and a gateway with no write
+    backend at all, so there is nothing a write could reach. `live` mode is refused here; the first
+    write path is I8, and it needs an approval token (rule 2). The database is its own file so
+    recorded live evaluations never mix with the fixture world's dummy experiment ids.
+    """
+    from .gateway.mcp_client import McpTransport, TransportError
+    from .sources.mcp import McpResultsSource
+
+    if mode != "dry_run":
+        raise NotWired("RESULTS_SOURCE=mcp is read-only until I8: run it with GUARDIAN_MODE=dry_run")
+    conn = db.open_db(os.environ.get("GUARDIAN_DB_PATH", LIVE_DB))
+    redactor = Redactor()
+    broker = Broker(store=SecretStore(path=ROOT / ".env"), redactor=redactor, conn=conn,
+                    channel=channel, interactive=is_interactive())
+    key = broker.require("FLAGSMITH_API_KEY", "read experiments for the live monitor")
+    try:
+        transport = McpTransport(os.environ.get("FLAGSMITH_MCP_URL", "") or cfg.flagsmith.mcp_url, key, redact=redactor.text)
+    except TransportError as e:
+        raise NotWired(f"could not reach the MCP server: {e}") from e
+    project = int(os.environ.get("GUARDIAN_PROJECT_ID", 0) or 0) or cfg.flagsmith.project_id
+    source = McpResultsSource(transport=transport, project_id=project)
+    secrets = [broker.optional(k, "redaction") or "" for k in ("OPENROUTER_API_KEY", "APPROVAL_HMAC_SECRET", "GITHUB_TOKEN")]
+    redactor.add(*[x for x in secrets if x])
+    gw = Gateway(policy=policy, conn=conn, tools={t["name"]: t for t in doctor.load_tools()}, results_source=source,
+                 backends={}, mode=mode, hmac_secret=broker.optional("APPROVAL_HMAC_SECRET", "mint approval tokens"),
+                 redactor=redactor, env_keys={})
+    return Runtime(policy=policy, conn=conn, gateway=gw, channel=channel or CliChannel(), source=source,
+                   evidence_dir=Path(".guardian/evidence"), advance_clock=False, wait_between_cycles=True,
+                   max_cycles=max_cycles)

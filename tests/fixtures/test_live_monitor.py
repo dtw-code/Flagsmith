@@ -1,0 +1,95 @@
+"""The monitor over `McpResultsSource` (plan I6), driven offline with the recorded payloads.
+
+What matters: the SAME graph runs on the live source, many cycles in a row produce no duplicate
+records, and nothing but reads reaches the action log.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from guardian import doctor, soak
+from guardian.channels.base import RecordingChannel
+from guardian.gateway import Gateway
+from guardian.gateway.mcp_client import FixtureTransport
+from guardian.gateway.redact import Redactor
+from guardian.graphs.monitor import Runtime, run_monitor
+from guardian.policy import load
+from guardian.sources.base import err
+from guardian.sources.mcp import McpResultsSource
+from guardian.store import db
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+REAL = ROOT / "fixtures" / "real"
+
+
+def _runtime(tmp_path, *, transport=None, cycles=3, mode="dry_run"):
+    policy = load(ROOT / "policy.yaml")
+    policy = replace(policy, max_results_age_minutes=10**9)       # recorded payloads are old; age has its own tests
+    conn = db.open_db(tmp_path / "live.db", synchronous="NORMAL")
+    source = McpResultsSource(transport=transport or FixtureTransport(REAL), project_id=55611)
+    gw = Gateway(policy=policy, conn=conn, tools={t["name"]: t for t in doctor.load_tools()}, results_source=source,
+                 backends={}, mode=mode, hmac_secret=None, redactor=Redactor(), env_keys={},
+                 kill_switch_path=tmp_path / ".guardian_stop", sleep=lambda s: None)
+    chan = RecordingChannel()
+    rt = Runtime(policy=policy, conn=conn, gateway=gw, channel=chan, source=source, evidence_dir=tmp_path / "evidence",
+                 sleep=lambda s: None, wait_between_cycles=False, max_cycles=cycles)
+    return rt, conn, chan
+
+
+def test_the_monitor_runs_many_cycles_on_the_live_source_without_duplicates(tmp_path):
+    rt, conn, _ = _runtime(tmp_path, cycles=5)
+    state = run_monitor(rt)
+    t = state["totals"]
+    assert t["errors"] == 0 and t["evaluated"] >= 1
+    assert t["unchanged"] >= t["evaluated"] * 4, "cycles 2-5 see identical evidence and must not re-record it"
+    rep = soak.check(conn, state["run_id"])
+    assert rep.ok, rep.render()
+    assert rep.cycles == 5
+
+
+def test_only_reads_reach_the_action_log(tmp_path):
+    rt, conn, _ = _runtime(tmp_path, cycles=2)
+    run_monitor(rt)
+    tools = {r["tool"] for r in conn.execute("SELECT tool FROM action_log")}
+    assert tools <= {"list_organizations", "list_projects_in_organization", "list_project_environments",
+                     "list_experiments", "get_experiment", "get_experiment_results", "get_experiment_exposures"}
+
+
+def test_one_failing_experiment_does_not_stop_the_others(tmp_path):
+    class Flaky(FixtureTransport):
+        def call(self, tool, args, timeout=30.0):
+            if tool == "get_experiment_results" and args.get("experiment_id") == 438:
+                return err(504, "Gateway Timeout", "slow")
+            return super().call(tool, args, timeout)
+    rt, conn, _ = _runtime(tmp_path, transport=Flaky(REAL), cycles=1)
+    state = run_monitor(rt)
+    assert state["totals"]["errors"] >= 1
+    assert state["totals"]["evaluated"] + state["totals"]["errors"] >= 2     # 410 was still handled
+    assert soak.check(conn, state["run_id"]).ok
+
+
+def test_the_kill_switch_stops_within_one_cycle(tmp_path):
+    rt, conn, _ = _runtime(tmp_path, cycles=50)
+    (tmp_path / ".guardian_stop").write_text("stop")
+    state = run_monitor(rt)
+    assert state["totals"]["evaluated"] == 0 and state.get("cycle", 0) == 0
+
+
+def test_soak_check_flags_a_write(tmp_path):
+    rt, conn, _ = _runtime(tmp_path, cycles=1)
+    state = run_monitor(rt)
+    db.log_action(conn, proposal_id=None, step_no=None, actor="system", tool="experiment_complete", target=None,
+                  args_redacted={}, idempotency_key="x", status="SUCCEEDED", dry_run=False)
+    assert not soak.check(conn, state["run_id"]).ok
+
+
+def test_live_mode_is_refused_until_the_write_path_exists(monkeypatch, tmp_path):
+    from guardian import app
+    monkeypatch.setenv("RESULTS_SOURCE", "mcp")
+    monkeypatch.setenv("GUARDIAN_MODE", "live")
+    monkeypatch.setenv("GUARDIAN_DB_PATH", str(tmp_path / "x.db"))
+    with pytest.raises(app.NotWired, match="read-only until I8"):
+        app.build_runtime()

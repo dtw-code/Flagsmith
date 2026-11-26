@@ -12,7 +12,7 @@ from . import doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOCK_FILE = ".guardian/fixture_clock.json"
-USAGE = ("usage: guardian sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] | inbox | review <proposal_id> | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
+USAGE = ("usage: guardian sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live] | inbox | review <proposal_id> | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
          "flags stale [--repo PATH] | audit show --proposal <id> | --experiment <id> | audit verify | fixtures advance|reset")
 
 
@@ -247,6 +247,33 @@ def _live_evidence(a: list[str]) -> tuple[dict, int] | None:
     return evidence, project
 
 
+def _watch(a: list[str]) -> int:
+    """The monitor. `--live` reads real Flagsmith, read-only (I6); otherwise the fixture world."""
+    from . import app, soak
+    from .graphs.monitor import run_monitor
+    from .setup.broker import MissingSecret
+    live = "--live" in a
+    if live:
+        os.environ["RESULTS_SOURCE"] = "mcp"
+    try:
+        rt = app.build_runtime(max_cycles=int(_arg(a, "--cycles") or 1), advance_clock="--advance" in a)
+    except (app.NotWired, MissingSecret) as e:
+        print(e)
+        return 2
+    try:
+        state = run_monitor(rt)
+    finally:
+        close = getattr(getattr(rt.source, "transport", None), "close", None)
+        if close:
+            close()
+    print("cycle summary:", json.dumps(state["totals"]))
+    if live:
+        rep = soak.check(rt.conn, state["run_id"])
+        print(rep.render())
+        return 0 if rep.ok else 1
+    return 0
+
+
 def _review(a: list[str]) -> int:
     from . import app
     from .review import run_review
@@ -407,11 +434,7 @@ def main(argv: list[str] | None = None) -> int:
               else verdicts.render(verdicts.live_rows(evidence)))
         return 0
     if cmd == "watch":
-        from . import app
-        from .graphs.monitor import run_monitor
-        rt = app.build_runtime(max_cycles=int(_arg(a, "--cycles") or 1), advance_clock="--advance" in a)
-        print("cycle summary:", json.dumps(run_monitor(rt)["totals"]))
-        return 0
+        return _watch(a)
     if cmd == "setup":
         return _setup(a)
     if cmd == "report":
