@@ -601,3 +601,11 @@ exposure, so it would have changed the experiment's data. Arm inspection moved t
 back from the flag evaluation, because the experiment's own segment override decides it (B1 S9). A
 simulator that assigned arms itself would fabricate the very attribution the experiment is meant to
 measure, and the numbers would look fine.
+
+**D-I4-05 - S10 solved, and pre-flight gets a reliable discriminator.** `list_feature_segments`
+takes `environment` and `feature` (not `environment_api_key`), and returns
+`segment_managed_by: "experiment"` plus `is_system_segment: true` for the experiment's own rollout
+override. Pre-flight should test those fields rather than match `segment_name`, although the name
+convention `experiment-<id>-rollout` identifies which experiment owns it. This closes the item left
+open in `D-2B-29`. The argument names are not in the tool's advertised schema - it declares no
+properties - so they were read off the server's own 400 response.

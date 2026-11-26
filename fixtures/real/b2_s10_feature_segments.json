@@ -1,0 +1,18 @@
+{
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 347488,
+      "uuid": "bbe955b8-1597-4635-a1c0-4484dc5044e4",
+      "segment": 1204435,
+      "priority": 0,
+      "environment": 119158,
+      "segment_name": "experiment-496-rollout",
+      "is_feature_specific": false,
+      "is_system_segment": true,
+      "segment_managed_by": "experiment"
+    }
+  ]
+}

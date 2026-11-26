@@ -198,3 +198,31 @@ the first real run against a metric count will settle it.
 
 **Tool list re-checked against B1** (`fixtures/real/b2_tools_list_relisted.json`): **54 tools, 31
 read-only, none added, none removed, none unannotated.** Stable since 2026-11-25.
+
+## S10 SOLVED (I4): segment overrides are listable, and the experiment's own one is identifiable
+
+`list_feature_segments` takes **`environment` (the numeric environment id) and `feature` (the
+feature id)** - note **not** `environment_api_key`, unlike every experiment tool. Both are
+required; the recorded `inputSchema` advertises no properties at all, so the argument names came
+from the 400 the server returns:
+`{'environment': ['This field is required.'], 'feature': [...]}`.
+
+Live, for experiment 496's feature `instant_refund` (304707) in Development
+(`fixtures/real/b2_s10_feature_segments.json`):
+
+```json
+{"id": 347488, "segment": 1204435, "priority": 0, "environment": 119158,
+ "segment_name": "experiment-496-rollout",
+ "is_feature_specific": false, "is_system_segment": true, "segment_managed_by": "experiment"}
+```
+
+**This closes the open item in `D-2B-29`** (pre-flight's foreign-override check, which the fixtures
+could not serve). The experiment's own override is identified by **`segment_managed_by ==
+"experiment"`** with `is_system_segment: true` - a far better discriminator than matching the name,
+though `segment_name` follows `experiment-<experiment_id>-rollout` and tells you *which* experiment
+owns it. Anything else at the same or higher priority is a genuine foreign override and must be
+warned about. `priority: 0` confirms B1 S9: the experiment override outranks the base state, which
+is why a base-state shift only takes effect after `complete` or containment.
+
+B1's earlier note that overrides are "not listable through MCP" was about **identity** overrides;
+**segment** overrides are listable, and they are the ones that matter for pre-flight.
