@@ -486,3 +486,16 @@ never typed from memory. These two happen to be *correct* on this machine, which
 the file looks verified and is not. Fixed twice over: `config.load(for_setup=True)` returns an empty
 `Config` for the wizard (the normal path still returns `demo_config()`, so the regression lock is
 untouched), and `step1_profile` clears any demo-derived ids when the chosen profile is not `demo`.
+
+**D-I2-13 - `FLAGSMITH_CLIENT_ENV_KEY` is the CLIENT-side key, and a server-side one is now
+rejected on shape.** The user asked which kind to supply; checking the recorded
+`list_project_environments` payload settles it: one key field, `api_key`, 22 characters with no
+prefix, and it is the same value every experiment tool takes as `environment_api_key` (B0 Q1). No
+server-side key appears in the payload at all. The user had in fact entered a `ser.`-prefixed
+server-side key, and it **passed setup** - the identities endpoint accepts both kinds, so the probe
+returned 7 flags and looked correct - but it would have failed `list_experiments` in I3, and it is
+over-privileged: the client-side key is safe to expose, a server-side key is not.
+`validators.client_env_key` now rejects a `ser.` prefix before making any call, with a message
+naming where to find the right one; step 4 already prefers the live payload's `api_key`, which is
+correct by construction, so a working step 3 is what prevents this in the first place. Recorded in
+`SPIKE_FINDINGS.md` as a fact about Flagsmith, not just a decision.

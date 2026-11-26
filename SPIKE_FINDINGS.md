@@ -110,3 +110,22 @@ Pre-flight consequence: `list_feature_segments` and the version states show the 
 | — | Server-side `status` filter casing (docs say UPPER, payloads are lower); filtered client-side for now | I3 |
 | — | Variation `key` labels exist but cannot be set through the API | pre-flight check only, I7 |
 | — | Re-list the 54 tools and diff against the B1 list | I4 |
+
+## Which environment key (settled at I2, from the recorded payload and a live run)
+
+`list_project_environments` returns **one** key field per environment: `api_key`, 22 characters,
+no prefix (e.g. `PHdJeihFuN7pb3DwibkJof`). That is the **client-side** environment key, and it is
+the value every experiment tool takes as `environment_api_key` (B0 Q1). The payload contains **no**
+server-side key at all; server-side keys are a separate resource and always start with `ser.`.
+
+**The trap:** the identity probe endpoint
+`GET https://edge.api.flagsmith.com/api/v1/identities/?identifier=<id>` with header
+`X-Environment-Key` accepts **both** kinds, so a server-side key probes successfully and looks
+correct. It then fails `list_experiments`, which needs the client-side value. A server-side key is
+also a secret granting full environment access, where the client-side key is safe to expose.
+Confirmed live: a `ser.`-prefixed key returned 7 flags from the probe.
+
+So `FLAGSMITH_CLIENT_ENV_KEY` is the **client-side** key (Flagsmith UI: Environment settings >
+Keys > "Client-side Environment Key"). `validators.client_env_key` now rejects a `ser.` prefix on
+shape, before making any call, and wizard step 4 prefers the `api_key` straight from the live
+payload, which is the right kind by construction.

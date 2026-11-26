@@ -5,7 +5,7 @@ profile: sandbox
 flagsmith:
   mcp_url: https://mcp.flagsmith.com
   api_url: https://api.flagsmith.com
-  organisation_id: null
+  organisation_id: 41666
   project_id: 55611
   sandbox_environment:
     id: 119158
@@ -42,6 +42,10 @@ completed_steps:
 - client_key
 - management_api
 - summary
+- flagsmith_key
+- targets
+- management_api
+- summary
 skipped_steps:
 - flagsmith_key
 - targets
@@ -62,3 +66,4 @@ skipped_steps:
 - targets
 - client_key
 - targets
+- client_key

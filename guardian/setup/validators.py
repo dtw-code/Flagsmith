@@ -56,10 +56,27 @@ def project_environments(call: Caller, project_id: int) -> Result:
     return True, f"ok: {len(envs)} environment(s): " + ", ".join(str(e.get("name")) for e in envs[:4])
 
 
+SERVER_SIDE_PREFIX = "ser."
+
+
 def client_env_key(probe: Callable[[str], Any], key: str) -> Result:
-    """Wizard step 4. One client-SDK flag evaluation against the edge endpoint (B1 'client probe')."""
+    """Wizard step 4. One client-SDK flag evaluation against the edge endpoint (B1 'client probe').
+
+    **It must be the CLIENT-side environment key, not a server-side one.** The distinction is easy
+    to miss because the identities endpoint accepts both, so a server-side key probes successfully
+    and looks correct - but the same value is what `list_experiments(environment_api_key=...)`
+    needs (B0 Q1), and that is the environment's `api_key` field: 22 characters, no prefix. A
+    server-side key (`ser....`) would therefore pass setup and then break every experiment read.
+    It is also over-privileged: the client-side key is safe to expose, a server-side key is not.
+    """
     if not key:
         return False, "rejected: empty"
+    if key.startswith(SERVER_SIDE_PREFIX):
+        return False, ("rejected: that is a SERVER-side key (it starts with `ser.`). The client-side "
+                       "environment key is needed - the `api_key` field of the environment, about 22 "
+                       "characters with no prefix. It is the same value `list_experiments` takes, and "
+                       "unlike a server-side key it is safe to expose. In the Flagsmith UI: "
+                       "Environment settings > Keys > 'Client-side Environment Key'.")
     try:
         payload = probe(key)
     except Exception as e:

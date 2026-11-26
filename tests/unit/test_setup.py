@@ -594,3 +594,40 @@ def test_choosing_demo_keeps_the_2b_ids(tmp_path):
                config=C.demo_config())
     w.step1_profile("demo")
     assert w.cfg.flagsmith.project_id == C.DEMO_PROJECT_ID
+
+
+# =========================================================================== client vs server key
+def test_a_server_side_key_is_rejected_for_the_identity_probe():
+    """D-I2-13. The identities endpoint accepts BOTH kinds, so a server-side key probes fine and
+    looks correct - then breaks list_experiments, which needs the client-side `api_key`."""
+    from guardian.setup import validators as V
+    probed = []
+
+    def probe(key):
+        probed.append(key)
+        return {"flags": [{"feature": {"id": 1}}] * 7}      # as a real server-side key would
+
+    ok, detail = V.client_env_key(probe, "ser.AbCdEfGhIjKlMnOpQrSt")
+    assert ok is False
+    assert "SERVER-side" in detail and "client-side" in detail.lower()
+    assert probed == [], "it must be rejected on shape, before any call is made"
+
+    ok, detail = V.client_env_key(probe, "PHdJeihFuN7pb3DwibkJof")   # 22 chars, no prefix
+    assert ok is True and "7 flag" in detail
+
+
+def test_the_wizard_prefers_the_client_key_from_the_live_payload(tmp_path):
+    """Step 4 offers the environment's own `api_key`, which is the right kind by construction -
+    the safest route, and why step 3 working matters."""
+    s = keyed_store(tmp_path)
+    # step 3 asks once ("allow writes to Production?" -> no), step 4 asks once
+    # ("use the client key already listed?" -> yes)
+    ch = ScriptedSetupChannel(choices=["Development (119158)"], confirms=[False, True])
+    w = Wizard(ch, s, Probes(mcp_call=good_mcp,
+                             edge_probe=lambda k: {"flags": [{"feature": {"id": 1}}]}),
+               root=tmp_path)
+    assert w.step3_targets().status == OK
+    r = w.step4_client_key()
+    assert r.status == OK, r.detail
+    assert s.get("FLAGSMITH_CLIENT_ENV_KEY") == FAKE_CLIENT, "it must reuse the payload's api_key"
+    assert not s.get("FLAGSMITH_CLIENT_ENV_KEY").startswith("ser.")
