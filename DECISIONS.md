@@ -362,3 +362,21 @@ instead of code. Write only what the next milestone needs to resume - short chec
 one-or-two-sentence decisions, no deviation tables or prose retelling of the diff. Plan rules 9 and
 10 still hold; this narrows how much goes in them. Anything not done or not verified is still stated
 plainly at a human checkpoint.
+
+## D-I2: plan section 11 answers (user, 2026-11-26)
+
+**D-I2-01.** Q1 was already settled at I0 (Phase 2b is the base; both sub-projects frozen). The rest:
+
+| Q | Answer | Effect |
+| --- | --- | --- |
+| Q2 target repo | Demo app now, **real repo later** | `cleanup.yaml` targets `fixtures/demo_app` (Python pack); push to a throwaway sandbox GitHub repo. Switch to a real repo planned at I9/I10 if time allows, not dropped |
+| Q3 environments | **Development 119158 only** | `allowed_environments: [119158]`. Production 119157 refused by id *and* `prod_name_markers`. The typed `PROD <env>` path is built but never exercised |
+| Q4 I4 spikes | **Yes to both** | Build `guardian sim` (client key only); the user creates two `guardian_demo_*` experiments in the UI, one A/A and one with a deliberately bad variant on a decrease metric. S3 gets settled with evidence |
+| Q5 ceilings/criticality | **Placeholders until I5** | Stay `UNCONFIRMED` in `policy.yaml`; approved at the I5 checkpoint against a live verdict table |
+| Q6 LLM | **Scripted, no LLM** | Narrator uses templates, cleanup is report-only. No OpenRouter key, no `llm_for_code` consent. Wizard step 8 is skippable; `guardian setup --only llm` enables it later |
+| Q7 channels | **Terminal now, web at I11** | `CliChannel` only; `WebChannel` at I11. **Slack dropped** (plan section 10 "can follow after submission") |
+
+Consequences for I2: wizard step 8 (OpenRouter) and step 10 (Slack) are skip paths that must disable
+only their own features; step 3 unticks every production-named environment; step 7 suggests the
+Python pack from `pubspec.yaml`-style detection on `fixtures/demo_app`. `gh` is absent (V10), so
+step 6 takes a fine-grained token, and the sandbox repo `owner/name` is asked for there.

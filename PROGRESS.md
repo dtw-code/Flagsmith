@@ -129,6 +129,11 @@ the user — and it is the milestone where plan §11 Q1–Q7 finally have to be 
    present**. Then **stop**: the user runs `guardian setup --profile sandbox` in their own terminal
    and pastes only the `doctor` output. Never ask them for a key in chat (rule 6).
 
+**Plan §11 is answered (`D-I2-01`), so the wizard has its values:** demo app as cleanup target with
+a real repo later · Development 119158 only, no production ever · simulator allowed and the user
+creates the two I4 experiments · ceilings stay placeholders until I5 · **no LLM** (scripted
+narrator, report-only cleanup) · terminal now, web at I11, **Slack dropped**.
+
 **Deferred into I3** (do not do these in I2): `guardian/mapping.py` and the `stats.py` signature
 change (`D-I1-12`), `McpResultsSource`, `guardian report`, emptying `_import/`.
 
