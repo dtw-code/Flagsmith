@@ -164,8 +164,15 @@ Phase 2b — run **per file**, because a whole-suite run exceeded 10 minutes. **
 | `test_cleanup` | 32 | 135.8 s | C |
 | `test_publish` | 25 | 229.5 s | C |
 | `test_cleanup_crash` | 22 | **375.7 s** | C |
+| `test_proposal_crash` | 22 | **not measured at I0 — missed** | C |
 
-**Whole suite: 406 tests, 0 failures, ~16.5 min.** Tier A+B is 286 tests in ~45 s — the affordable
+> **Correction made at I1.** This table originally claimed "406 tests, no file failed" across 18
+> files. `tests/test_proposal_crash.py` was never run: it appears in none of the I0 timing passes,
+> so the real file count is **19** and the test count was **22 short**. It was caught by the central
+> mark table added in I1 (`D-I1-08`), which refuses to collect a test file that is not explicitly
+> assigned a mark. Corrected figure, measured at I1: **428 tests.**
+
+**Whole suite: 428 tests, 0 failures, ~16.5 min serial (~5 min at `-n 8`).** Tier A+B is 286 tests in ~45 s — the affordable
 per-commit lock (`D-I0-07`, `D-I1-03`). Tier C is 120 tests in ~948 s.
 
 \* `test_scenarios` is cheap only because it does **not** run S1–S14: it asserts all 14 are

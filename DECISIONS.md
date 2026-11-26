@@ -215,3 +215,45 @@ registered list (or explicitly names the excluded ones and why) is added in I1.
 56. **A silent no-op stays PARTIAL on retry** by design: the step is recorded as done, read-back fails again, the alert repeats. The system will not guess that a "successful" call lied and repeat it; a person decides. Likewise a first step that fails with nothing changed ends the proposal as FAILED (the monitor proposes again, and a new approval is needed): there is no automatic retry of writes, only of reads.
 57. **Windows file locks:** the checkpoint connection is now closed when a graph run ends, otherwise the file could not be replaced or deleted while the process lived.
 58. **Packaging:** `requirements.txt` pins the direct dependencies the tests were run with; `README.md` has only commands that exist (a test checks every `guardian ...` in it against the CLI usage and every scenario against the runner).
+
+---
+
+## D-I1: decisions taken while building I1
+
+**D-I1-06 - Tier C is copied in unrestructured, because `app.py` imports it at module level.**
+`D-I1-02` deferred tier C to I9/I10/I12. The import graph does not allow deferring the *files*:
+`app.py` - the runtime wiring at the heart of tier B - imports `adapters.git`, `adapters.github` and
+`coder` at module top level, and scenarios S10-S13 of the regression lock drive `cleanup_graph` and
+`finish_graph` through `review.py`. Leaving the files out would mean stubbing `app.py` and losing 4
+of the 14 lock scenarios in I1, which is the opposite of what the deferral was for. **Resolution:**
+every tier C file is copied in at its existing flat path and left byte-for-byte alone; what is
+deferred is its *restructure into the section 5 layout and its refactor*, which happens at I9
+(`cleanup.py`, `cleanup_graph.py`, `flagscan.py`, `coder.py`, `adapters/git.py`), I10
+(`adapters/github.py`, `finish_graph.py`) and I12 (`chaos.py`). The intent of `D-I1-02` is kept -
+I1 restructures only tier A+B - and the lock stays whole. `review.py` and `cli.py` reach tier C
+through function-level imports already, so only `app.py` is a hard edge.
+
+**D-I1-07 - The slow tier runs at `-n 8`, and the reason is langgraph's import cost.** Measured on
+this machine, in a fresh interpreter: `import langgraph.graph` is **2,743 ms**, against 236 ms for
+pydantic, 216 ms for yaml, 145 ms for rich and 200 ms for the bare interpreter. `guardian.app`
+costs 2,716 ms, essentially all of it langgraph. Meanwhile a `git worktree add` plus `remove` is
+~0 ms and the demo app's own test run is 0.02 s. So the slow tier is not slow because of git, the
+tests, or the product code: it is ~2.7 s of import tax per spawned process, and the crash-safety
+tests spawn processes deliberately (`kill -9` through the real command line is the point of S13).
+`guardian.cli` is only 187 ms because the CLI already dispatches to graphs lazily - that design is
+correct and is left alone.
+**Resolution:** parallelise rather than contort the code. `pytest-xdist` at `-n 8` takes the slow
+tier from **920 s to 296 s**, all green. `-n 16` on 16 cores is *slower* than `-n 8`, because each
+worker spawns its own subprocesses and oversubscribes; `-n 8` is therefore pinned in `pytest.ini`
+and the README, with the measurement recorded so nobody "optimises" it to `-n 16` later. No
+product code was changed to achieve this.
+
+**D-I1-08 - Marks are assigned centrally, and an unlisted test file is an error.** Rather than a
+decorator on every test in 20 files, `tests/conftest.py` holds a `MARKS` table from file name to
+mark and applies it in `pytest_collection_modifyitems`. A file listed in no set raises
+`pytest.UsageError`, so a new test file cannot silently escape the regression gate. This paid for
+itself immediately: it caught `tests/test_proposal_crash.py`, which the I0 baseline had **missed**
+entirely - it appears in no I0 timing table, so the I0 figure of "406 tests" was 22 tests short.
+`tests/test_sandbox.py` is marked `fixtures`, not `sandbox`, because the sandbox adapters are tested
+against a stub of the real server (`D-2B-37`) and need no credentials; the `sandbox` and `live` sets
+are deliberately empty until I4 and I6.

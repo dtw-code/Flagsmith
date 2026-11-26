@@ -38,13 +38,22 @@ module, with its tests; nothing in this repo imports from them at run time.
 Both sub-projects have their own Python 3.13.0 venv. This repo has **no venv yet** — I1 creates
 one from the single merged lock file.
 
+This repo now has its own `.venv` on Python 3.13.0, built from `requirements.txt`. The two gates:
+
 ```powershell
-.\flagsmith_pahse2_dummy\.venv\Scripts\python.exe -m pytest .\flagsmith_pahse2_dummy\tests\test_stats.py -q
+.venv\Scripts\python.exe -m pytest -q -m "unit or fixtures"
 ```
 
 ```powershell
-.\flagsmit_phase1_dummy\.venv\Scripts\python.exe -m pytest -q
+.venv\Scripts\python.exe -m pytest -q -m slow -n 8
 ```
+
+```powershell
+.venv\Scripts\python.exe -m guardian demo run all
+```
+
+Fast gate ~54 s (298 tests) · slow tier ~5 min at `-n 8` · `demo run all` ~2.5 min (the real
+S1–S14 lock). Never run a bare `pytest`: it is the whole 428 and takes ~16 min serially.
 
 - The `python` on PATH is msys and **has no pip** — always use a venv's `python.exe` (`D-M1-02`).
 - `rg` is on PATH. **`gh` is not** — GitHub stays on a fine-grained token through I10 (`V10`).
@@ -117,7 +126,16 @@ The four answers, because I1 depends on all of them:
   | B — fixtures 23, monitor 37, apply 21, proposal 29, sandbox 10 | 5 | 120 | ~38 s |
   | C — cleanup_crash 22 (376 s), publish 25 (229 s), cleanup 32 (136 s), apply_crash 22 (122 s), finish_crash 7 (57 s), scenarios 12 (28 s) | 6 | 120 | ~948 s |
 
-  **Whole suite: 406 tests, 0 failures, ~16.5 min. Run per mark, never bare `pytest`.**
+  **Whole suite: 428 tests, 0 failures. Run per mark, never bare `pytest`.** (I0 said 406 across 18
+  files; `test_proposal_crash.py` had been missed — 19 files, corrected at I1 by `D-I1-08`.)
+- **Why the slow tier is slow — measured, so do not re-investigate.** `import langgraph.graph`
+  costs **2,743 ms** in a fresh interpreter (pydantic 236 ms, yaml 216 ms, rich 145 ms, bare
+  interpreter 200 ms). `guardian.app` is 2,716 ms, essentially all langgraph. A `git worktree
+  add`+`remove` is ~0 ms and the demo app's own tests run in 0.02 s. The cost is ~2.7 s of import
+  tax **per spawned process**, and the crash tests spawn processes on purpose. `guardian.cli` is
+  187 ms because the CLI already dispatches lazily — leave that alone (`D-I1-07`).
+- **Use `-n 8` for the slow tier, never `-n 16`.** 920 s serial → 296 s at `-n 8`; `-n 16` is
+  *slower* because the tests spawn their own subprocesses and oversubscribe the 16 cores.
 - **`test_scenarios` does not cover S1–S14** despite its name and its 28 s. It asserts all 14 are
   registered but parametrises six (S1, S4, S5, S6, S7, S9); the other eight run only under
   `guardian demo run all`, which no pytest file calls (`D-I1-05`). The milestone gate must call the

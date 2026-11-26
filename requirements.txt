@@ -25,6 +25,10 @@ python-dotenv==1.2.4
 
 # --- tests ---
 pytest==9.2.0
+# Dev-only, and it is not a nicety: the slow tier is 920 s serial and 296 s at -n 8
+# on this 16-core machine. Not -n 16: these tests spawn their own subprocesses, so
+# 16 workers oversubscribe and it got slower than -n 8. See pytest.ini.
+pytest-xdist==3.8.0
 
 # Deliberately NOT included, although present in Mini-Graph 1's venv:
 #   langchain-core, langchain-openai, langchain-protocol, langgraph-sdk,
