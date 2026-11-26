@@ -138,6 +138,53 @@ def check_setup(root: Path | None = None, profile: str | None = None) -> list[tu
     return out
 
 
+# Which recorded fixture each live call should still match, by key structure (plan I3).
+DRIFT_PAIRS = (
+    ("list_organizations", {}, "call_list_organizations.json"),
+    ("list_project_environments", None, "call_list_project_environments.json"),
+    ("list_experiments", None, "call_list_experiments.json"),
+)
+
+
+def check_drift(source, *, project_id: int | None = None, env_api_key: str | None = None,
+                fixtures: Path | None = None) -> list[tuple[str, bool, str]]:
+    """Compare the LIVE response shapes against `fixtures/real/` (plan I3 contract test).
+
+    Shape, not values: `shapes.shape` reduces a payload to its key structure, so new experiments
+    and changed numbers are not drift, but a renamed or vanished field is. A drift finding does not
+    stop the Guardian - it tells a person that a fixture, and probably some mapping, is stale.
+    """
+    real = fixtures or REAL
+    out: list[tuple[str, bool, str]] = []
+    for tool, args, fixture in DRIFT_PAIRS:
+        if args is None:
+            if tool == "list_experiments":
+                if not env_api_key:
+                    out.append((f"drift_{tool}", True, "skipped: no environment client key"))
+                    continue
+                args = {"environment_api_key": env_api_key}
+            else:
+                if project_id is None:
+                    out.append((f"drift_{tool}", True, "skipped: no project id"))
+                    continue
+                args = {"id": project_id}
+        path = real / fixture
+        if not path.exists():
+            out.append((f"drift_{tool}", True, f"skipped: no recorded fixture {fixture}"))
+            continue
+        res = source.call(tool, args)
+        if not res.ok:
+            out.append((f"drift_{tool}", False, f"live call failed: {res.code or res.text}"))
+            continue
+        recorded = json.loads(path.read_text(encoding="utf-8"))
+        recorded = recorded.get("structured_content", recorded)
+        diffs = shapes.diff(shapes.shape(res.data), shapes.shape(recorded))
+        out.append((f"drift_{tool}", not diffs,
+                    "same key sets as the recording" if not diffs
+                    else f"{len(diffs)} difference(s): " + "; ".join(str(d) for d in diffs[:4])))
+    return out
+
+
 def run(argv: list[str] | None = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
     # Deliberately NOT load_dotenv here: rule 6 says this build does not read .env on its own.
@@ -149,6 +196,8 @@ def run(argv: list[str] | None = None) -> int:
     results = check_setup(profile=profile) + check_tools(load_tools()) + check_env() + check_sqlite()
     if "--fixtures" in argv:
         results += check_fixtures()
+    if "--check-drift" in argv:
+        results += _live_drift()
     hard = {"tools_count", "allowlisted_tools_exist", "read_allowlist_is_readonly", "write_allowlist_is_write",
             "guardian_mode", "sqlite_triggers", "binary_git", "dummy_fixtures_present",
             "config_valid", "profile", "adapters_resolve",
@@ -161,3 +210,31 @@ def run(argv: list[str] | None = None) -> int:
         bad += (not ok and hardfail)
         print(f"[{tag}] {name}: {msg}")
     return 1 if bad else 0
+
+
+def _live_drift() -> list[tuple[str, bool, str]]:
+    """`doctor --check-drift`: open a live transport and compare shapes. Read-only."""
+    from .gateway.mcp_client import McpTransport, TransportError
+    from .setup.broker import Broker, MissingSecret, is_interactive
+    from .setup.config import load as load_config
+    from .setup.store import SecretStore
+    from .sources.mcp import McpResultsSource
+
+    cfg = load_config(root=ROOT)
+    broker = Broker(store=SecretStore(path=ROOT / ".env"), interactive=is_interactive())
+    try:
+        key = broker.require("FLAGSMITH_API_KEY", "compare live shapes against the fixtures")
+    except MissingSecret as e:
+        return [("drift_check", True, f"skipped: {e}")]
+    try:
+        tp = McpTransport(cfg.flagsmith.mcp_url, key)
+    except TransportError as e:
+        return [("drift_check", False, f"could not reach the MCP server: {e}")]
+    try:
+        src = McpResultsSource(transport=tp, project_id=cfg.flagsmith.project_id)
+        envs = src.environments()
+        sandbox = next((e for e in envs if e.id == cfg.flagsmith.sandbox_environment.id), None)
+        return check_drift(src, project_id=cfg.flagsmith.project_id,
+                           env_api_key=sandbox.api_key if sandbox else None)
+    finally:
+        tp.close()

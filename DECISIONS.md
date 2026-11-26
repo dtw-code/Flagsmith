@@ -561,3 +561,21 @@ directly as `evidence["results"]`. Mini-Graph 1's mapping assumed the outer form
 simply vanished - no error, just an empty snapshot and a DATA_UNTRUSTED verdict. `mapping._block`
 now unwraps one level when present and otherwise takes the dict as already unwrapped, and
 distinguishes "key present but null" ("not computed yet", B0 Q6) from "already the inner block".
+
+**D-I3-06 - `_import/` is deleted, and two Mini-Graph 1 test files went with it (X3).** Both
+imported the `mini1` package. Their coverage was re-pointed rather than dropped:
+`tests/unit/test_mapping.py` (the mapping cases) and `tests/fixtures/test_live_read.py`
+(discovery, per-experiment isolation, the results cache, the report). **Not** carried over are
+Mini-Graph 1's gateway allow-list and retry cases, because Phase 2b's `test_gateway.py` covers both
+with 40 tests and 2b's retry policy is the better one: it retries `RATE_LIMITED` and `TIMEOUT` with
+bounded backoff and nothing else, where Mini-Graph 1 retried nothing below HTTP 500 and so never
+retried a 429. **That resolves deviation V7** in the stronger direction. One test was nearly lost
+with the file - the canary asserting the real master key is absent from `fixtures/real/` - and is
+restored in `test_mapping.py`, alongside a new one for `ser.`-prefixed server-side keys.
+
+**D-I3-07 - Drift is compared by shape, not by value.** `doctor --check-drift` opens a live
+transport and compares `list_organizations`, `list_project_environments` and `list_experiments`
+against the recordings with `shapes.diff`, so new experiments and changed numbers are not drift
+while a renamed or vanished field is. Verified live: all three match the B0 recordings. The test
+plants a removed field to prove the check is not vacuous, and asserts that a changed *value* is
+**not** reported.

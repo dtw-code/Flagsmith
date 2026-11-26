@@ -129,3 +129,33 @@ So `FLAGSMITH_CLIENT_ENV_KEY` is the **client-side** key (Flagsmith UI: Environm
 Keys > "Client-side Environment Key"). `validators.client_env_key` now rejects a `ser.` prefix on
 shape, before making any call, and wizard step 4 prefers the `api_key` straight from the live
 payload, which is the right kind by construction.
+
+## First live read (I3, 2026-11-26): 5 experiments in project 55611, Development
+
+`guardian report --project 55611` through `McpResultsSource`, 0 errors. The project now holds more
+than the two recorded in B0:
+
+| id | name | status | metric direction | control | variant | lift | chance_to_win |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 496 | Instant REFUND | running | decrease | n=256 sum=0 | n=248 sum=47 | — | **inference not computed** |
+| 495 | CHECKOUT CONFIG | running | increase | n=225 sum=140 | n=279 sum=166 | -0.0438 | 0.2619 |
+| 494 | PROMO BANNER | running | increase | n=254 sum=149 | n=270 sum=157 | -0.0087 | 0.4525 |
+| 438 | payment_broski | running | increase | n=502 sum=271 | n=500 sum=282 | +0.0448 | 0.7738 |
+| 410 | Payment Button A/B | created | — | — | — | — | results null |
+
+**On S3, and an important limit.** The three `increase` metrics are monotone and sign-consistent:
+positive lift goes with `chance_to_win` > 0.5, negative lift with < 0.5. That confirms
+`chance_to_win` is a probability about the *variant versus control* and is not inverted.
+
+**It does not settle S3.** For an `increase` metric the two candidate semantics -
+`good_direction` ("probability the variant is better") and `metric_higher` ("probability the metric
+is higher") - give the **same** answer, because higher *is* better there. Only a `decrease` metric
+can distinguish them. Experiment 496 is exactly that case and would answer it, but its inference is
+not computed yet (control has 0 conversions, so there is nothing to infer from).
+`win_probability_semantics` therefore stays UNVERIFIED and G5 keeps the no-action branch, as
+planned. **I4 needs a `decrease` metric with enough traffic in both arms for inference to appear** -
+which is what the deliberately-bad-variant experiment is for.
+
+Also confirmed live: `excluded_identities` is present and 0 (not missing); `srm_p_value` is null on
+every running experiment, so SRM stays unknown and `allow_unknown_srm` governs; and a `created`
+experiment returns null results exactly as B0 Q6 recorded.

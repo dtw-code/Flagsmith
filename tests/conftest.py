@@ -4,9 +4,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-# Mini-Graph 1 still lives under _import/ during I1-I2; its modules move into
-# guardian/ in I3, after which this line and _import/ both go (acceptance test X3).
-sys.path.insert(0, str(ROOT / "_import"))
 
 
 import os
@@ -49,10 +46,10 @@ MARKS = {
     "unit": {
         "test_stats.py", "test_policy.py", "test_approvals.py", "test_store.py",
         "test_gateway.py", "test_sources.py", "test_b1.py",
-        # Mini-Graph 1, running against _import/ during I1-I2 (plan I1)
-        "test_mini1_gateway.py",
+        "test_mapping.py",
         "test_setup.py",
         "test_mapping_locality.py",
+        "test_drift.py",
     },
     "fixtures": {
         "test_fixtures.py", "test_monitor.py", "test_proposal.py", "test_apply.py",
@@ -60,7 +57,7 @@ MARKS = {
         # so this needs no credentials and is not the `sandbox` mark
         "test_sandbox.py",
         "test_scenarios.py",
-        "test_mini1_discovery.py",
+        "test_live_read.py",
     },
     "slow": {
         "test_cleanup.py", "test_publish.py",
