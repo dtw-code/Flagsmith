@@ -131,18 +131,24 @@ def _replay_now(directory: str) -> str:
 
 
 def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None) -> Runtime:
-    """The monitor on live Flagsmith data, READ-ONLY (plan I6).
+    """The graphs on live Flagsmith data (plan I6 read-only, I8 writes).
 
-    Deliberately minimal: a results source over the real MCP server and a gateway with no write
-    backend at all, so there is nothing a write could reach. `live` mode is refused here; the first
-    write path is I8, and it needs an approval token (rule 2). The database is its own file so
-    recorded live evaluations never mix with the fixture world's dummy experiment ids.
+    In `dry_run` the gateway gets no write backend at all, so there is nothing a write could reach. In `live` it gets
+    the real Management API and MCP write backends plus the identity probe (I8) - still behind the approval token,
+    the plan hash, the environment allow-list and the typed phrase. The database is its own file so live records
+    never mix with the fixture world's dummy experiment ids.
+
+    A replay source may never drive live writes: the recording's pinned clock exists to get past the staleness gate,
+    and faking freshness for an irreversible call is exactly what must not happen (`D-I8-03`).
     """
     from .gateway.mcp_client import McpTransport, TransportError
     from .sources.mcp import McpResultsSource
 
-    if mode != "dry_run":
-        raise NotWired("RESULTS_SOURCE=mcp is read-only until I8: run it with GUARDIAN_MODE=dry_run")
+    if mode not in ("dry_run", "live"):
+        raise NotWired(f"GUARDIAN_MODE must be dry_run or live, got {mode!r}")
+    if mode == "live" and os.environ.get("GUARDIAN_REPLAY_DIR"):
+        raise NotWired("a replay may not drive live writes: its clock is pinned, so the staleness gate would be "
+                       "bypassed on an irreversible call. Use --live with fresh evidence.")
     conn = db.open_db(db_path())
     redactor = Redactor()
     broker = Broker(store=SecretStore(path=ROOT / ".env"), redactor=redactor, conn=conn,
@@ -161,9 +167,43 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
         source = McpResultsSource(transport=transport, project_id=project)
     secrets = [broker.optional(k, "redaction") or "" for k in ("OPENROUTER_API_KEY", "APPROVAL_HMAC_SECRET", "GITHUB_TOKEN")]
     redactor.add(*[x for x in secrets if x])
+    backends: dict = {}
+    extra: dict = {}
+    prober = None
+    env_keys: dict[str, int] = {}
+    if mode == "live":
+        from .adapters.live import LiveProber, LiveWriteRefused, McpWriteBackend, MgmtBackend
+        allowed = tuple(policy.allowed_environments)
+        # Every environment key up front: a live apply resumed in a fresh process (status SHIFTING or PARTIAL) skips
+        # discovery, and the gateway injects the key by environment id, so an empty registry would refuse the retry.
+        for e in source.environments():
+            if e.api_key:
+                env_keys[e.api_key] = e.id
+        redactor.add(*[e.api_key for e in source.environments() if e.api_key])
+        try:
+            backends = {
+                "mgmt": MgmtBackend(cfg.flagsmith.api_url, broker.require("FLAGSMITH_API_KEY", "end the experiment and shift traffic"),
+                                    allowed_envs=allowed),
+                "mcp": McpWriteBackend(source.transport, allowed_envs=allowed),
+            }
+
+            def _experiment_of(row: dict) -> dict:
+                key = next((k for k, v in env_keys.items() if v == row["environment_id"]), None)
+                if key is None:
+                    raise LiveWriteRefused(f"no environment key known for environment {row['environment_id']}")
+                res = source.call("get_experiment", {"environment_api_key": key, "experiment_id": row["experiment_id"]})
+                if not res.ok:
+                    raise LiveWriteRefused(f"could not read experiment {row['experiment_id']}: {res.text[:200]}")
+                return res.data
+
+            prober = LiveProber(broker.require("FLAGSMITH_CLIENT_ENV_KEY", "the identity probe (P9)"), _experiment_of)
+        except LiveWriteRefused as e:
+            raise NotWired(str(e)) from e
+        # A real server takes a moment to show an irreversible call; trust only read-back, but give it time (I8).
+        extra = {"probe_attempts": 8, "probe_wait": 3.0, "readback_attempts": 6, "readback_wait": 5.0}
     gw = Gateway(policy=policy, conn=conn, tools={t["name"]: t for t in doctor.load_tools()}, results_source=source,
-                 backends={}, mode=mode, hmac_secret=broker.optional("APPROVAL_HMAC_SECRET", "mint approval tokens"),
-                 redactor=redactor, env_keys={})
+                 backends=backends, mode=mode, hmac_secret=broker.optional("APPROVAL_HMAC_SECRET", "mint approval tokens"),
+                 redactor=redactor, env_keys=env_keys)
     return Runtime(policy=policy, conn=conn, gateway=gw, channel=channel or CliChannel(), source=source,
                    evidence_dir=Path(".guardian/evidence"), advance_clock=False, wait_between_cycles=True,
-                   max_cycles=max_cycles)
+                   max_cycles=max_cycles, prober=prober, **extra)

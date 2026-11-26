@@ -718,3 +718,47 @@ mode). Prose descriptions alone hid what would actually be called.
 A rollout proposal needs a real winner and none of the live experiments is one; a winner would have
 to be fabricated. Drive the rollout in the fixture world (experiment 9001) and the rollback on the
 661 replay.
+
+## I8
+
+`D-I8-01` **The SIMULATED end step is replaced by `guardian/adapters/live.py`.** `MgmtBackend` performs the verified
+Management API routes (`experiment_complete`, `experiment_rollout`), `McpWriteBackend` the allow-listed MCP write tools
+on the experiment's own flag, and `LiveProber` P9's identity probe. No id translation, unlike the sandbox adapters: a
+live plan already names the experiment's real ids. The route table is asserted against the instance's own recorded
+OpenAPI document (path and method), so a live write cannot be aimed at a URL that does not exist.
+
+`D-I8-02` **Production is refused by exact id here, never by scanning the payload text.**
+`prod_name_markers` contains "prod" and "live", which match innocent words ("product_banner", "delivery"), and
+`str(119157) in blob` also matches the id 1191570. So this layer walks the arguments and compares integers exactly;
+refusing by NAME stays in setup and the gateway, where environment names are known rather than guessed. The existing
+sandbox adapter's blob check is left as it is - it only ever sees `guardian_demo_*` flags.
+
+`D-I8-03` **A replay may never drive a live write.** The replay's clock is pinned one minute after the recording's
+`as_of` precisely to get past the staleness gate; doing that on an irreversible call would be faking freshness, so
+`RESULTS_SOURCE=mcp` + `GUARDIAN_REPLAY_DIR` + `GUARDIAN_MODE=live` is refused outright. No override was built: a
+safety bypass nobody asked for is worse than not having one.
+
+`D-I8-04` **Regression test changed (rule 7): `test_live_mode_is_refused_until_the_write_path_exists`.** It asserted
+`NotWired("read-only until I8")`, which this milestone is. Replaced by the two properties that still matter: a dry run
+has no write backend and no prober at all, and an unknown `GUARDIAN_MODE` is refused. Flagged here and at the I8
+checkpoint, as rule 7 requires.
+
+`D-I8-05` **The live runtime discovers every environment key up front**, Production's included, because a live apply
+resumed in a fresh process (status SHIFTING or PARTIAL) skips discovery and the gateway injects the key by environment
+id - an empty registry would refuse the retry of a half-applied plan. A known key is not a usable one: a write naming
+119157 is refused by the gateway (`ENV_NOT_ALLOWED`) and again by the backend, asserted end to end.
+
+`D-I8-06` **P8 polls before calling a mismatch.** A real server can take seconds to show `complete/`, and a single read
+would report a successful rollback as PARTIAL and alert a person for nothing. `readback_attempts` is 1 in fixture mode
+(so every existing partial-state test is unchanged) and 6 x 5 s live. Only what the server says is ever trusted.
+
+`D-I8-07` **`shift_v2` stays off for live.** Development is a v2-versioning environment, but on a REAL experiment
+`complete/` itself decides what the feature serves (`D-2B-06`), so the flag-version sequence would be extra writes for
+no gain. It is kept for the sandbox, where the experiment is simulated and only the flag is real. So I8 tested the v1
+shape of the shift live and the v2 sequence stays covered by the sandbox and fixture suites.
+
+`D-I8-08` **The live half of I8 is blocked, and not by this code.** Every live experiment, 661 included, now reads
+DATA_UNTRUSTED on `stale_results`: event storage is off on Development (`D-I6-03`), so `as_of` never advances. With
+`revalidate_before_apply: true` a live apply therefore ends `voided_before_apply` and writes nothing - the machinery
+working as designed. Raising `max_results_age_minutes` would weaken a real safety property (`D-I5-04`), so the only
+honest unblock is the person enabling event storage and re-running `guardian sim --send`.

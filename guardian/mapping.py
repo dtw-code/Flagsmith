@@ -31,6 +31,9 @@ K_LIFT, K_CI_LOW, K_CI_HIGH, K_CHANCE_TO_WIN = "lift", "ci_low", "ci_high", "cha
 K_SRM_P_VALUE = "srm_p_value"
 K_EXCLUDED_IDENTITIES = "excluded_identities"
 K_TIMESERIES, K_POINTS, K_NEW_IDENTITIES = "timeseries", "points", "new_identities"
+K_MULTIVARIATE_OPTIONS, K_STRING_VALUE, K_KEY = "multivariate_options", "string_value", "key"
+K_INITIAL_VALUE = "initial_value"
+CONTROL = "control"
 
 # What a conversion-rate metric must aggregate by for the ladder to apply (2b).
 OCCURRENCE = "occurrence"
@@ -197,3 +200,18 @@ def to_evidence_snapshot(evidence: dict, *, fetched_at: str | None = None) -> Ex
         experiment_id=-1, status=exp_raw.get(K_STATUS), raw=exp_raw)
     return to_snapshot(summary, exp_raw or None, evidence.get("exposures"),
                        evidence.get("results"), fetched_at or str(evidence.get("now") or ""))
+
+
+def variation_values(experiment: dict) -> dict[str, str | None]:
+    """{variation key: the value Flagsmith serves for it}, for P9's identity probe (I8).
+
+    Control is the feature's `initial_value`; each variation is its multivariate option's
+    `string_value`. Read from the experiment payload so a renamed variation cannot quietly pass
+    the probe, and kept here because this is the one place that may read those raw names (X2).
+    """
+    feat = experiment.get(K_FEATURE) or {}
+    out: dict[str, str | None] = {CONTROL: feat.get(K_INITIAL_VALUE)}
+    for opt in feat.get(K_MULTIVARIATE_OPTIONS) or []:
+        if opt.get(K_KEY):
+            out[opt[K_KEY]] = opt.get(K_STRING_VALUE)
+    return out

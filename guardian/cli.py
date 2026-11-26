@@ -276,11 +276,22 @@ def _watch(a: list[str]) -> int:
 def _review(a: list[str]) -> int:
     from . import app
     from .review import run_review
+    from .setup.broker import MissingSecret
     pid = next((x for x in a[1:] if not x.startswith("--")), None)
     if not pid:
         print("review needs a proposal id (see `guardian inbox`)")
         return 2
-    rt = app.build_runtime()
+    try:
+        rt = app.build_runtime()
+    except (app.NotWired, MissingSecret) as e:
+        print(e)
+        return 2
+    # Say plainly what this run can do before the gate: in live mode an approval writes to real Flagsmith.
+    source = "live Flagsmith" if os.environ.get("RESULTS_SOURCE") == "mcp" else "fixtures"
+    if os.environ.get("GUARDIAN_REPLAY_DIR"):
+        source = "a recording of live Flagsmith"
+    print(f"mode {rt.gateway.mode}  ·  evidence from {source}  ·  "
+          + ("APPROVING WILL WRITE TO FLAGSMITH" if rt.gateway.mode == "live" else "nothing will be written"))
     res = run_review(rt, pid, checkpoint_path=os.environ.get("CHECKPOINT_DB_PATH", ".guardian/checkpoints.db"))
     print(f"outcome: {res.get('outcome')}  {res.get('reason') or ''}")
     return 0 if res.get("outcome") in ("approved", "verified", "approved_no_preview", "rejected", "deferred", "aborted", "superseded", "voided") else 1

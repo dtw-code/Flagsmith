@@ -86,10 +86,17 @@ def test_soak_check_flags_a_write(tmp_path):
     assert not soak.check(conn, state["run_id"]).ok
 
 
-def test_live_mode_is_refused_until_the_write_path_exists(monkeypatch, tmp_path):
+def test_a_dry_run_has_no_write_backend_at_all(tmp_path):
+    """I6/I7's real guarantee, kept after I8 gave live mode its backends (`D-I8-04`): in dry_run there is
+    nothing a write could even reach, so a soak cannot write by misconfiguration."""
+    rt, _, _ = _runtime(tmp_path, cycles=1)
+    assert rt.gateway.mode == "dry_run" and rt.gateway.backends == {} and rt.prober is None
+
+
+def test_an_unknown_mode_is_refused(monkeypatch, tmp_path):
     from guardian import app
     monkeypatch.setenv("RESULTS_SOURCE", "mcp")
-    monkeypatch.setenv("GUARDIAN_MODE", "live")
+    monkeypatch.setenv("GUARDIAN_MODE", "yolo")
     monkeypatch.setenv("GUARDIAN_DB_PATH", str(tmp_path / "x.db"))
-    with pytest.raises(app.NotWired, match="read-only until I8"):
+    with pytest.raises(app.NotWired, match="dry_run or live"):
         app.build_runtime()

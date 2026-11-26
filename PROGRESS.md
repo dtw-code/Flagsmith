@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I7 built, awaiting checkpoint** · 2026-11-26
+Last updated: **I8 built, BLOCKED on event storage** · 2026-11-26
 
 ---
 
@@ -90,7 +90,7 @@ nothing** — the contended resource is process creation, which is the very thin
 | **I5** | Verdicts on live data, thresholds approved | **Yes** | **DONE** - thresholds approved, `verdicts --live` built |
 | I6 | Monitor graph live, read-only soak | no | **DONE** - 7-cycle soak clean, `watch --live` |
 | I7 | Proposal graph to the gate on live evidence, dry run | **Yes** | **BUILT, awaiting your checkpoint** (replay of 661, `D-I7-01`) |
-| I8 | Real end experiment and traffic shift in the sandbox | **Yes** | not started |
+| I8 | Real end experiment and traffic shift in the sandbox | **Yes** | **BUILT + verified against a stub; NO live write made** - blocked on event storage (`D-I8-08`) |
 | I9 | Cleanup on the real target repo, no push | **Yes** | not started |
 | I10 | Real PR, `guardian finish`, flag deletion | **Yes** | not started |
 | I11 | Web channel, optional Slack channel | no | not started |
@@ -98,7 +98,12 @@ nothing** — the contended resource is process creation, which is the very thin
 
 ## 5. Resume point — what to do next
 
-**I7 is built and waiting for the human checkpoint (`checkpoints/I7.md`); after "continue" the next milestone is I8. Event storage is off, so I7 used `--replay` (fixtures/replay_661).** Ignore the I6-era text below. I6: `guardian watch --live` is read-only and ends with a soak check; event storage is OFF on Development (`D-I6-03`), so every live experiment reads DATA_UNTRUSTED and no live proposal exists yet - see `checkpoints/I6.md`. Say "continue to I7" and ignore the I6 section below. A new session needs
+**I8's code is built, tested and committed; no live write has been made. Read `checkpoints/I8.md` first.**
+
+The one blocker: event storage is off on Development, so every live experiment reads DATA_UNTRUSTED on
+`stale_results` and `revalidate_before_apply` voids any live apply before it writes (`D-I8-08`). Either the person
+enables event storage and re-runs `guardian sim --send`, or I8 stops where it is and I9 begins. The live write path
+itself is proven against a stub server and the instance's own OpenAPI document. Ignore the I6-era text below. I6: `guardian watch --live` is read-only and ends with a soak check; event storage is OFF on Development (`D-I6-03`), so every live experiment reads DATA_UNTRUSTED and no live proposal exists yet - see `checkpoints/I6.md`. Say "continue to I7" and ignore the I6 section below. A new session needs
 nothing beyond this file: no extra context, no pasted output, no re-reading the sub-projects. Say
 "continue to I6" and follow §1's read-this-much rule.
 

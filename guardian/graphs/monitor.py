@@ -45,6 +45,8 @@ class Runtime:
     shift_v2: bool = False                              # sandbox: also serve the target through a real flag version
     probe_attempts: int = 1                             # the real flag may take a few seconds to show a change
     probe_wait: float = 3.0
+    readback_attempts: int = 1                          # P8 against a real server: poll before calling it a mismatch (I8)
+    readback_wait: float = 5.0
     prober: Any = None                                  # identity probe: serve(proposal_row, identity) -> variation key or "control"
     evidence_dir: Path = Path(".guardian/evidence")
     sleep: Callable[[float], None] = time.sleep

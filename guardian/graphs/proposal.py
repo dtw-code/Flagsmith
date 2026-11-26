@@ -531,25 +531,40 @@ def build_proposal_graph(rt: Runtime, checkpointer):
         if row["status"] != "APPLIED":
             return {"outcome": "not_pending", "reason": f"proposal is {row['status']}"}
         plan = json.loads(row["plan_json"])
-        problems: list[str] = []
-        done = next((s for s in plan if s["tool"] == "experiment_complete"), None)
-        if done:
-            exp = _fetch_experiment(rt, row, run_id)
-            body = done["args"]["body"]
-            if exp["status"] != "completed":
-                problems.append(f"experiment status is {exp['status']!r}, expected 'completed'")
-            if exp.get("rollout_decision") != body["rollout_decision"] or exp.get("rollout_variant") != body.get("rollout_variant"):
-                problems.append(f"experiment decision is {exp.get('rollout_decision')!r}/{exp.get('rollout_variant')!r}, "
-                                f"expected {body['rollout_decision']!r}/{body.get('rollout_variant')!r}")
-        upd = next((s for s in plan if s["tool"] == "update_environment_feature_version_state"), None)
-        if upd:
-            states = gw.read("get_environment_feature_version_states",
-                             {"environment_pk": row["environment_id"], "feature_pk": row["feature_id"],
-                              "environment_feature_version_pk": _bindings(pid)["version_uuid"]}, run_id=run_id)["result"]
-            have = {m["multivariate_feature_option"]: m["percentage_allocation"] for m in states[0]["multivariate_feature_state_values"]}
-            want = {m["multivariate_feature_option"]: m["percentage_allocation"] for m in upd["args"]["multivariate_feature_state_values"]}
-            if have != want:
-                problems.append(f"flag allocation is {have}, expected {want}")
+
+        def _mismatches() -> list[str]:
+            """Only what the server says counts: the plan's intent is never assumed to have taken effect."""
+            found: list[str] = []
+            done = next((s for s in plan if s["tool"] == "experiment_complete"), None)
+            if done:
+                exp = _fetch_experiment(rt, row, run_id)
+                body = done["args"]["body"]
+                if exp["status"] != "completed":
+                    found.append(f"experiment status is {exp['status']!r}, expected 'completed'")
+                if exp.get("rollout_decision") != body["rollout_decision"] or exp.get("rollout_variant") != body.get("rollout_variant"):
+                    found.append(f"experiment decision is {exp.get('rollout_decision')!r}/{exp.get('rollout_variant')!r}, "
+                                 f"expected {body['rollout_decision']!r}/{body.get('rollout_variant')!r}")
+            upd = next((s for s in plan if s["tool"] == "update_environment_feature_version_state"), None)
+            if upd:
+                states = gw.read("get_environment_feature_version_states",
+                                 {"environment_pk": row["environment_id"], "feature_pk": row["feature_id"],
+                                  "environment_feature_version_pk": _bindings(pid)["version_uuid"]}, run_id=run_id)["result"]
+                have = {m["multivariate_feature_option"]: m["percentage_allocation"] for m in states[0]["multivariate_feature_state_values"]}
+                want = {m["multivariate_feature_option"]: m["percentage_allocation"] for m in upd["args"]["multivariate_feature_state_values"]}
+                if have != want:
+                    found.append(f"flag allocation is {have}, expected {want}")
+            return found
+
+        # A real server can take seconds to show an irreversible call's effect, so a single read would report a
+        # successful rollback as PARTIAL and alert a person for nothing. Bounded, and 1 attempt in fixture mode (I8).
+        problems = _mismatches()
+        for attempt in range(1, max(1, rt.readback_attempts)):
+            if not problems:
+                break
+            rt.sleep(rt.readback_wait)
+            problems = _mismatches()
+            audit.append(conn, "READBACK_RETRIED", "system", run_id=run_id, proposal_id=pid, node="read_back",
+                         payload={"attempt": attempt + 1, "remaining_problems": problems})
         if problems:
             db.transition(conn, pid, "PARTIAL", actor="system", node="read_back", run_id=run_id,
                           payload={"stage": "READBACK_MISMATCH", "problems": problems})

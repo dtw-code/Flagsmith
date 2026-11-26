@@ -60,7 +60,7 @@ MARKS = {
         "test_sandbox.py",
         "test_scenarios.py",
         "test_live_read.py",
-        "test_live_monitor.py", "test_live_proposal.py",
+        "test_live_monitor.py", "test_live_proposal.py", "test_live_apply.py",
         "test_s3_semantics.py",
     },
     "slow": {
