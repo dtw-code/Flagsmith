@@ -413,3 +413,14 @@ fail-closed skip would have thrown inside its own `except Exception: pass` and b
 nowhere. And `Broker._notify` passed a string where channels take a `Message`, so no notification
 would have reached the person. Both only surfaced because the tests assert on the audit row and the
 transcript rather than on the exception alone.
+
+**D-I2-08 - `CliChannel.confirm` defaults to NO, and the fake now mirrors it.** Found while
+re-reading the prompts before the user ran the wizard: `confirm` passed `default=True` to rich, so a
+bare Enter at "Allow writes to Production?" would have **allowed production**, and at "Add the Slack
+channel? (off by default)" would have **added Slack** - the opposite of what plan section 7 requires
+("unticked by default", "off by default"). The W4 test passed anyway because
+`ScriptedSetupChannel.confirm` returned `False` whenever its queue was empty: **the fake was kinder
+than reality**, which is precisely how this class of bug survives a green suite. Fixed both ways -
+the real channel defaults to `False` and takes an explicit `default=True` for opt-out prompts, and
+the fake now returns the *default* rather than a hard `False`. Three tests added: the real channel
+declines on a bare Enter, and production and Slack both stay off when the person just presses Enter.

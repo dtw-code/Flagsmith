@@ -98,8 +98,16 @@ class CliChannel:
         except (KeyboardInterrupt, EOFError) as e:
             raise Abort("prompt closed") from e
 
-    def confirm(self, prompt: str) -> bool:
+    def confirm(self, prompt: str, default: bool = False) -> bool:
+        """Defaults to NO.
+
+        A bare Enter must never grant anything. With `default=True` here, pressing Enter at
+        "Allow writes to Production?" would have allowed production, and at "Add the Slack
+        channel?" would have added Slack - both the opposite of what the plan requires
+        ("unticked by default", "off by default"). Callers that want an opt-out prompt pass
+        default=True explicitly.
+        """
         try:
-            return Confirm.ask(prompt, console=self.console, default=True)
+            return Confirm.ask(prompt, console=self.console, default=default)
         except (KeyboardInterrupt, EOFError) as e:
             raise Abort("prompt closed") from e

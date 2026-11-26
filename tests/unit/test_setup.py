@@ -48,8 +48,14 @@ class ScriptedSetupChannel:
     def ask_choice(self, prompt: str, choices: list[str], default: str | None = None) -> str:
         return self.choices.pop(0) if self.choices else (default or choices[0])
 
-    def confirm(self, prompt: str) -> bool:
-        return self.confirms.pop(0) if self.confirms else False
+    def confirm(self, prompt: str, default: bool = False) -> bool:
+        """Mirrors CliChannel: an unanswered prompt takes the DEFAULT, which is no.
+
+        The first version of this fake returned False unconditionally, which is why it passed
+        while the real channel defaulted to True and would have allowed production on a bare
+        Enter. A fake that is kinder than reality hides exactly this class of bug.
+        """
+        return self.confirms.pop(0) if self.confirms else default
 
     @property
     def transcript(self) -> str:
@@ -426,3 +432,39 @@ def test_doctor_reports_an_allowed_production_target_as_a_failure(tmp_path):
     by = {n: (ok, msg) for n, ok, msg in doctor.check_setup(root=tmp_path)}
     assert by["no_production_target"][0] is False
     assert "Production EU" in by["no_production_target"][1]
+
+
+# =========================================================================== prompt defaults
+def test_the_real_channel_declines_on_a_bare_enter(monkeypatch):
+    """Nothing is granted by pressing Enter: not production, not Slack, not saving a secret."""
+    import rich.prompt
+
+    from guardian.channels.cli import CliChannel
+
+    seen = {}
+
+    def fake_ask(prompt, *, console=None, default=None, **kw):
+        seen["default"] = default
+        return default                              # what rich returns for a bare Enter
+
+    monkeypatch.setattr(rich.prompt.Confirm, "ask", staticmethod(fake_ask))
+    ch = CliChannel()
+    assert ch.confirm("Allow writes to Production?") is False
+    assert seen["default"] is False
+    assert ch.confirm("Opt out of something?", default=True) is True
+
+
+def test_production_is_declined_when_the_person_just_presses_enter(tmp_path):
+    """End to end through the wizard, with the fake now mirroring the real default."""
+    ch = ScriptedSetupChannel(choices=["Development (119158)"])      # no confirms queued at all
+    w = Wizard(ch, store_at(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
+    w.step3_targets()
+    assert w.cfg.flagsmith.target_environments == []
+    assert w.cfg.writable_environment_ids() == [119158]
+
+
+def test_slack_is_off_when_the_person_just_presses_enter(tmp_path):
+    ch = ScriptedSetupChannel()
+    w = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path)
+    r = w.step10_slack()
+    assert r.status == SKIPPED and "slack" not in w.cfg.channels
