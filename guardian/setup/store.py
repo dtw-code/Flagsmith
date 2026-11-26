@@ -86,10 +86,25 @@ class SecretStore:
         self.harden()
 
     def harden(self) -> None:
-        """0600. On Windows `chmod` only moves the read-only bit, so this is best effort."""
+        """Restrict the file to this user only.
+
+        POSIX: 0600. Windows: `os.chmod` only toggles the read-only bit and leaves the NTFS ACL
+        wide open, so `icacls` is used to drop inheritance and grant this user alone. Without
+        this, the permission check below could never pass on Windows.
+        """
         try:
             os.chmod(self.path, stat.S_IRUSR | stat.S_IWUSR)
         except OSError:
+            pass
+        if os.name != "nt":
+            return
+        user = os.environ.get("USERNAME") or ""
+        if not user:
+            return
+        try:
+            subprocess.run(["icacls", str(self.path), "/inheritance:r", "/grant:r", f"{user}:F"],
+                           capture_output=True, text=True, timeout=20)
+        except Exception:
             pass
 
     # ------------------------------------------------------------------ api
@@ -137,13 +152,30 @@ class SecretStore:
         except Exception:
             return False
 
+    # ACL entries that mean "someone other than this user can read it".
+    BROAD_PRINCIPALS = (r"Everyone", r"BUILTIN\Users", r"Authenticated Users", r"BUILTIN\Administrators")
+
     def is_world_readable(self) -> bool:
+        """True when somebody other than this user can read the file.
+
+        On POSIX this is the group/other read bits. On Windows those bits are meaningless - the
+        mode always reports them - so the real ACL is read with `icacls`. Getting this wrong
+        turned the doctor check into a permanent failure on Windows, which is how it was found.
+        """
         if not self.path.exists():
             return False
+        if os.name != "nt":
+            try:
+                return bool(self.path.stat().st_mode & (stat.S_IRGRP | stat.S_IROTH))
+            except OSError:
+                return False
         try:
-            return bool(self.path.stat().st_mode & (stat.S_IRGRP | stat.S_IROTH))
-        except OSError:
+            r = subprocess.run(["icacls", str(self.path)], capture_output=True, text=True, timeout=20)
+        except Exception:
+            return False                      # cannot tell; do not cry wolf
+        if r.returncode != 0:
             return False
+        return any(pr in r.stdout for pr in self.BROAD_PRINCIPALS)
 
     def gitignore_covers_env(self, root: Path | None = None) -> bool:
         gi = (root or self.path.parent) / ".gitignore"

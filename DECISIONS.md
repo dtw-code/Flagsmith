@@ -442,3 +442,21 @@ and the speedup I claimed earlier does not hold.
 Pinned: `-m slow -n 4 --dist loadfile`, the only fully green parallel configuration. This makes the
 user's instruction (`D-I1-14`) sharper rather than weaker - the heavy tier is expensive full stop,
 so run it only before a human checkpoint, and never to re-confirm the cheap gates.
+
+**D-I2-10 - Two bugs found by running `doctor` against the user's real `guardian setup` output.**
+Neither was reachable from the fixture tests, which is the point of the checkpoint.
+
+1. **`env_file_not_world_readable` could never pass on Windows.** `harden()` called `os.chmod`,
+   which on NTFS only toggles the read-only bit, and `stat().st_mode` reports the group/other read
+   bits regardless. So a **hard-fail** check was permanently red and would have blocked `doctor`
+   forever. Fixed properly rather than downgraded: on Windows `harden()` now runs
+   `icacls <path> /inheritance:r /grant:r <user>:F`, and `is_world_readable()` reads the real ACL
+   with `icacls` instead of a meaningless mode. Running it restricted the user's actual `.env`,
+   which `chmod` never had.
+2. **`secrets_present` asked "is ANY secret set".** The user's `sandbox` profile, carrying only the
+   generated `APPROVAL_HMAC_SECRET`, therefore passed - while its adapters resolve to
+   `results=mcp, flags=sandbox` and it cannot read anything at all. Now `config.required_secrets()`
+   derives the needed set from the **resolved adapters** and `doctor` names exactly what is
+   missing. `demo` requires none, so the I2 DoD still holds: the scenario runner brings its own
+   throwaway approval secret and ignores `.env` (`D-2B-53`), and a missing approval secret is still
+   WARNed about separately.

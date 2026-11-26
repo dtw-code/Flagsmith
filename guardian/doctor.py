@@ -84,7 +84,7 @@ def check_fixtures(dummy_dir: Path | None = None) -> list[tuple[str, bool, str]]
 
 def check_setup(root: Path | None = None, profile: str | None = None) -> list[tuple[str, bool, str]]:
     """Config and secret hygiene (I2). Values are never printed - only names and last 4 characters."""
-    from .setup.config import ConfigError, PROFILE_ADAPTERS, default_path
+    from .setup.config import ConfigError, PROFILE_ADAPTERS, default_path, required_secrets
     from .setup.config import load as load_config
     from .setup.store import SecretStore
 
@@ -110,11 +110,14 @@ def check_setup(root: Path | None = None, profile: str | None = None) -> list[tu
 
     store = SecretStore(path=root / ".env")
     present = store.names_present()
-    # `demo` needs no credential at all, which is what makes the regression suite runnable anywhere.
-    needs_secrets = cfg.profile != "demo"
-    out.append(("secrets_present", (not needs_secrets) or bool(present),
-                ", ".join(present) if present else ("none needed for demo" if not needs_secrets
-                                                    else "none, and this profile needs some")))
+    # Not "is any secret present" - that passed a sandbox profile with no Flagsmith key at all.
+    # Ask what THIS profile's resolved adapters need, and name exactly what is missing.
+    needed = required_secrets(cfg)
+    missing = [n for n in needed if not store.get(n)]
+    out.append(("secrets_present", not missing,
+                (", ".join(present) if present else "none") if not missing
+                else f"missing for profile {cfg.profile}: {', '.join(missing)} "
+                     f"(run `guardian setup --only ...`); present: {', '.join(present) or 'none'}"))
     out.append(("env_file_not_tracked", not store.is_tracked_by_git(),
                 "not tracked" if not store.is_tracked_by_git() else "TRACKED BY GIT - remove it from the index now"))
     out.append(("env_file_not_world_readable", not store.is_world_readable(),
@@ -149,7 +152,8 @@ def run(argv: list[str] | None = None) -> int:
     hard = {"tools_count", "allowlisted_tools_exist", "read_allowlist_is_readonly", "write_allowlist_is_write",
             "guardian_mode", "sqlite_triggers", "binary_git", "dummy_fixtures_present",
             "config_valid", "profile", "adapters_resolve",
-            "env_file_not_tracked", "gitignore_covers_env", "env_file_not_world_readable"}
+            "env_file_not_tracked", "gitignore_covers_env", "env_file_not_world_readable",
+            "secrets_present"}
     bad = 0
     for name, ok, msg in results:
         hardfail = name in hard or name.startswith("fixture_")

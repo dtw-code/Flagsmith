@@ -210,3 +210,29 @@ def save(cfg: Config, path: Path | None = None, *, root: Path | None = None) -> 
         + yaml.safe_dump(cfg.to_dict(), sort_keys=False, allow_unicode=True),
         encoding="utf-8")
     return p
+
+
+# Which secrets each adapter choice needs. `doctor` uses this so a profile that cannot possibly
+# work is reported as broken, rather than passing because *some* secret happened to be present.
+ADAPTER_SECRETS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("results", "mcp"): ("FLAGSMITH_API_KEY",),
+    ("flags", "sandbox"): ("FLAGSMITH_API_KEY", "FLAGSMITH_CLIENT_ENV_KEY"),
+    ("github", "real"): ("GITHUB_TOKEN",),
+    ("coder", "openrouter"): ("OPENROUTER_API_KEY",),
+}
+
+
+def required_secrets(cfg: "Config") -> list[str]:
+    """Every secret the resolved adapters need.
+
+    APPROVAL_HMAC_SECRET is required for every profile EXCEPT demo: the scenario runner sets its
+    own throwaway secret and ignores .env (D-2B-53), and the I2 definition of done is that
+    `doctor --profile demo` passes with no secrets present at all. `doctor` still WARNs about a
+    missing approval secret separately, so it is never silently absent.
+    """
+    needed = set() if cfg.profile == "demo" else {"APPROVAL_HMAC_SECRET"}
+    for name in ("results", "flags", "github", "coder"):
+        needed.update(ADAPTER_SECRETS.get((name, cfg.adapter(name)), ()))
+    if "slack" in cfg.channels:
+        needed.add("SLACK_BOT_TOKEN")
+    return sorted(needed)

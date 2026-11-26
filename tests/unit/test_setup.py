@@ -468,3 +468,51 @@ def test_slack_is_off_when_the_person_just_presses_enter(tmp_path):
     w = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path)
     r = w.step10_slack()
     assert r.status == SKIPPED and "slack" not in w.cfg.channels
+
+
+# =========================================================================== profile-aware secrets
+def test_required_secrets_follow_the_profiles_adapters():
+    from guardian.setup.config import required_secrets
+    # demo needs NOTHING: the scenario runner brings its own approval secret (D-2B-53),
+    # and the I2 DoD is that doctor --profile demo passes with no secrets present.
+    assert required_secrets(C.demo_config()) == []
+    assert required_secrets(C.Config(profile="sandbox")) == [
+        "APPROVAL_HMAC_SECRET", "FLAGSMITH_API_KEY", "FLAGSMITH_CLIENT_ENV_KEY"]
+    live = required_secrets(C.Config(profile="live"))
+    assert "GITHUB_TOKEN" in live
+    slack = C.Config(profile="sandbox")
+    slack.channels.append("slack")
+    assert "SLACK_BOT_TOKEN" in required_secrets(slack)
+
+
+def test_doctor_fails_a_sandbox_profile_that_has_no_flagsmith_key(tmp_path):
+    """The bug this replaces: `secrets_present` only asked "is ANY secret set", so a sandbox
+    profile with nothing but a generated approval secret passed, although it cannot read at all."""
+    from guardian import doctor
+    cfg = C.Config(profile="sandbox")
+    cfg.completed_steps = ["profile", "summary"]
+    C.save(cfg, root=tmp_path)
+    (tmp_path / ".gitignore").write_text(".env\n", encoding="utf-8")
+    s = store_at(tmp_path)
+    s.set("APPROVAL_HMAC_SECRET", "x" * 64)
+    by = {n: (ok, msg) for n, ok, msg in doctor.check_setup(root=tmp_path)}
+    assert by["secrets_present"][0] is False
+    assert "FLAGSMITH_API_KEY" in by["secrets_present"][1]
+    assert "FLAGSMITH_CLIENT_ENV_KEY" in by["secrets_present"][1]
+    # ...and the same store passes under `demo`, which needs no credential
+    cfg.profile = "demo"
+    C.save(cfg, root=tmp_path)
+    by = {n: ok for n, ok, _ in doctor.check_setup(root=tmp_path)}
+    assert by["secrets_present"] is True
+
+
+def test_harden_actually_restricts_the_file_on_this_platform(tmp_path):
+    """`os.chmod` alone leaves the NTFS ACL open, so this check could never pass on Windows."""
+    s = store_at(tmp_path)
+    s.set("FLAGSMITH_API_KEY", FAKE_MASTER)
+    s.harden()
+    assert s.is_world_readable() is False, "harden() must make the file unreadable to others"
+
+
+def test_a_missing_env_file_is_not_reported_as_world_readable(tmp_path):
+    assert SecretStore(path=tmp_path / "nope.env").is_world_readable() is False
