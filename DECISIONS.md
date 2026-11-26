@@ -1,0 +1,156 @@
+# DECISIONS.md (merged)
+
+**One merged copy** (plan rule 10). Three blocks, each with its own prefix so the original
+numbering stays readable against the sub-projects' checkpoints:
+
+| Prefix | Origin | Count |
+| --- | --- | --- |
+| `D-M1-nn` | Mini-Graph 1 `DECISIONS.md` | 7 |
+| `D-2B-nn` | Phase 2b `DECISIONS.md` | 58 |
+| `D-I0-nn` | Taken during integration milestone I0 | see below |
+
+Where a 2b decision and the Integrated Build Plan disagree, the plan wins on **integration**
+and Phase 2 wins on **behaviour**; the conflict and the rule that settled it are recorded here.
+
+---
+
+## D-I0: integration decisions taken at I0
+
+**D-I0-01 — Base and direction.** Phase 2b is the base (plan §4): it holds every graph, the
+store and the safety machinery (6,782 lines against Mini-Graph 1's 1,031). Mini-Graph 1 supplies
+the live MCP transport, `mapping.py` and the report. Neither sub-project folder is committed to
+this repository or pushed anywhere (user instruction); both are tagged `pre-integration` in place
+and are reference-only.
+
+**D-I0-02 — No secret is copied in, and `meta.json` is treated as one.** Neither `.env` was read
+at I0 and neither will be (plan rule 6). `fixtures/meta.json` is identical in both sub-projects
+but records an environment **client** api_key; it is imported only after the key is replaced with
+a fake (`fs_test_FAKE_0000`), and the I2 secret-canary test scans for the real value.
+
+**D-I0-03 — Redacted fixtures win.** All 12 shared B0 payloads differ byte-for-byte between the
+sub-projects; the cause is 2b D-2B-10 (owner emails and names redacted). The plan asked to
+"deduplicate by content hash. Keep both if they differ" — the hashes differ only because of the
+redaction, so keeping both would re-introduce unredacted personal data. **Resolution:** keep only
+the redacted 2b copies, drop Mini-Graph 1's, and record it here instead of in two fixture sets.
+
+**D-I0-04 — X2 (raw field names only in `mapping.py`) is a real refactor, not a move.** 2b reads
+raw Flagsmith keys in 14 modules (~76 occurrences), `stats.py` among them with 17. The plan says
+both "`stats.py` keep (2b) — no logic change" (§4) and "no raw field name outside `mapping.py`"
+(§9 X2). These cannot both hold. **Resolution for I1:** the mapping layer is introduced and
+`stats.py` is changed to take the evidence snapshot only — a signature change at its boundary,
+with its 52 tests kept green and its verdict logic untouched. `flagstore.py` and `sandbox.py`
+model the *Flagsmith server*, not our evidence, so they are exempt from X2 and the grep test
+excludes them, alongside `mapping.py` and the fixtures. Flagged for the I0 checkpoint as **Q1**.
+
+**D-I0-05 — Mini-Graph 1 nodes do not survive as nodes.** Its five built nodes are smaller than
+the 2b monitor graph that already does the same work (`init_run`, `bootstrap_clients`,
+`select_next` total 71 lines). They fold into 2b's monitor graph and into `McpResultsSource`;
+Phase 2 node names win (`fetch_evidence`, not `fetch_experiment`), per plan §4.
+
+**D-I0-06 — Mini-Graph 1's transport replaces 2b's MCP client.** 2b `adapters/mcp_client.py`
+(48 lines) has no test at all (2b D-2B-37); Mini-Graph 1's `transport.py` is the one proved
+against the live server. The 2b file is dropped, as plan §4 directs.
+
+**D-I0-07 — The regression lock runs the fast tier per commit, the slow tier per milestone.**
+Plan rule 7 asks for S1-S14 plus the Mini-Graph 1 offline tests green "after every commit".
+Measured at I0, that is unaffordable: `test_cleanup` alone takes 136 s, `test_finish_crash` 57 s,
+and four more files exceed 110 s, because each test spawns real `git` worktrees and runs the demo
+app's own `pytest` as a baseline (2b D-2B-42). **Nothing is broken** — no file failed.
+**Resolution:** two gates, not one.
+
+- **Per commit (the lock):** `pytest -m "unit or fixtures"` — tier A+B, 286 tests, ~45 s, plus
+  the Mini-Graph 1 offline tests once they are re-pointed in I1. Red blocks the commit.
+- **Per milestone, before the checkpoint:** add `-m slow` — the git/subprocess tier, including
+  S1-S14 in full. Red blocks the milestone.
+
+This keeps the plan's intent (no silent regression reaches a checkpoint) at a cost that allows
+commits per milestone. It **relaxes a stated plan rule**, so it is flagged at the I0 checkpoint as
+**Q3** and needs the user's approval before I1 relies on it.
+
+**D-I0-08 — Tiering decides import order, so the heavy modules arrive at their own milestone.**
+The user asked at I0 to take "only the clear useful modules" from Phase 2b. Read against the plan
+this is an ordering decision, not a deletion: every 2b module is still wanted, but the
+git/subprocess-bound cleanup, GitHub, finish and chaos modules (tier C, ~1,900 lines) are not
+needed before I9, I10 and I12. They are marked `defer` in INTEGRATION_MAP §2.2 and stay in the
+frozen sub-project until their milestone, so I1 restructures ~4,900 lines of tier A+B instead of
+the whole 6,782 and the fast lock is green from the start. Nothing is dropped except the two files
+superseded on their merits (D-I0-06 and Mini-Graph 1's `graph.py`/`cli.py`/`narrate.py`).
+
+**D-I0-09 — I0 changed no code.** Only `.gitignore`, `.gitattributes`, the empty §5 layout and the
+three merged documents were written; the two sub-projects were tagged but not modified. The suite
+numbers in INTEGRATION_MAP §4 are therefore a true "before" baseline.
+
+---
+
+## D-M1: Mini-Graph 1 (verbatim, renumbered D-M1-01..07)
+
+1. **Transport/client:** official `mcp` SDK 2.3.0, Streamable HTTP (`streamable_http_client` + `create_mcp_http_client(headers=...)`). Run in a private asyncio thread behind a sync gateway.
+2. **Python:** `.venv` built from Python 3.13 (the default `python` on PATH is msys without pip).
+3. **Layout:** package `mini1/` at repo root; `fixtures/`, `tests/`, docs at repo root (not nested).
+4. **project_id -> environments:** experiment tools need `environment_api_key`, so bootstrap/discover call read-only `list_project_environments` (added to allow-list). `--environment-id` filters to one environment. API keys of environments are held in the runtime object, not in graph state.
+5. **Allow-list rule:** only the 5 named read tools AND `read_only_hint == true` in tools/list; gateway also rejects names with write-style prefixes.
+6. **Derived values:** metric_value = sum/n (noted in snapshot notes); control = arm named `control`; both UNVERIFIED conventions.
+7. **Secrets:** `.env` is git-ignored; real keys only there.
+
+---
+
+## D-2B: Phase 2b (verbatim, renumbered D-2B-01..58)
+
+1. **Project location:** `flagsmith_pahse2_dummy`, package `guardian/`, Python 3.13 venv. Real recorded B0 payloads copied from the Phase 1 project into `fixtures/real/` (untouched contract fixtures).
+2. **Tool gating (slice finding #11):** `guardian/toolpolicy.py`. A call is allowed only if (annotation says read-only AND name in READ_ALLOWLIST) or (name in an explicit WRITE allow-list). Missing annotation = write.
+3. **`update_experiment` is a candidate for S4** (its schema exposes `status`, `ended_at`, `rollout_decision`, `rollout_variant`) although docs say it only changes name/hypothesis. UNVERIFIED; it is on the write allow-list only so the spike can test it on a throwaway experiment. Remove if S4 says no.
+4. **No tool exists** for end-experiment or delete-feature (confirmed against the 54 recorded tools). Fallbacks: Management API from the instance OpenAPI doc, else manual with read-back.
+5. **Missing tools on this machine:** `gh` and `rg` not on PATH (doctor WARN). Dart is present (flutter bundle), so the Dart pack stays first.
+6. **Rollout step design (from B1):** the plan's P6 (end) and P7 (shift) collapse into ONE Management API call, `experiment_complete` with `rollout_decision` (`variant` or `control`), followed by read-back and identity probe (P8). The v2 draft/update/publish sequence is the fallback (experiment already completed, or `complete` failed). Because the call is irreversible and also changes live traffic, it needs the typed phrase `END <experiment_id>`, and the plan hash covers the decision and option id. Containment (`experiment_rollout` PATCH to 0) is the reversible step 0 for rollback proposals.
+7. **Management API adapter** may call only `guardian/mgmt_routes.ALLOWED`; every call needs the same approval token as MCP writes.
+8. **User answers (2026-11-25):** sandbox writes in env 119158 are OK (flags and experiments); demo app is **Python + Streamlit** (changes plan A7: Python pack first with pytest, Dart pack deferred); GitHub is **fake** until B8; placeholder ceilings kept (E4 2%, E9 5%); critical metrics are payment_failure, checkout_error, login_failure. OpenRouter ids not given, so the LLM is scripted until B7.
+9. **`update_experiment` removed** from the write allow-list (cannot be called with a valid body).
+10. **Fixtures are redacted** (owner emails and names) in `fixtures/real/`, including the B0 files.
+11. **Dummy numbers (B2).** The real payload (exp 438) shows a symmetric interval around a relative lift and `chance_to_win` ~ Phi(lift / se_lift), se_lift = r * sqrt((1-rc)/sum_c + (1-ra)/sum_a). The generator uses exactly that, reports `chance_to_win` in the metric's good direction (policy `good_direction`), and asserts lift == r-1 and sum_squares == sum. With that formula the slice table's counts cannot reach the intended verdicts, so counts changed (thresholds did not): E3 sums 380/378 (was 372/368: C's interval touched zero), E4 failures 38 vs 10 (was 25: interval crossed zero so only HARMFUL), E5 failures 42 vs 24 (was 38: win 0.075 > 0.05), E11 refund_rate 72 vs 60 on n=10000 (same identities as the primary metric).
+12. **Ladder details.** (a) null results and status are checked first, both reasons recorded; (b) the collecting gate runs before the missing-inference and G5 checks, because a collecting arm legitimately has no inference; (c) the Flagsmith conversion floor applies to every occurrence metric, failure rates included (open question in checkpoint B2); (d) a winner that is not yet stable for `confirmation_cycles` is returned as INCONCLUSIVE with reason `awaiting_confirmation` and `winner_seen=True`, and the monitor counts consecutive `winner_seen` cycles (stored as `consecutive_count`); (e) `evidence_hash` covers experiment, results and exposures but not `now`; (f) `srm_unknown` is an info reason when `allow_unknown_srm` is true, a blocker otherwise; (g) `stats.evaluate` takes `allowed_statuses` (default only `running`) so P2 re-validation can accept `completed`.
+13. **Priority and alert.** HIGH for SEVERE_HARM, and for HARMFUL_VARIANT when any harmed metric is critical, a failure rate, or a guardrail; otherwise NORMAL. `alert=True` when a critical metric is involved in a harm, systemic or guardrail verdict.
+14. **No threshold literals in stats.py**, enforced by an AST test (only 0, 1, 2, 4, 0.5 allowed: sign, midpoint, Wilson formula).
+15. **Confirmed by the user at the B2 checkpoint:** Flagsmith's 5-conversion floor stays on every occurrence metric, failure rates included. Accepted consequence: harm on a failure-rate metric is not evaluated until each arm has 5 conversions (failures).
+16. **Store (B3).** Python `sqlite3`, WAL, `BEGIN IMMEDIATE` for writers, savepoints when nested. Open states for dedupe: PENDING_APPROVAL through PR_PENDING_APPROVAL except the terminal ones (list in `store/db.py`). FAILED_PREFLIGHT from the plan is recorded as `FAILED` with a reason in the audit payload.
+17. **Plans name environments by id.** The gateway injects `environment_api_key` for `experiment_complete` and `experiment_rollout`; a literal key anywhere in a plan is refused (`PLAN_HAS_SECRET`).
+18. **Write registry** (`gateway.WRITE_REGISTRY`) maps (backend, tool) to its required gate: A1 flag state and experiment end, A4 flag deletion, A2 worktree, A3 push and PR. `experiment_start` is deliberately absent (seed script only).
+19. **Reads need read-only annotation AND the read allow-list** (`toolpolicy.may_read`); writes need a non-read annotation AND the write allow-list plus a token.
+20. **Idempotent skip precedes token checks**: a step that already SUCCEEDED returns SKIPPED even if its token has expired, because nothing is written. A step left `STARTED` raises `NeedsReconcile` unless the caller passes `resume=True` after reading live state.
+21. **Monitor (B4).** Statuses other than `completed` are evaluated (a `created` experiment gets its null-results reason recorded). An unchanged snapshot plus unchanged policy is not re-evaluated or re-recorded. A verdict change supersedes only a PENDING_APPROVAL proposal; later states get an audit note. Critical-metric alerts are sent at proposal creation, before the inbox entry. Notifications for notify-only verdicts are sent when the verdict changes, not every cycle.
+22. **Durability setting.** `db.connect(synchronous="FULL")` is the default; tests pass `NORMAL`. WAL plus NORMAL survives process crashes but can lose the last commits on power loss, which is why production keeps FULL.
+23. **Flag scan** matches the key as written plus snake, kebab, camel and Pascal forms with identifier boundaries; excluded globs mirror `cleanup.yaml` defaults.
+24. **Proposal graph (B5).** Nodes: load_proposal (P1), revalidate_evidence (P2), preflight_build_plan (P3), request_approval (P4), await_decision (LangGraph `interrupt`), check_decision (P5), dry_run_preview. Checkpoints go to `CHECKPOINT_DB_PATH` (SQLite, `durability="sync"` so a hard kill resumes at the exact node). The `proposals` table stays the source of truth: every node can run twice, and a fresh run on an already approved proposal finishes the missing step instead of repeating it.
+25. **Plans per candidate.** A winner proposal stores one plan per qualifying variation (`to_state_json.plans`, with `plan_hashes`). The person's choice picks one plan, and the token is bound to that plan's hash. A rollback has one plan: contain (`experiment_rollout` 0%, reversible) then `experiment_complete` with `control`, or with `variant` when another treatment is the proven safe state (DECISIONS 6).
+26. **What a decision must contain (A1).** `proposal_id`, `gate`, `decision` (approve, reject, defer), `actor` as `human:<name>`, the `evidence_hash` it was shown, the `plan_hash` of the chosen plan, `chosen_variation` when several qualify, and the typed phrase `END <experiment_id>` for an approval. Anything else is not accepted: the proposal stays pending, nothing is recorded as approved, and the person is asked again (3 tries).
+27. **Re-validation twice.** P2 re-reads the evidence before anybody is asked: a changed verdict (or a changed candidate set or safe state) supersedes the proposal and nobody is asked. Same verdict with new numbers refreshes `evidence_hash` so the person sees the current numbers. P5 re-reads once more after the answer: if the verdict moved while the request was open, the approval is voided (`APPROVAL_VOIDED`, proposal SUPERSEDED, no token). Numbers that moved inside the same verdict do not void it; the token is bound to the evidence the person actually saw.
+28. **Token handling.** Minted only in `proposal_graph._issue_token` (grep test), kept in `Runtime.scratch`, never in graph state, checkpoints or the database (only the sha256). A process that resumes after the commit re-issues a token from the recorded approval (`TOKEN_REISSUED` audit event) and the plan hash must still match.
+29. **Pre-flight (B5 subset).** Environment allowed, experiment `running`, feature matches, `experiment_rollout` complete, every variation named in the plan has a labelled multivariate option. A `completed` experiment fails pre-flight until the v2 fallback sequence is built (B6). The foreign-override check (S9 in B1) needs `list_feature_segments`, which the fixtures do not serve; it comes with the sandbox work in B6.
+30. **Dry-run preview.** In dry-run, after an approval the graph sends each plan step through `gateway.write` so the token, plan hash, environment and registry checks all run; the gateway returns DRY_RUN and writes nothing. Live execution is B6.
+31. **Live mode (B6) runs P6 to P9 in the proposal graph:** `apply_plan` (re-validates once more, then runs the approved plan step by step; P6 and P7 are one node because `experiment_complete` also serves the target), `read_back` (P8), `probe_verify` (P9). State path: APPROVED, SHIFTING, APPLIED, VERIFIED, with PARTIAL or FAILED on trouble. A run stops at the first failed step (I8); a plan whose first step fails is FAILED (nothing changed, a new proposal is needed), one that failed after a success is PARTIAL (`guardian review` retries the rest without repeating done steps).
+32. **A call that answered an error may still have taken effect.** Before declaring a step failed the executor reads live state; if the effect is there the step is recorded as reconciled (`STEP_RECONCILED`) and the plan goes on. The same read decides a step left `STARTED` by a crash (`NeedsReconcile`): effect present, record it; absent, run it once with `resume=True`. v2 draft steps are never reconciled by reading; they are safe to repeat (a stale draft is harmless).
+33. **v2 fallback plan** (experiment already `completed`, or sandbox): create draft, update state, publish. Ids that exist only at run time are placeholders (`${version_uuid}`, `${state_id}`, `${enabled}`, `${feature_state_value}`, `${mv_id.<option id>}`) filled from reads and from the audit log (`STEP_BINDING`); allocations (100 for the target, 0 for the rest) are in the approved plan. A failed update stops the plan before publish (B1 S6).
+34. **Old approvals are not reused.** A resumed or retried apply may re-issue a token from the recorded approval only while it is younger than `approval_ttl_minutes`; after that the outcome is `approval_expired` and nothing more is written.
+35. **Fake flag store** (`adapters/flagstore.py`): models a running experiment as an override that outranks the base state, `complete` as end plus serve-to-all, `rollout` needing the full body, v2 drafts. It persists to `.guardian/fake_flagstore.json` so separate commands share one world, counts effective calls per tool (used by the crash tests), and supports faults: error, error after the effect, silent no-op. It is what `GUARDIAN_MODE=live` with `FLAG_BACKEND=fake` (default) writes to.
+36. **Sandbox** (`FLAG_BACKEND=sandbox`): the experiment stays simulated (fake store), the flag is real. The plan gets the v2 steps after the end step (`Runtime.shift_v2`). Plans keep the dummy ids; `adapters/sandbox.py` translates feature and option ids to the real throwaway flag on the way out and back on the way in, so the plan hash is the same one the person approved. Defence in depth on top of the gateway: only environment 119158, only mapped `guardian_demo_*` flags, anything mentioning Production refused. The probe is the client-SDK endpoint with `FLAGSMITH_CLIENT_ENV_KEY` and retries up to 8 times (a real flag can take seconds to change). Seeding and teardown are CLI commands run by a person (`guardian sandbox seed|status|teardown`), never by a graph.
+37. **Not exercised against Flagsmith:** the sandbox adapters are tested against a stub of the real server (different ids, so translation is checked both ways) and against the recorded B1 shapes. `McpClient` (transport) and `EdgeProber._http` have no test; the live run is the B6 human checkpoint.
+38. **Cleanup graph (B7)** `guardian/cleanup_graph.py`, started with `guardian cleanup <proposal_id>` on a VERIFIED proposal: references, gate A2, local working copy, baseline, model edits, validation, verification, local commit, gate A3 (PR approval with the diff). Push and PR are B8, so the run ends at `PR_PENDING_APPROVAL` with a recorded A3 approval bound to the hash of the exact diff shown.
+39. **Gate step numbers are disjoint.** The gateway makes a step idempotent by `proposal_id:step_no`; the A1 rollout already used steps 1..n, so A2's first step was silently skipped as "already done" (found by the first S10 run). A2 uses steps 101 and 102, A3 uses 201 and 202.
+40. **The model only proposes search/replace edits** (`{path, old, new}`, `old` must occur exactly once). Plain code (`cleanup.validate`) refuses: a file with no reference or an excluded path (`out_of_locality`), an edit further than `window_lines` (15) from any reference, a change to another flag's SDK read (`touches_other_flag`), any change to a line matching `keep_patterns` such as the conversion call (`keep_pattern_changed`), secrets in added text (`secret_in_diff`), a Python file that no longer parses (`syntax_error`), code that still reads the flag or its alias constant (`residual_reference`), too many changed lines, no change. The model gets the problems back and 3 tries; a refused diff is never written anywhere.
+41. **Residual mentions** in comments and docs are reported in the PR text and the A3 request, never edited and never a failure. Constants that hold the key (`CHECKOUT_CTA_FLAG = "checkout_cta"`) are found automatically and their uses count as references. A flag with a longer name (`checkout_cta_v2`) is never a match.
+42. **Verification is judged against a baseline** run in the same working copy before any edit: lint and build must not regress, no test that passed may fail, and tests must not vanish. A red baseline is allowed to stay red only with the same failures. Red after cleanup means FAILED, no PR is offered, and the working copy is kept.
+43. **Safety around git.** The target must be a git top level of its own (a folder inside the guardian repository is refused), clean, and working copies live only under `WORKTREE_ROOT`; branches start with `guardian/`; the base is a full commit id. `guardian demo init-repo` makes a throwaway repository from `fixtures/demo_app`. `core.autocrlf` is off there so files stay byte for byte.
+44. **A crash can leave a half-written diff in our own working copy.** The next run resets it to the base commit before asking for edits again (`WORKTREE_RESET` audit event); a job whose edits are already recorded is not edited twice.
+45. **The real model** (`OpenRouterCoder`) is written and tested with a stub transport only. It refuses to run without `LLM_MODEL_CODER`, `OPENROUTER_API_KEY` and `ALLOW_SOURCE_TO_LLM=1` (open question 5: whether source may be sent to the provider is not answered), and sends only files that contain a reference.
+46. **After A3 the cleanup graph pushes and opens the PR** (`push_branch`, `open_pr`, `verify_pr`), then ends at `PR_RAISED`. It never merges: the GitHub port has no merge call (a test greps for it), `--force` appears nowhere in the code, and only `guardian/` branches can be pushed or opened as PRs. Step numbers 201 (push) and 202 (PR) belong to A3.
+47. **The head sha is verified, not assumed.** The push asks the remote what it holds (`ls-remote`) and fails if it is not the approved commit; the local branch must also still be at that commit. After the PR is created GitHub is asked for the PR's head: a mismatch is an alert and the proposal stays `PR_PENDING_APPROVAL` (`PR_HEAD_MISMATCH`), never `PR_RAISED`.
+48. **GitHub access.** `GITHUB_MODE=real` uses the REST API with a fine-grained token in `.env` (no `gh` needed). The token is sent only as the Authorization header (API) or in the environment of the child `git` process (push, fetch): it is in no URL, argument, error text, plan, log or database row; the redactor also learns its base64 form. `GITHUB_MODE=fake` (default) pushes to a local bare repository with real git, keeps PRs in a JSON file and records the `gh` command it would have run.
+49. **Seeding the base branch** (`guardian github seed-base`): a PR needs the base to share history with the branch, so the demo repo's `main` is pushed once to an empty remote with a normal push. If the remote already has `main` at another commit it is left alone and the command says so.
+50. **Finish (A4)** (`guardian finish <id>`, `finish_graph.py`): refuses until the PR is merged (by a person), then fetches the merged base branch and scans it: any code that still reads the flag (or its alias) means the flag stays. Otherwise gate A4 with a typed `DELETE <flag>` and a warning that evaluation data goes with the flag. Deletion uses the verified route (`DELETE /projects/{p}/features/{id}/`) and is confirmed by listing the project's features; a call that succeeded while the flag is still listed is `delete_unconfirmed`, not done. A step that crashed mid-call is settled by that same list.
+51. **Flag deletion backends.** Fake: the fake store. Sandbox: `SandboxMgmtBackend` deletes only a mapped flag whose name starts with `guardian_demo_` in the sandbox project, translating the dummy id; experiment routes stay on the fake store. The real throwaway flag is deleted only after you run `guardian sandbox seed` yourself.
+52. **A bug the first publish test caught:** an early return from `request_a3` (GitHub not configured) was not routed to the end of the graph, so the graph went on to ask for an approval with an empty request. Every node that can set an outcome now has a conditional edge.
+53. **Scenario runner** (`guardian demo run <S1..S14|name|all> [--interactive]`, `guardian/scenarios.py`): each scenario gets a private world in `.guardian/demo/<scenario>/` with every path inside it, drives the real graphs through the same gateway, and checks its own pass condition. The runner clears Flagsmith, GitHub and model keys from the environment, forces the fake adapters, sets its own throwaway approval secret and ignores `.env` (`GUARDIAN_NO_DOTENV`), so it needs no setup and cannot reach a real service. Decisions are scripted with the same ApprovalDecision JSON a person produces (no bypass); `--interactive` hands the prompts to you. S13 does its `kill -9` through the real command line in separate processes.
+54. **Chaos run** (`guardian demo chaos --runs N --seed S`, `guardian/chaos.py`): a random experiment and a random fault (failing call, response lost after the effect, silent no-op, process death before or after a write, kill switch, lying probe, expired approval on retry), resumed the way a person would (run `review` again), then eight invariants. The harness records whether each fault really fired, and a test breaks the world on purpose to prove each invariant notices.
+55. **Bug found by the chaos run:** a retry after the approval had expired moved the proposal from PARTIAL to SHIFTING before noticing the token was too old, leaving it in SHIFTING with no alert. The token is now obtained before any state change; a proposal that died mid-apply and then finds its approval expired goes to PARTIAL or FAILED (never left half way) and the person is alerted.
+56. **A silent no-op stays PARTIAL on retry** by design: the step is recorded as done, read-back fails again, the alert repeats. The system will not guess that a "successful" call lied and repeat it; a person decides. Likewise a first step that fails with nothing changed ends the proposal as FAILED (the monitor proposes again, and a new approval is needed): there is no automatic retry of writes, only of reads.
+57. **Windows file locks:** the checkpoint connection is now closed when a graph run ends, otherwise the file could not be replaced or deleted while the process lived.
+58. **Packaging:** `requirements.txt` pins the direct dependencies the tests were run with; `README.md` has only commands that exist (a test checks every `guardian ...` in it against the CLI usage and every scenario against the runner).

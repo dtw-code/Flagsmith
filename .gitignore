@@ -1,0 +1,28 @@
+# --- Reference sub-projects: NEVER committed (user instruction, I0) ---
+flagsmit_phase1_dummy/
+flagsmith_pahse2_dummy/
+
+# --- Secrets ---
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# --- Runtime / local state ---
+.guardian/
+out/
+worktrees/
+*.db
+*.db-wal
+*.db-shm
+
+# --- Python ---
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
