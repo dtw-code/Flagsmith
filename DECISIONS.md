@@ -894,3 +894,35 @@ out with `core.autocrlf` holds `\r\n`; `apply_edits` demanded an exact match, so
 zero times and the cleanup was refused regardless of which model produced it. `cleanup.match_text` now tolerates the
 mismatch when looking for the text and rewrites the replacement to the file's own endings, so no file gains mixed
 endings. Two matches or none are still refused - the tolerance is only about `\r\n` versus `\n`.
+
+`D-I9-13` **The two cleanup limits adapt to the code instead of being tuned per repository** (asked for by the user:
+it must work for future code, not just one app). `window_lines` was a fixed "within N lines of a reference", which
+cannot fit both a 50-line module and a 650-line one - 15 refused correct work here and 60 was me hand-tuning a
+constant for one repo, the same brittleness. Locality is now the **span the flag occupies in that file plus a
+margin**: tight where the flag sits in one place, wider where it is genuinely woven through, with no tuning.
+`max_changed_lines` defaults to **`auto`** = 120 + 25 per reference beyond the first, hard ceiling 1000, so removing a
+flag read in a dozen places is allowed to cost more than one read in a single place; an integer still pins it. Every
+other guard is unmoved, and all 33 cleanup/mutation tests still refuse every bad diff.
+
+`D-I9-14` **A working copy that disappears no longer wedges the cleanup.** The action log is append-only, so
+`git:worktree_add` stays "SUCCEEDED" forever, and the gateway then answers SKIPPED while the directory is gone -
+after which `baseline` **passed vacuously**, because a missing directory has no `cleanup.yaml` and therefore "no
+commands configured". Three fixes: `load_job` sends a job whose working copy has vanished back to the step that
+creates it; `create_worktree` re-creates it under an idempotency key of its own when the gateway skips but the
+directory is absent; and `baseline` refuses outright when the copy is missing or when no check command is configured,
+because a cleanup that cannot be verified must never read as green.
+
+`D-I9-15` **Prose was being classified as code, which made a residual reference impossible to clear.**
+`_is_text_line` only looked at how a line STARTS, so the second and later lines of a docstring counted as code: a flag
+named mid-docstring was a blocking `residual_reference` that no cleanup could fix, since cleanup must not rewrite
+prose - the opposite of the intent stated in that very function ("mentions in comments and docs are reported, not
+failed"). `prose_lines` now uses `ast` for docstrings and `tokenize` for comments on Python files, so a string used as
+a value (`get_flag("the_flag")`) is still correctly code, and falls back to the old heuristic elsewhere.
+
+`D-I9-16` **Open gap, for the user to decide: a cleanup can turn passing tests into skipped ones and still read as
+green.** On this run the baseline had 12 passing; afterwards 2 passed and **8 skipped**, because the helper in the
+target repo's tests skips when the function under test is gone. `cleanup.compare` only looks for new failures and for
+"no tests ran at all", so a drop from 12 passing to 2 is invisible to it. Here the cleanup was independently verified
+correct - the function and every caller went together, so there was nothing left to assert - but the mechanism is
+wrong: coverage loss should be surfaced. Recommended fix is to report a fall in the passing count (blocking, or at
+least shown at A3). Not changed now, because it would block the diff produced at I9 and the call is the user's.

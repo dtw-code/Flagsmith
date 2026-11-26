@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I8 complete - 661 ended live** · 2026-11-26
+Last updated: **I9 complete - a real verified diff, nothing pushed** · 2026-11-26
 
 ---
 
@@ -91,16 +91,23 @@ nothing** — the contended resource is process creation, which is the very thin
 | I6 | Monitor graph live, read-only soak | no | **DONE** - 7-cycle soak clean, `watch --live` |
 | **I7** | Proposal graph to the gate on live evidence, dry run | **Yes** | **DONE** - replay of 661 (`D-I7-01`) |
 | **I8** | Real end experiment and traffic shift in the sandbox | **Yes** | **DONE - 661 really ended live 17:24:42Z, probe 20/20 control. Rollback proven live; rollout only against a stub (`D-I8-12`)** |
-| I9 | Cleanup on the real target repo, no push | **Yes** | **NEXT** |
-| I10 | Real PR, `guardian finish`, flag deletion | **Yes** | not started |
+| **I9** | Cleanup on the real target repo, no push | **Yes** | **DONE** - real diff on a local branch of `dtw-code/Flagsmith_dummy`, verified green, A3 not given |
+| I10 | Real PR, `guardian finish`, flag deletion | **Yes** | **NEXT** |
 | I11 | Web channel, optional Slack channel | no | not started |
 | I12 | Hardening, chaos, README, demo runbook | **Yes** (final) | not started |
 
 ## 5. Resume point — what to do next
 
-**I8 is done: experiment 661 was really ended live at 2026-11-26 17:24:42Z and the flag serves control.
-The next milestone is I9.** Read `checkpoints/I8.md`, then §1's read-this-much rule. A new session needs nothing
-beyond this file: no extra context, no pasted output, no re-reading the sub-projects.
+**I9 is done: a real, verified cleanup diff sits on a local branch of the user's own app and nothing was pushed.
+The next milestone is I10.** Read `checkpoints/I9.md`, then §1's read-this-much rule. A new session needs nothing
+beyond this file.
+
+The cleanup target is the user's Streamlit app `dtw-code/Flagsmith_dummy` at
+`C:/Users/KIIT/Desktop/AI_Proj/Flagsmith_dummy_app` (`D-I9-01`), which has its own `cleanup.yaml` and a
+12-test safety net. Branch `guardian/cleanup-payment-failure-guard-3f53ee`, commit `5811d45`, diff in
+`out/i9_cleanup_diff.patch`. The proposal is `PR_PENDING_APPROVAL`: **A3 is the person's and was deliberately not
+given.** Six real bugs were found by running on a real repo (`D-I9-09` to `D-I9-15`) and one gap is left for the
+person to rule on (`D-I9-16`: a cleanup can turn passing tests into skips and still read green).
 
 Two things from I8 that change how you work with live data:
 
@@ -136,17 +143,17 @@ Two things from I8 that change how you work with live data:
   Any live experiment reads DATA_UNTRUSTED on `stale_results` until it is refreshed - that is
   correct behaviour, not a bug (`D-I5-04`, `D-I8-09`).
 
-### I9 - cleanup on the real target repo, no push
+### I10 - real PR, `guardian finish`, flag deletion
 
-1. C1 to C9 on a worktree of the real target repo with the real coder model (or report-only if
-   `llm_for_code: false`). Baseline tests on `base_sha` first.
-2. **DoD:** green against baseline; the 2b mutation tests still pass; residual references listed;
-   the conversion `trackEvent` kept.
-3. **Checkpoint:** the user reviews the real diff with `guardian diff <job_id>`.
-4. Carry in: 661's cleanup target is the flag `payment_failure_guard`. Order of operations (rule 8)
-   says the flag is deleted **last**, at I10, not here. Nothing is pushed at I9.
-5. The slow tier matters here: I9 touches cleanup, git and worktrees, so run
-   `-m slow -n 4 --dist loadfile` before the checkpoint (~16 min).
+1. A3 approval pushes the branch and opens the PR. `github.repo` is `dtw-code/Flagsmith_dummy` and
+   `GITHUB_MODE=real` needs a `GITHUB_TOKEN`, which the person has never configured (setup's `github` step is
+   skipped) - that is the first thing to sort out, and `D-I9-07` makes the missing token a readable refusal.
+2. After the person merges, `guardian finish`: evaluation-data warning, typed `DELETE payment_failure_guard`,
+   deletion by the route verified in B1, confirmed with `list_project_features`.
+3. **Order of operations (rule 8): the flag is deleted LAST**, after the merge.
+4. The deadline path allows doing I10 against the sandbox repo with the demo app if the real one is awkward.
+5. The slow tier matters here (publish, finish, crash paths): run `-m slow -n 4 --dist loadfile` before the
+   checkpoint (~16 min).
 
 ### What I4 and I5 settled, so I6 does not re-open it
 

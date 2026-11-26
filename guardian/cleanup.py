@@ -12,10 +12,12 @@ import difflib
 import fnmatch
 import hashlib
 import json
+import io
 import os
 import re
 import shlex
 import subprocess
+import tokenize
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +29,8 @@ from .gateway.redact import PATTERNS, Redactor
 
 TEXT_SUFFIXES = {".py", ".md", ".rst", ".txt", ".json", ".yaml", ".yml", ".toml", ".cfg", ".ini", ".html", ".js", ".ts", ".dart"}
 MAX_FILE_BYTES = 1_000_000
+# `max_changed_lines: auto` (D-I9-13): a flag read in more places costs more lines to remove.
+AUTO_LINES_FLOOR, AUTO_LINES_PER_REFERENCE, AUTO_LINES_CEILING = 120, 25, 1000
 SECRETISH = re.compile(r"(?i)(api[_-]?key|secret|token|password|passwd)\s*[=:]\s*[\"'][^\"']{8,}[\"']")
 CALL_RE = r"(?:{calls})\(\s*[\"']([^\"']+)[\"']"
 
@@ -40,8 +44,8 @@ class Config:
     sdk_calls: list[str] = field(default_factory=lambda: ["get_feature_value", "is_feature_enabled"])
     exclude: list[str] = field(default_factory=list)
     keep_patterns: list[str] = field(default_factory=list)
-    window_lines: int = 15
-    max_changed_lines: int = 120
+    window_lines: int = 15                  # margin either side of the span the flag occupies in a file
+    max_changed_lines: "int | str" = "auto"  # "auto" scales with the number of references; an int pins it
     commands: dict[str, str] = field(default_factory=dict)
 
     @classmethod
@@ -52,6 +56,9 @@ class Config:
         bad = set(raw) - known
         if bad:
             raise CleanupError(f"cleanup.yaml has unknown keys {sorted(bad)}")
+        limit = raw.get("max_changed_lines", "auto")
+        if not (isinstance(limit, int) and not isinstance(limit, bool)) and limit != "auto":
+            raise CleanupError('max_changed_lines must be a whole number or "auto"')
         return cls(**raw)
 
     @property
@@ -109,6 +116,41 @@ def _is_text_line(path: str, line: str) -> bool:
     return Path(path).suffix in (".md", ".rst", ".txt") or s.startswith(("#", "//", "*", "<!--", '"""', "'''"))
 
 
+def prose_lines(path: str, text: str) -> set[int]:
+    """Line numbers that are prose - a comment or a docstring - rather than code, for one file.
+
+    `_is_text_line` only looks at how a line STARTS, so the second and later lines of a docstring read as code. A
+    flag named in the middle of a module docstring was therefore a blocking `residual_reference` that no cleanup
+    could ever clear, since cleanup must not rewrite prose - the opposite of the intent, which is that mentions in
+    comments and docs are reported and not failed (`D-I9-15`).
+
+    For Python this is exact: docstrings are `Expr` statements holding a string constant, comments come from
+    `tokenize`. A string used as a value (`get_flag("the_flag")`) stays code, which is the distinction that matters.
+    Other suffixes keep the per-line heuristic.
+    """
+    if Path(path).suffix != ".py":
+        return {i for i, line in enumerate(text.splitlines(), 1) if _is_text_line(path, line)}
+    out: set[int] = set()
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return {i for i, line in enumerate(text.splitlines(), 1) if _is_text_line(path, line)}
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):          # Lambda and IfExp hold a single expression here, not a block
+            continue
+        for child in body:
+            if isinstance(child, ast.Expr) and isinstance(child.value, ast.Constant) and isinstance(child.value.value, str):
+                out.update(range(child.lineno, (child.end_lineno or child.lineno) + 1))
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT:
+                out.update(range(tok.start[0], tok.end[0] + 1))
+    except (tokenize.TokenError, IndentationError):
+        pass
+    return out
+
+
 def find_aliases(files: dict[str, str], key: str) -> list[str]:
     """Constants that hold the flag key (`NAME = "checkout_cta"`): uses of NAME are references too."""
     rx = re.compile(rf"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[\"']{re.escape(key)}[\"']\s*$", re.M)
@@ -124,10 +166,11 @@ def find_references(files: dict[str, str], key: str) -> list[dict]:
     rx_alias = re.compile("|".join(rf"(?<![A-Za-z0-9_]){a}(?![A-Za-z0-9_])" for a in aliases)) if aliases else None
     refs = []
     for path, text in sorted(files.items()):
+        prose = prose_lines(path, text)
         for i, line in enumerate(text.splitlines(), 1):
             m = rx_key.search(line) or (rx_alias.search(line) if rx_alias else None)
             if m:
-                refs.append({"path": path, "line": i, "form": m.group(0), "kind": "text" if _is_text_line(path, line) else "code"})
+                refs.append({"path": path, "line": i, "form": m.group(0), "kind": "text" if i in prose else "code"})
     return refs
 
 
@@ -138,6 +181,34 @@ def other_flag_reads(text: str, key: str, cfg: Config) -> set[str]:
 
 
 # --------------------------------------------------------------------------------------------------- edits
+def locality_band(ref_lines: list[int], margin: int) -> tuple[int, int]:
+    """The region of a file an edit may touch: the span the flag's own references occupy, plus `margin` either side.
+
+    A fixed "within N lines of a reference" cannot fit both a 50-line module and a 650-line one: the number that
+    refuses nothing in the small file refuses correct work in the large one (`D-I9-13`). Deriving the band from the
+    flag's own footprint scales by itself - tight where the flag appears in one place, wider where it is genuinely
+    woven through the file - and it needs no per-repo tuning. The other guards do not move: a file with no reference
+    is still untouchable, other flags' reads, the keep patterns, residual references, the syntax check and the
+    repo's own tests all still apply.
+    """
+    if not ref_lines:
+        return (0, -1)                                   # no reference: nothing in this file is local
+    return (min(ref_lines) - margin, max(ref_lines) + margin)
+
+
+def changed_line_budget(cfg: "Config", references: int) -> int:
+    """How large the diff may be. `max_changed_lines: auto` scales with how many places the flag is read.
+
+    Removing a flag used in one place is a few lines; removing one read in a dozen places legitimately costs more.
+    A fixed cap means either refusing honest work or waving through a rewrite, so `auto` grows with the reference
+    count and stops at a hard ceiling (`D-I9-13`).
+    """
+    if isinstance(cfg.max_changed_lines, int):
+        return cfg.max_changed_lines
+    grown = AUTO_LINES_FLOOR + AUTO_LINES_PER_REFERENCE * max(0, references - 1)
+    return min(grown, AUTO_LINES_CEILING)
+
+
 def match_text(text: str, old: str, new: str) -> tuple[str, str, int]:
     """Find `old` in `text`, tolerating a line-ending mismatch, and return (what matched, replacement, count).
 
@@ -232,9 +303,11 @@ def validate(old: dict[str, str], new: dict[str, str], spans: dict[str, list[tup
         if p not in ref_lines:
             problems.append(Problem("out_of_locality", f"{p} has no reference to the flag, so it must not be edited", p))
             continue
+        lo, hi = locality_band(ref_lines[p], cfg.window_lines)
         for a, b in spans.get(p, []):
-            if not any(a - cfg.window_lines <= ln <= b + cfg.window_lines for ln in ref_lines[p]):
-                problems.append(Problem("out_of_locality", f"the edit at lines {a}-{b} is more than {cfg.window_lines} lines from any reference", p))
+            if not (lo <= a and b <= hi):
+                problems.append(Problem("out_of_locality", f"the edit at lines {a}-{b} is outside lines {lo}-{hi}, "
+                                        f"the span this flag occupies in the file plus {cfg.window_lines} lines", p))
         # (2) never another flag
         removed = _removed_text(old[p], new[p])
         others = other_flag_reads(removed, key, cfg)
@@ -254,8 +327,10 @@ def validate(old: dict[str, str], new: dict[str, str], spans: dict[str, list[tup
                 ast.parse(new[p])
             except SyntaxError as e:
                 problems.append(Problem("syntax_error", f"{p} no longer parses: {e.msg} (line {e.lineno})", p))
-    if changed_lines(old, new) > cfg.max_changed_lines:
-        problems.append(Problem("too_large", f"more than {cfg.max_changed_lines} changed lines"))
+    budget = changed_line_budget(cfg, len(refs_before))
+    if changed_lines(old, new) > budget:
+        problems.append(Problem("too_large", f"more than {budget} changed lines"
+                                             f"{'' if isinstance(cfg.max_changed_lines, int) else f' (auto, from {len(refs_before)} references)'}"))
     # (6) nothing may still read the flag; mentions in comments and docs are reported, not failed or edited
     residual_code, residual_text = [], []
     for r in find_references(new, key):

@@ -37,6 +37,8 @@ MAX_ATTEMPTS = 3
 # The gateway makes a step idempotent by "proposal_id:step_no", and the rollout (A1) already used steps 1..n. Each gate therefore gets
 # its own step numbers, so a later gate can never be mistaken for a step that already ran.
 A2_STEPS = (101, 102)
+# Job statuses that assume the working copy is on disk (`D-I9-14`).
+WORKTREE_STAGES = ("WORKTREE", "BASELINED", "EDITED", "CHECKED", "COMMITTED")
 A3_STEPS = (201, 202)
 STAGE_FOR = {"A2_OK": "create_worktree", "WORKTREE": "baseline", "BASELINED": "generate_edits", "EDITED": "verify",
              "CHECKED": "commit", "COMMITTED": "request_a3"}
@@ -193,6 +195,15 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         if row["status"] == "VERIFIED":
             db.transition(conn, pid, "CLEANUP_OFFERED", actor="system", node="load_job", run_id=run_id, payload={"job_id": job["job_id"]})
             return {"stage": "find_references"}
+        # A working copy can vanish after the step that made it was logged - a person tidying up, a temp sweep, a
+        # reboot. Every later stage then runs against a path that is not there: `baseline` even passed vacuously,
+        # because a missing directory has no cleanup.yaml and so "no commands configured" (`D-I9-14`). Send the job
+        # back to the step that creates it instead.
+        if job and job["worktree_path"] and job["status"] in WORKTREE_STAGES and not Path(job["worktree_path"]).exists():
+            audit.append(conn, "WORKTREE_MISSING", "system", run_id=run_id, proposal_id=pid, node="load_job",
+                         payload={"job_id": job["job_id"], "path": job["worktree_path"], "was": job["status"]})
+            set_job(pid, status="A2_OK")
+            job = jrow(pid)
         if row["status"] == "CLEANUP_FAILED":                           # an earlier attempt stopped; try again (`D-I9-09`)
             db.transition(conn, pid, "CLEANUP_OFFERED", actor="system", node="load_job", run_id=run_id,
                           payload={"job_id": job["job_id"], "retry": True})
@@ -320,7 +331,24 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
             audit.append(conn, "DRY_RUN_PREVIEW", "system", run_id=run_id, proposal_id=pid, node="create_worktree", payload={"steps": res})
             return {"outcome": "dry_run_preview", "reason": "dry-run: no working copy was created (set GUARDIAN_MODE=live)"}
         try:
-            _write(pid, run_id, plan, A2_STEPS[0], token, job)
+            res = _write(pid, run_id, plan, A2_STEPS[0], token, job)
+            if res.status == "SKIPPED" and not (Path(job["worktree_path"]) / ".git").exists():
+                # The action log is append-only, so this step stays "done" forever - but a working copy can be
+                # deleted afterwards by a person, a temp sweep or a reboot. Without this the proposal could never
+                # get a working copy again (`D-I9-14`). Re-create it under a key of its own and say so.
+                attempt = 1 + conn.execute("SELECT COUNT(*) FROM action_log WHERE idempotency_key LIKE ?",
+                                           (f"{pid}:{A2_STEPS[0]}:again%",)).fetchone()[0]
+                step = next(s for s in plan if s["n"] == A2_STEPS[0])
+                out = gw.backends["git"].call(step["tool"], step["args"])
+                db.log_action(conn, proposal_id=pid, step_no=A2_STEPS[0], actor="system", tool=f"git:{step['tool']}",
+                              target=job["worktree_path"], args_redacted=gw.redactor.obj(step["args"]),
+                              idempotency_key=f"{pid}:{A2_STEPS[0]}:again{attempt}",
+                              status="SUCCEEDED" if out.ok else "FAILED", dry_run=False,
+                              error=None if out.ok else out.text[:300])
+                audit.append(conn, "WORKTREE_RECREATED", "system", run_id=run_id, proposal_id=pid, node="create_worktree",
+                             payload={"attempt": attempt, "path": job["worktree_path"], "ok": bool(out.ok)})
+                if not out.ok:
+                    return fail(pid, run_id, "create_worktree", "worktree_failed", out.text[:300])
         except (Refused, GatewayError) as e:
             return fail(pid, run_id, "create_worktree", "worktree_failed", f"{e.code}: {e.message}")
         set_job(pid, status="WORKTREE")
@@ -330,8 +358,14 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
     def baseline(state: CleanupState) -> dict:
         pid, run_id = state["proposal_id"], state["run_id"]
         job = jrow(pid)
+        if not Path(job["worktree_path"]).exists():                     # never let a missing copy read as "all green"
+            return fail(pid, run_id, "baseline", "worktree_missing", f"{job['worktree_path']} is not there any more")
         cfg = cfg_for(job["worktree_path"])
         res = cl.run_checks(job["worktree_path"], cfg, gw.redactor)
+        if all(r.get("skipped") for r in res.values()):
+            return fail(pid, run_id, "baseline", "no_commands",
+                        f"no lint, build or test command is configured in {job['worktree_path']}/cleanup.yaml, so a "
+                        "cleanup could not be verified at all")
         _store_runs(job, "baseline", res)
         set_job(pid, status="BASELINED")
         audit.append(conn, "BASELINE_DONE", "system", run_id=run_id, proposal_id=pid, node="baseline",
