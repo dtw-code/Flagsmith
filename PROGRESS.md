@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I3 PARTIAL** (commit b53900b) · 2026-11-26
+Last updated: **I3 complete** (commit 10e9edd) · 2026-11-26
 
 ---
 
@@ -87,8 +87,8 @@ nothing** — the contended resource is process creation, which is the very thin
 | **I0** | Inventory and freeze both repos | **Yes** | **DONE**, Q1–Q4 answered (`D-I1-01..04`) |
 | **I1** | One repo, one package, both suites green, no behaviour change | no | **DONE** |
 | **I2** | Setup wizard, credential broker, merged `doctor` | **Yes** | **DONE** — awaiting your `guardian setup --profile sandbox` + `doctor` output |
-| I3 | Live read path and `guardian report` | **Yes** | **PARTIAL** - code done, live run + drift test + X3 outstanding |
-| I4 | Live spikes on a real seeded experiment | **Yes** | not started |
+| **I3** | Live read path and `guardian report` | **Yes** | **DONE** - 5 experiments read live, drift clean, X2 and X3 satisfied |
+| I4 | Live spikes on a real seeded experiment | **Yes** | **NEXT** - needs your two UI experiments |
 | I5 | Verdicts on live data, thresholds approved | **Yes** | not started |
 | I6 | Monitor graph live, read-only soak | no | not started |
 | I7 | Proposal graph to the gate on live evidence, dry run | **Yes** | not started |
@@ -104,42 +104,29 @@ nothing** — the contended resource is process creation, which is the very thin
 `guardian setup --profile sandbox` then `guardian doctor` in your own terminal and paste the doctor
 output. Nothing in I3 should start before that, because I3's whole point is the first live read.
 
-**I3 is PART DONE. Built and green (fast gate 371 pass):** `gateway/mcp_client.py` (transport
-adapted, 2b's deleted), `models.py`, `mapping.py`, `stats.py` moved onto the snapshot with all 52
-stats tests passing unmodified, `sources/mcp.py`, `report.py`, `guardian report [--offline]`, and
-the X2 locality test. The offline report reproduces B0 exactly.
+**I3 is complete (`10e9edd`) and is a human checkpoint:** compare `guardian report` with the
+Flagsmith UI, number for number, for two experiments. See `checkpoints/I3.md`.
 
-**What is LEFT in I3, in this order:**
+**Then I4, in this order:**
 
-1. **Run it live:** `guardian report --project 55611`. Credentials are in place and doctor is green,
-   so this should work; it has never been run against the real service.
-2. **Drift/contract test:** live key sets vs `fixtures/real/`, and `doctor --live --check-drift`.
-   `sources/mcp.py` already has `drift_shapes()` as the starting point.
-3. **Empty and delete `_import/`** - acceptance test X3. Only `_import/mini1/` remains; its
-   `gateway.py`/`state.py`/`mapping.py`/`nodes/` are superseded by the modules above, so this is
-   deletion plus removing the `sys.path` line in `tests/conftest.py`.
-4. **Write `checkpoints/I3.md`** and stop: the checkpoint is you comparing `guardian report` with
-   the Flagsmith UI, number by number, for two experiments.
-
-**Superseded - the original I3 plan, for reference:**
-
-1. Move Mini-Graph 1's `transport.py` out of `_import/` to `gateway/mcp_client.py`; point
-   `setup/probes.py` at it and drop 2b's `adapters/mcp_client.py` (`D-I0-06`, `D-I2-06`).
-2. Build `guardian/mapping.py` and `guardian/models.py` from Mini-Graph 1's `mapping.py` and
-   `state.py`; change `stats.py` to take the evidence snapshot (`D-I1-01`, `D-I1-12`). Add the X2
-   grep test, excluding `mapping.py`, `fixtures/`, `adapters/flagstore.py`, `adapters/sandbox.py`,
-   and **assert that exclusion list in the test** so it cannot grow quietly.
-3. `McpResultsSource` in `sources/mcp.py`: org → project → env → `list_experiments(environment_api_key)`
-   → `get_experiment`, `get_experiment_exposures`, `get_experiment_results`. **One failing call
-   never stops the other experiments.**
-4. `guardian report` from Mini-Graph 1's B4: raw Flagsmith numbers per arm, as-of age, SRM p-value,
-   **no verdicts**. Writes JSON to `out/`. Fold `verdicts.py` in here (`D-I1-09`).
-5. Contract/drift test: `--record` live responses share key sets with `fixtures/real/`;
-   `doctor --live --check-drift` reports differences.
-6. **Empty `_import/` and delete it** — acceptance test X3.
-7. **DoD:** a live run lists the same experiments as the Flagsmith UI; null results show "not
-   computed yet". **Checkpoint:** you compare `guardian report` with the UI for two experiments,
-   number by number.
+1. **Build `guardian sim`** (plan section 12): a stable identifier per simulated user, exposure and
+   metric event under the **same** identifier, configurable conversion rate per variation. It uses
+   the **client-side** key only (`D-I2-13`), never the master key.
+2. **You create two experiments in the Flagsmith UI** on `guardian_demo_*` flags in Development:
+   one **A/A** as a noise check, and one with a deliberately bad variant **on a decrease metric**.
+   The decrease metric is the point - see below.
+3. **Settle S3.** This is the milestone's reason to exist. The I3 live read showed three `increase`
+   metrics behaving monotonically, but for an `increase` metric `good_direction` and
+   `metric_higher` give the **same** answer, so they cannot be distinguished there. Only a
+   `decrease` metric with computed inference can. Record the fixture that proves it and set
+   `win_probability_semantics`.
+4. Also answer **S9b** (what is served right after `complete/`) and **S10** (segment overrides
+   listing), and **re-list the tools** and diff against B1's 54.
+5. Size the simulator so each arm clears Flagsmith's **5-conversion floor** (`D-2B-15`), or no harm
+   verdict will appear at all. Experiment 496 live is exactly that trap: control has 0 conversions,
+   so Flagsmith computes no inference.
+6. **DoD:** every answer or fallback in `SPIKE_FINDINGS.md` with its fixture path;
+   `win_probability_semantics` set with evidence. **Checkpoint:** you review the findings.
 
 ## 6. Facts that cost real time to establish — do not re-measure
 
