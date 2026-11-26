@@ -840,3 +840,27 @@ skipped. Proved pre-existing by running it at `ea241df` (pre-I9), where it fails
 regression. Fixed in the code rather than the test: that site now catches `MissingSecret` as well and raises
 `NotWired`, so the CLI shows the broker's actionable "run `guardian setup --only github`" instead of a traceback.
 The same site now also falls back to `guardian.yaml`'s `github.repo`, which I10 needs.
+
+`D-I9-08` **The coder's request is shaped from the model's published capabilities, not from an assumption.** The user
+chose `nvidia/nemotron-3.5-lightning:free`, and OpenRouter's own `/models` listing shows the free variant declares
+**no `response_format` and no `structured_outputs`**, while the paid `nvidia/nemotron-3.5-lightning` declares both.
+The coder sent `response_format: {"type":"json_object"}` unconditionally, so it was sending a parameter that model
+does not accept. Now `OpenRouterCoder.json_mode()` asks the listing once and sends it only where it is declared;
+unknown or unreachable means no (the conservative answer that works everywhere), and a failed probe never fails a
+cleanup. Same principle as reading the instance's OpenAPI document instead of trusting the docs.
+
+Three things followed from it:
+
+- **Parsing.** Without a JSON mode the answer arrives fenced, after reasoning, or with commentary. The old
+  `re.search(r"\{.*\}")` is greedy and spans the first brace to the last, so one stray brace in the prose made it
+  parse nothing. `first_json_object` scans balanced objects, ignoring braces inside strings, and takes the first that
+  carries the key asked for. The prompt also now says "no fences, no commentary" when there is no JSON mode.
+- **Where the answer lives.** This is a reasoning model, and such a model can leave `content` empty and speak in
+  `reasoning`. An unreadable answer is indistinguishable from "no edits needed", which would silently pass a cleanup
+  that did nothing, so `message_text` reads `content`, then `reasoning`, then content parts.
+- **`guardian setup --only llm` had the same bug and would have rejected the user's model**, refusing to store the
+  key: its probe also always sent `response_format` and read only `content`. It now shares the coder's logic, and
+  asks for 2048 completion tokens because a reasoning model needs room before it answers.
+
+A free tier also rate limits, so the transport retries 408/409/429/5xx with bounded backoff: a 429 is transient, not
+bad model output. `max_tokens` is set explicitly (16,000); context is not a worry, the model offers 1M.

@@ -121,21 +121,44 @@ def command_runner(timeout: float = 600.0):
 
 # --------------------------------------------------------------------------- LLM
 def llm_caller(api_key: str, base_url: str = "https://openrouter.ai/api/v1"):
-    """One tiny structured-output call per model id (wizard step 8)."""
+    """One tiny JSON call per model id (wizard step 8).
+
+    `response_format` is sent only to a model that declares it, and the answer is read from `content` or from
+    `reasoning`, exactly as `coder.OpenRouterCoder` does. Otherwise setup would reject a model the coder can drive
+    perfectly well: `nvidia/nemotron-3.5-lightning:free` declares no `response_format` and, being a reasoning model,
+    can leave `content` empty (`D-I9-08`).
+    """
+    from ..coder import MODELS_URL, OpenRouterCoder, first_json_object
+
+    cache: dict[str, set[str]] = {}
+
+    def params_for(model: str) -> set[str]:
+        if model not in cache:
+            try:
+                listing = _json_request(MODELS_URL, headers={})
+            except ProbeError:
+                cache[model] = set()                     # could not ask: assume the smaller feature set
+            else:
+                found = next((m for m in (listing or {}).get("data", []) if m.get("id") == model), None)
+                cache[model] = set((found or {}).get("supported_parameters") or [])
+        return cache[model]
+
     def call(model: str) -> Any:
-        body = json.dumps({
+        payload_body: dict[str, Any] = {
             "model": model,
             "messages": [{"role": "user", "content": 'Reply with exactly {"ok":true} and nothing else.'}],
-            "max_tokens": 20,
-            "response_format": {"type": "json_object"},
-        }).encode()
-        payload = _json_request(base_url.rstrip("/") + "/chat/completions", method="POST", data=body,
+            "max_tokens": 2048,                          # a reasoning model needs room before it answers
+        }
+        if "response_format" in params_for(model):
+            payload_body["response_format"] = {"type": "json_object"}
+        payload = _json_request(base_url.rstrip("/") + "/chat/completions", method="POST",
+                                data=json.dumps(payload_body).encode(),
                                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
-        text = (((payload or {}).get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-        try:
-            return json.loads(text)
-        except ValueError:
-            raise ProbeError(f"{model} did not return JSON: {text[:80]}") from None
+        text = OpenRouterCoder.message_text(payload or {})
+        got = first_json_object(text)
+        if got is None:
+            raise ProbeError(f"{model} did not return JSON: {text[:80] or '(empty answer)'}")
+        return got
     return call
 
 
