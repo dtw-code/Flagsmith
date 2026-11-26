@@ -566,3 +566,31 @@ def test_step3_skips_cleanly_when_no_key_exists_anywhere(tmp_path):
     w = Wizard(ch, store_at(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
     r = w.step3_targets()
     assert r.status == SKIPPED and "no Flagsmith key" in r.detail
+
+
+# =========================================================================== id provenance
+def test_setup_does_not_inherit_the_demo_project_and_environment_ids(tmp_path):
+    """D-I2-12. `load(for_setup=True)` must not hand the wizard demo's hard-coded ids: writing
+    them into a sandbox profile would claim they were confirmed live when they never were."""
+    fresh = C.load(root=tmp_path, for_setup=True)
+    assert fresh.flagsmith.project_id is None
+    assert fresh.flagsmith.sandbox_environment.id is None
+    # the normal path still gives Phase 2b's world, so the regression lock is untouched
+    assert C.load(root=tmp_path).flagsmith.project_id == C.DEMO_PROJECT_ID
+
+
+def test_choosing_a_real_profile_clears_ids_carried_over_from_demo(tmp_path):
+    ch = ScriptedSetupChannel()
+    w = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path, config=C.demo_config())
+    assert w.cfg.flagsmith.project_id == C.DEMO_PROJECT_ID
+    w.step1_profile("sandbox")
+    assert w.cfg.flagsmith.project_id is None, "demo's ids must not survive into a sandbox profile"
+    assert w.cfg.flagsmith.sandbox_environment.id is None
+    assert "cleared the demo project" in ch.transcript
+
+
+def test_choosing_demo_keeps_the_2b_ids(tmp_path):
+    w = Wizard(ScriptedSetupChannel(), store_at(tmp_path), Probes(), root=tmp_path,
+               config=C.demo_config())
+    w.step1_profile("demo")
+    assert w.cfg.flagsmith.project_id == C.DEMO_PROJECT_ID

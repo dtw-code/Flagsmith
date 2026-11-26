@@ -173,11 +173,19 @@ def demo_config() -> Config:
     return c
 
 
-def load(path: Path | None = None, *, root: Path | None = None) -> Config:
-    """Read `guardian.yaml`. Missing file means the `demo` profile, so 2b keeps working."""
+def load(path: Path | None = None, *, root: Path | None = None, for_setup: bool = False) -> Config:
+    """Read `guardian.yaml`.
+
+    A missing file normally means the `demo` profile, so Phase 2b keeps working on a bare
+    checkout. **`for_setup=True` returns an empty `Config` instead**, because the wizard must not
+    inherit demo's hard-coded project and environment ids: it would write them into a `sandbox`
+    profile as though they had been confirmed, when plan section 6 says every id is filled from a
+    live list and never typed from memory. (They are even *correct* on this machine, which is
+    worse: it looks verified and is not.)
+    """
     p = path or default_path(root)
     if not p.exists():
-        return demo_config()
+        return Config() if for_setup else demo_config()
     raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     if not isinstance(raw, dict):
         raise ConfigError(f"{p}: expected a mapping at the top level")

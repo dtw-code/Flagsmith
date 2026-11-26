@@ -21,7 +21,8 @@ from typing import Any, Callable
 import yaml
 
 from . import validators as V
-from .config import (Config, EnvRef, PROFILES, is_production_name, prod_phrase, save as save_config)
+from .config import (Config, DEMO_PROJECT_ID, EnvRef, PROFILES, is_production_name,
+                     prod_phrase, save as save_config)
 from .store import SecretStore, tail
 
 OK, SKIPPED, FAILED = "ok", "skipped", "failed"
@@ -125,7 +126,17 @@ class Wizard:
                "  live    - the configured target project and repository.")
         self._say(why)
         choice = preset or self.ch.ask_choice("Profile", list(PROFILES), "demo")
+        was_demo_defaults = (self.cfg.profile == "demo"
+                             and self.cfg.flagsmith.project_id == DEMO_PROJECT_ID)
         self.cfg.profile = choice
+        if choice != "demo" and was_demo_defaults:
+            # Do not carry demo's hard-coded ids into a real profile: they must come from a
+            # live list, or they look confirmed without ever having been (D-I2-12).
+            self.cfg.flagsmith.organisation_id = None
+            self.cfg.flagsmith.project_id = None
+            self.cfg.flagsmith.sandbox_environment = EnvRef()
+            self.cfg.flagsmith.target_environments = []
+            self._say("cleared the demo project and environment ids: they will be picked from the live lists.")
         return self._record("profile", OK, choice)
 
     def step2_flagsmith_key(self) -> StepResult:

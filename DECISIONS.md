@@ -477,3 +477,12 @@ every step-3 test passed against a missing one. It now raises without a key, exa
 calling step 3 with no key at all and silently proving nothing. Rule for the rest of the build:
 **a test double must fail wherever the real thing fails**, and the cheapest way to get that is to
 mirror its signature, including which arguments are mandatory.
+
+**D-I2-12 - The wizard must not inherit demo's ids.** The user's `guardian.yaml` came out of the
+first run with `profile: sandbox` but `project_id: 55611` and `sandbox_environment: 119158`, which
+**no live call had confirmed**: `cli._setup` loaded the config, got `demo_config()` because no file
+existed, and the wizard then mutated it. Plan section 6 says every id is filled from a live list and
+never typed from memory. These two happen to be *correct* on this machine, which makes it worse -
+the file looks verified and is not. Fixed twice over: `config.load(for_setup=True)` returns an empty
+`Config` for the wizard (the normal path still returns `demo_config()`, so the regression lock is
+untouched), and `step1_profile` clears any demo-derived ids when the chosen profile is not `demo`.

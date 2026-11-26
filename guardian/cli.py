@@ -49,7 +49,7 @@ def _setup(a: list[str]) -> int:
     from .setup.wizard import Wizard
 
     store = SecretStore(path=ROOT / ".env", use_keyring="--keyring" in a)
-    cfg = load_config(root=ROOT)
+    cfg = load_config(root=ROOT, for_setup=True)
 
     if "--check" in a:                                      # validate without prompting for anything
         print(f"profile: {cfg.profile}")
