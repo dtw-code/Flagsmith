@@ -62,6 +62,19 @@ class ScriptedSetupChannel:
         return "\n".join(self.said)
 
 
+@pytest.fixture(autouse=True)
+def _no_secret_leaks_between_tests(monkeypatch):
+    """`SecretStore.set` writes to `os.environ` on purpose (D-I2-14), so each test starts clean.
+
+    Without this, one test's fake key is visible to the next through the process environment, and
+    tests that assert "no key exists anywhere" pass or fail depending on ordering.
+    """
+    import os
+    for name in SECRET_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    yield
+
+
 def store_at(tmp_path: Path) -> SecretStore:
     return SecretStore(path=tmp_path / ".env")
 
@@ -631,3 +644,29 @@ def test_the_wizard_prefers_the_client_key_from_the_live_payload(tmp_path):
     assert r.status == OK, r.detail
     assert s.get("FLAGSMITH_CLIENT_ENV_KEY") == FAKE_CLIENT, "it must reuse the payload's api_key"
     assert not s.get("FLAGSMITH_CLIENT_ENV_KEY").startswith("ser.")
+
+
+# =========================================================================== rotation visibility
+def test_a_rotated_secret_is_visible_immediately_even_if_the_old_one_is_in_the_environment(tmp_path, monkeypatch):
+    """D-I2-14. `get()` reads os.environ first, and the CLI calls load_dotenv, so without
+    set() updating the environment a rotation was invisible for the rest of the process: the
+    wizard summary showed the OLD tail, and an adapter built after a --rotate kept the old key."""
+    monkeypatch.setenv("FLAGSMITH_CLIENT_ENV_KEY", "ser.OLD_server_side_key")
+    s = store_at(tmp_path)
+    assert s.get("FLAGSMITH_CLIENT_ENV_KEY") == "ser.OLD_server_side_key"
+    s.set("FLAGSMITH_CLIENT_ENV_KEY", FAKE_CLIENT)
+    assert s.get("FLAGSMITH_CLIENT_ENV_KEY") == FAKE_CLIENT, "the new value must win at once"
+    assert s._read_env_file()["FLAGSMITH_CLIENT_ENV_KEY"] == FAKE_CLIENT
+    assert tail(s.get("FLAGSMITH_CLIENT_ENV_KEY")).endswith(FAKE_CLIENT[-4:])
+
+
+def test_the_wizard_summary_reports_the_key_it_just_stored(tmp_path, monkeypatch):
+    """End to end: the symptom the user actually saw."""
+    monkeypatch.setenv("FLAGSMITH_CLIENT_ENV_KEY", "ser.OLD_server_side_key")
+    s = store_at(tmp_path)
+    ch = ScriptedSetupChannel(secrets=[FAKE_CLIENT])
+    w = Wizard(ch, s, Probes(edge_probe=lambda k: {"flags": []}), root=tmp_path)
+    assert w.step4_client_key().status == OK
+    w.step12_summary()
+    assert FAKE_CLIENT[-4:] in ch.transcript
+    assert "OLD_" not in ch.transcript and "ser." not in ch.transcript

@@ -46,6 +46,11 @@ completed_steps:
 - targets
 - management_api
 - summary
+- flagsmith_key
+- targets
+- client_key
+- management_api
+- summary
 skipped_steps:
 - flagsmith_key
 - targets

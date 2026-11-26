@@ -123,18 +123,29 @@ class SecretStore:
         return self._read_env_file().get(name) or None
 
     def set(self, name: str, value: str) -> str:
-        """Store it and say where it went ('keyring' or the file path)."""
+        """Store it and say where it went ('keyring' or the file path).
+
+        Also updates `os.environ`, because `get()` reads the environment first and something
+        earlier in the process may have loaded the OLD `.env` (the CLI calls `load_dotenv`). Without
+        this, a rotation is invisible for the rest of the run: the wizard summary reported the
+        previous key's last 4 characters, and - far worse - any adapter built after a `--rotate`
+        would have kept using the old secret.
+        """
         if name not in SECRET_NAMES:
             raise ValueError(f"unknown secret {name!r}; known: {list(SECRET_NAMES)}")
         kr = self._keyring()
+        where = None
         if kr is not None:
             try:
                 kr.set_password(self.service, name, value)
-                return "keyring"
+                where = "keyring"
             except Exception:
-                pass
-        self._write_env_file({name: value})
-        return str(self.path)
+                where = None
+        if where is None:
+            self._write_env_file({name: value})
+            where = str(self.path)
+        os.environ[name] = value
+        return where
 
     def names_present(self) -> list[str]:
         """Names only - never values. This is what `doctor` and the wizard summary print."""

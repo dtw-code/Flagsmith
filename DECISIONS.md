@@ -499,3 +499,26 @@ over-privileged: the client-side key is safe to expose, a server-side key is not
 naming where to find the right one; step 4 already prefers the live payload's `api_key`, which is
 correct by construction, so a working step 3 is what prevents this in the first place. Recorded in
 `SPIKE_FINDINGS.md` as a fact about Flagsmith, not just a decision.
+
+**D-I2-14 - `SecretStore.set` updates `os.environ`, because `get` reads it first.** The user's second
+run reported `client_key: ok ... (********4NLy)` and then, four lines later,
+`FLAGSMITH_CLIENT_ENV_KEY = ********eEDj` - two different values for **the same secret name** in one
+run (not the API key versus the client key; those are separate entries and both were shown). Cause:
+`cli.py` calls `load_dotenv`, so the **old** `.env` value was already in `os.environ`, and
+`SecretStore.get` reads the environment before the file. The summary was the visible symptom; the
+real risk is that any adapter built after a `--rotate` would have kept using the old secret for the
+rest of the process. `set()` now also writes `os.environ[name]`. That required an autouse fixture in
+the setup tests, since a fake key would otherwise leak into the next test through the process
+environment and make "no key exists anywhere" assertions order-dependent.
+
+**D-I2-15 - The broker is now wired into the runtime, which it was not before.** `section 7.2` says
+adapters call `broker.require` when they are built; until this commit `app.build_runtime` still read
+every secret straight from `os.environ` with a `""` default, so the fail-closed path existed and was
+unit-tested but **nothing in the real runtime used it**. Now one `Broker` is built per runtime and:
+`FLAGSMITH_API_KEY` and `FLAGSMITH_CLIENT_ENV_KEY` are `require`d by the sandbox adapters and the
+identity probe (a missing one fails closed with an audited skip and the remedy named, instead of
+silently constructing a client with an empty key); `GITHUB_TOKEN` is `require`d for a real GitHub and
+`optional` for the git credential forms; the redactor is fed **by the broker** rather than by a list
+built in `app.py`, so every value handed to an adapter is scrubbed by value. The broker reads
+`os.environ` first, so the scenario runner's cleared environment and a plain shell export behave
+exactly as before - verified: fast gate 366 green and S1-S14 14/14 after the change.
