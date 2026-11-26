@@ -18,6 +18,14 @@ httpx==0.28.1
 # --- models: Mini-Graph 1's snapshot types, merged into guardian/models.py ---
 pydantic==2.14.4
 
+# --- web channel (I11): the approval gates in a browser ---
+# Both already arrived with `mcp`, which runs its own server on them, so these pins add nothing to the
+# install. They are listed because `guardian/web/channel.py` imports them DIRECTLY, and a direct import
+# deserves a direct pin: a transitive dependency may be dropped by the package that brought it in.
+# Starlette, not FastAPI: four routes and one form need no router, and FastAPI would be a new dependency.
+starlette==1.10.0
+uvicorn==0.54.0
+
 # --- config, terminal, env ---
 PyYAML==6.0.4
 rich==15.0.0

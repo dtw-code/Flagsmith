@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I10 complete — PR 1 merged, flag deleted live. The loop is closed** · 2026-11-27
+Last updated: **I11 complete — the approval gates run in a browser too** · 2026-11-27
 
 ---
 
@@ -75,6 +75,8 @@ nothing** — the contended resource is process creation, which is the very thin
 
 - The `python` on PATH is msys and **has no pip** — always use a venv's `python.exe` (`D-M1-02`).
 - `rg` is on PATH. **`gh` is not**, and is not needed: GitHub runs on a fine-grained token, configured at I10.
+- **`starlette` and `uvicorn` are direct dependencies** since I11, pinned in `requirements.txt`. Both already
+  arrived as `mcp`'s own dependencies, so nothing new was downloaded (`D-I11-01`).
 - `dart`/`flutter` are present but unused: the demo app is Python + Streamlit (`V3`).
 - Git Bash rewrites a leading `/api/...` argument — use `MSYS_NO_PATHCONV=1` (2b B1).
 
@@ -93,16 +95,21 @@ nothing** — the contended resource is process creation, which is the very thin
 | **I8** | Real end experiment and traffic shift in the sandbox | **Yes** | **DONE - 661 really ended live 17:24:42Z, probe 20/20 control. Rollback proven live; rollout only against a stub (`D-I8-12`)** |
 | **I9** | Cleanup on the real target repo, no push | **Yes** | **DONE** - real diff on a local branch of `dtw-code/Flagsmith_dummy`, verified green, A3 not given |
 | **I10** | Real PR, `guardian finish`, flag deletion | **Yes** | **DONE - PR 1 merged, flag `payment_failure_guard` really deleted 2026-11-27, confirmed absent** |
-| I11 | Web channel, optional Slack channel | no | **NEXT** |
-| I12 | Hardening, chaos, README, demo runbook | **Yes** (final) | not started |
+| **I11** | Web channel, optional Slack channel | no | **DONE — `--web` on review/cleanup/finish. Slack stays dropped (`Q7`, `D-I11-05`)** |
+| **I12** | Hardening, chaos, README, demo runbook | **Yes** (final) | **NEXT** |
 
 ## 5. Resume point — what to do next
 
-**I10 is done. The whole loop has now run once on real infrastructure**: an experiment really ended and traffic really
+**I11 is done**: the approval gates can be taken in a browser — `guardian review|cleanup|finish --web` — on
+127.0.0.1 only, with nothing that binds a decision coming from the page (`D-I11-02`). Slack stays dropped.
+**The next and final milestone is I12** (hardening, chaos, README, demo runbook), and it is a human checkpoint.
+Read `checkpoints/I11.md`, then this file's section 1 rule.
+
+**I10 before it closed the loop on real infrastructure**: an experiment really ended and traffic really
 shifted (I8), a real cleanup diff was written and verified on the user's own app (I9), and at I10 that diff became
 [PR 1](https://github.com/dtw-code/Flagsmith_dummy/pull/1), which the user merged (`fe0df09`), after which the flag
-`payment_failure_guard` (305596) was really deleted from Flagsmith and confirmed absent. **The next milestone is I11**
-(web channel, optional Slack). Read `checkpoints/I10.md`, then this file's section 1 rule.
+`payment_failure_guard` (305596) was really deleted from Flagsmith and confirmed absent. `checkpoints/I10.md` has
+the detail.
 
 Nothing is left pending from I10. One decision is still the user's: **`D-I9-16`** — a cleanup can turn passing tests
 into skipped ones and still read as green (this run went 12 passing to 2 passing + 8 skipped). It is stated plainly in
@@ -121,8 +128,9 @@ A/A noise check) is still running and untouched.
   and only `guardian setup --keyring` opts in (`D-I10-06`). An earlier version of this file claimed the opposite.
   Present: `FLAGSMITH_API_KEY`, `FLAGSMITH_CLIENT_ENV_KEY`, `OPENROUTER_API_KEY`, `APPROVAL_HMAC_SECRET`,
   `GITHUB_TOKEN` (fine-grained, `dtw-code/Flagsmith_dummy` only, Contents + Pull requests write).
-- Gates at I10: fast gate **508 passed / 1 skipped**; `guardian demo run all` **14/14, 60/60 checks**; slow tier
-  ****132 passed** in 14:01**.
+- Gates at I11: fast gate **540 passed / 1 skipped**; `guardian demo run all` **14/14, 60/60 checks**. The slow
+  tier was last run at I10: **132 passed** in 14:01. I11 touched no cleanup, git, GitHub, finish or crash path,
+  so it was not re-run — run it again before the I12 checkpoint.
 - **Three kinds of real write have now been made to Flagsmith.** Experiment 661 ended for good at I8; `guardian
   refresh` POSTs two recompute routes that change nothing served; and at I10 the flag `payment_failure_guard` was
   **deleted**, taking its experiment history and evaluation data with it. Everything else is still read-only.

@@ -12,7 +12,7 @@ from . import doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOCK_FILE = ".guardian/fixture_clock.json"
-USAGE = ("usage: guardian sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | refresh [<experiment id>...] [--environment N] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live|--replay] | inbox [--live|--replay] | review <proposal_id> [--live|--replay] | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
+USAGE = ("usage: guardian sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | refresh [<experiment id>...] [--environment N] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live|--replay] | inbox [--live|--replay] | review <proposal_id> [--live|--replay] [--web [--port N]] | cleanup <proposal_id> [--web [--port N]] | finish <proposal_id> [--web [--port N]] | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
          "flags stale [--repo PATH] [--live|--replay] | audit show --proposal <id> | --experiment <id> | audit verify | fixtures advance|reset")
 
 
@@ -324,6 +324,27 @@ def _refresh(a: list[str]) -> int:
     return 0 if rep.ok else 1
 
 
+def _web_channel(a: list[str]):
+    """`--web` (I11): take the approval gates in a browser instead of this terminal.
+
+    Returns (channel, stop). The channel is a plain InteractionPort, so the graphs are unchanged and the gate
+    still mints its token the normal way - the browser only supplies what a person can know (`D-I11-02`).
+    """
+    if "--web" not in a:
+        return None, (lambda: None)
+    from .web.channel import WebChannel, serve
+    port = int(_arg(a, "--port") or 8765)
+    ch = WebChannel()
+    server, thread = serve(ch, port=port)
+    print(f"approval page: http://127.0.0.1:{port}/   (localhost only - leave it open until the run finishes)")
+
+    def stop() -> None:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+    return ch, stop
+
+
 def _review(a: list[str]) -> int:
     from . import app
     from .review import run_review
@@ -332,9 +353,11 @@ def _review(a: list[str]) -> int:
     if not pid:
         print("review needs a proposal id (see `guardian inbox`)")
         return 2
+    channel, stop = _web_channel(a)
     try:
-        rt = app.build_runtime()
+        rt = app.build_runtime(channel=channel)
     except (app.NotWired, MissingSecret) as e:
+        stop()
         print(e)
         return 2
     # Say plainly what this run can do before the gate: in live mode an approval writes to real Flagsmith.
@@ -343,7 +366,10 @@ def _review(a: list[str]) -> int:
         source = "a recording of live Flagsmith"
     print(f"mode {rt.gateway.mode}  ·  evidence from {source}  ·  "
           + ("APPROVING WILL WRITE TO FLAGSMITH" if rt.gateway.mode == "live" else "nothing will be written"))
-    res = run_review(rt, pid, checkpoint_path=os.environ.get("CHECKPOINT_DB_PATH", ".guardian/checkpoints.db"))
+    try:
+        res = run_review(rt, pid, checkpoint_path=os.environ.get("CHECKPOINT_DB_PATH", ".guardian/checkpoints.db"))
+    finally:
+        stop()
     print(f"outcome: {res.get('outcome')}  {res.get('reason') or ''}")
     return 0 if res.get("outcome") in ("approved", "verified", "approved_no_preview", "rejected", "deferred", "aborted", "superseded", "voided") else 1
 
@@ -355,8 +381,12 @@ def _cleanup(a: list[str]) -> int:
     if not pid:
         print("cleanup needs the id of a VERIFIED proposal (see `guardian inbox`)")
         return 2
-    rt = app.build_runtime()
-    res = run_cleanup(rt, pid, checkpoint_path=os.environ.get("CHECKPOINT_DB_PATH", ".guardian/checkpoints.db"))
+    channel, stop = _web_channel(a)
+    try:
+        rt = app.build_runtime(channel=channel)
+        res = run_cleanup(rt, pid, checkpoint_path=os.environ.get("CHECKPOINT_DB_PATH", ".guardian/checkpoints.db"))
+    finally:
+        stop()
     print(f"outcome: {res.get('outcome')}  {res.get('reason') or ''}")
     return 0 if res.get("outcome") in ("pr_approved", "rejected", "deferred", "aborted", "dry_run_preview", "no_references") else 1
 
@@ -368,8 +398,12 @@ def _finish(a: list[str]) -> int:
     if not pid:
         print("finish needs the id of a proposal whose PR was raised")
         return 2
-    rt = app.build_runtime()
-    res = run_finish(rt, pid, checkpoint_path=os.environ.get("CHECKPOINT_DB_PATH", ".guardian/checkpoints.db"))
+    channel, stop = _web_channel(a)
+    try:
+        rt = app.build_runtime(channel=channel)
+        res = run_finish(rt, pid, checkpoint_path=os.environ.get("CHECKPOINT_DB_PATH", ".guardian/checkpoints.db"))
+    finally:
+        stop()
     print(f"outcome: {res.get('outcome')}  {res.get('reason') or ''}")
     return 0 if res.get("outcome") in ("deleted", "already_deleted", "rejected", "deferred", "aborted", "dry_run_preview", "not_merged") else 1
 

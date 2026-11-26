@@ -974,3 +974,36 @@ is git-ignored, so invariant 4 still holds, but the resume note claiming "creden
 build never reads `.env`" was simply wrong and is corrected. It surfaced as a test that only passed while no
 `GITHUB_TOKEN` existed anywhere: `test_real_mode_needs_a_repo_and_a_token` deleted the environment variable, and the
 store answered from `.env` instead. The test now hides that one secret at the store, whatever holds it.
+
+## D-I11: built during I11
+
+`D-I11-01` **Starlette, not FastAPI.** The plan said FastAPI, but four routes and one urlencoded form need no router
+and no response models, and FastAPI would be a genuinely new dependency. Starlette and uvicorn already arrive with
+`mcp`, which runs its own server on them. They are now pinned in `requirements.txt` anyway, because
+`guardian/web/channel.py` imports them directly and a direct import deserves a direct pin: a transitive dependency
+can be dropped by whatever brought it in. `sse-starlette` is installed too but unused - a plain `StreamingResponse`
+with `text/event-stream` is the whole of SSE here.
+
+`D-I11-02` **Nothing that binds a decision comes from the browser.** The page posts only what a person can know:
+decision, name, chosen variation, typed phrase, comment. `evidence_hash`, `plan_hash`, `proposal_id` and `gate` are
+filled in from the request this process is holding, and the hashes are not form fields at all, so a forged or stale
+post has nothing to say. `WebChannel.decide` also refuses a form rendered for another proposal or gate (a tab left
+open), refuses an approval that names no person, and refuses a `chosen_variation` outside the request's candidates.
+The typed phrase is passed through **verbatim**: the gate judges it, because the gate is the only thing that may.
+This is what "no decision logic in the page" means operationally, and it is what `test_the_browser_cannot_substitute_
+a_plan_hash` pins - it posts `"f" * 64` as the plan hash and the proposal still records the real one.
+
+`D-I11-03` **`--web` is a per-run flag, not a `channels:` config entry.** `cfg.channels` exists and defaults to
+`["cli"]`, but a channel chosen in config would mean a server starting for commands that never ask anything. The flag
+starts the server, prints the localhost URL, and stops it in a `finally` when the graph returns, so a run either has a
+browser waiting or has no open port at all. The server binds 127.0.0.1 and `serve()` raises on any other host: this
+is a single-operator tool, and there is no authentication beyond CSRF to make it safe anywhere else.
+
+`D-I11-04` **An unanswered request aborts rather than hanging.** `ask` waits at the gate's own `ttl_minutes` and then
+raises `Abort`, which `_drive_inner` already turns into "no decision given; proposal stays pending". Closing the
+browser therefore behaves exactly like Ctrl-C at the terminal prompt. A gate that blocked forever would hold a live
+run open with an irreversible plan approved-but-unexecuted, which is the worst state to leave behind.
+
+`D-I11-05` **Slack stays dropped**, as `Q7` ruled at I0. The status board's "optional Slack channel" was that option;
+it is declined, not deferred. `cfg.channels` still accepts `"slack"` and `config.py` still requires
+`SLACK_BOT_TOKEN` when it is listed, but nothing reads it, and the wizard's step 10 remains a skip path.
