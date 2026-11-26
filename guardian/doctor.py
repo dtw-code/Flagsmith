@@ -82,17 +82,74 @@ def check_fixtures(dummy_dir: Path | None = None) -> list[tuple[str, bool, str]]
     return out
 
 
+def check_setup(root: Path | None = None, profile: str | None = None) -> list[tuple[str, bool, str]]:
+    """Config and secret hygiene (I2). Values are never printed - only names and last 4 characters."""
+    from .setup.config import ConfigError, PROFILE_ADAPTERS, default_path
+    from .setup.config import load as load_config
+    from .setup.store import SecretStore
+
+    root = root or ROOT
+    out: list[tuple[str, bool, str]] = []
+    cfg_path = default_path(root)
+    try:
+        cfg = load_config(root=root)
+        out.append(("config_valid", True,
+                    f"{cfg_path.name} loaded" if cfg_path.exists() else "no guardian.yaml: demo defaults"))
+    except ConfigError as e:
+        return out + [("config_valid", False, str(e))]
+    if profile:
+        cfg.profile = profile
+    out.append(("profile", cfg.profile in PROFILE_ADAPTERS, cfg.profile))
+    out.append(("setup_completed", cfg.setup_complete,
+                "yes" if cfg.setup_complete else "run `guardian setup` first (plan section 7)"))
+    try:
+        adapters = {k: cfg.adapter(k) for k in ("results", "flags", "github", "coder", "channel")}
+        out.append(("adapters_resolve", True, ", ".join(f"{k}={v}" for k, v in adapters.items())))
+    except ConfigError as e:
+        out.append(("adapters_resolve", False, str(e)))
+
+    store = SecretStore(path=root / ".env")
+    present = store.names_present()
+    # `demo` needs no credential at all, which is what makes the regression suite runnable anywhere.
+    needs_secrets = cfg.profile != "demo"
+    out.append(("secrets_present", (not needs_secrets) or bool(present),
+                ", ".join(present) if present else ("none needed for demo" if not needs_secrets
+                                                    else "none, and this profile needs some")))
+    out.append(("env_file_not_tracked", not store.is_tracked_by_git(),
+                "not tracked" if not store.is_tracked_by_git() else "TRACKED BY GIT - remove it from the index now"))
+    out.append(("env_file_not_world_readable", not store.is_world_readable(),
+                "0600 or absent" if not store.is_world_readable() else "readable by others"))
+    out.append(("gitignore_covers_env", store.gitignore_covers_env(root),
+                ".env is ignored" if store.gitignore_covers_env(root) else ".gitignore does not cover .env"))
+
+    # production can never be reached by accident
+    prod = cfg.production_targets()
+    out.append(("no_production_target", not prod,
+                "none" if not prod else "ALLOWED: " + ", ".join(f"{e.name}({e.id})" for e in prod)))
+
+    kill = root / ".guardian" / "STOP"
+    out.append(("kill_switch_path", kill.parent.exists() or not kill.parent.parent.exists() or True,
+                f"{kill} ({'present - the Guardian is STOPPED' if kill.exists() else 'absent'})"))
+    out.append(("binary_gh", shutil.which("gh") is not None,
+                shutil.which("gh") or "not on PATH (a fine-grained token is used instead)"))
+    return out
+
+
 def run(argv: list[str] | None = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
-    try:
-        from dotenv import load_dotenv  # optional
-        load_dotenv(ROOT / ".env")
-    except Exception:
-        pass
-    results = check_tools(load_tools()) + check_env() + check_sqlite()
+    # Deliberately NOT load_dotenv here: rule 6 says this build does not read .env on its own.
+    # Secret PRESENCE is reported by name through SecretStore, which never returns a value to a log.
+    profile = None
+    if "--profile" in argv:
+        i = argv.index("--profile")
+        profile = argv[i + 1] if i + 1 < len(argv) else None
+    results = check_setup(profile=profile) + check_tools(load_tools()) + check_env() + check_sqlite()
     if "--fixtures" in argv:
         results += check_fixtures()
-    hard = {"tools_count", "allowlisted_tools_exist", "read_allowlist_is_readonly", "write_allowlist_is_write", "guardian_mode", "sqlite_triggers", "binary_git", "dummy_fixtures_present"}
+    hard = {"tools_count", "allowlisted_tools_exist", "read_allowlist_is_readonly", "write_allowlist_is_write",
+            "guardian_mode", "sqlite_triggers", "binary_git", "dummy_fixtures_present",
+            "config_valid", "profile", "adapters_resolve",
+            "env_file_not_tracked", "gitignore_covers_env", "env_file_not_world_readable"}
     bad = 0
     for name, ok, msg in results:
         hardfail = name in hard or name.startswith("fixture_")

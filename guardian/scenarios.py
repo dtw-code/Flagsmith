@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from .setup.config import DEMO_PROJECT_ID
 from . import app
 from .adapters import git
 from .adapters.github import FakeGithub, seed_base
@@ -329,7 +330,7 @@ def s12(c: Ctx):
         req = chan.requests[0] if chan.requests else {}
         c.check("warns about evaluation data and needs DELETE <flag_name>", any("evaluation data" in l for l in req.get("evidence_lines", [])) and req.get("typed_phrase") == "DELETE checkout_cta")
         c.check("the wrong phrase did not delete", any(e["type"] == "DECISION_INVALID" for e in audit.show(conn, pid)))
-        gone = [f for f in rt.gateway.read("list_project_features", {"project_pk": 55611, "search": "checkout_cta"})["results"] if f["name"] == "checkout_cta"]
+        gone = [f for f in rt.gateway.read("list_project_features", {"project_pk": DEMO_PROJECT_ID, "search": "checkout_cta"})["results"] if f["name"] == "checkout_cta"]
         c.check("deleted via the verified route and confirmed by listing features", res["outcome"] == "deleted" and not gone and c.status(conn, pid) == "FLAG_DELETED")
 
 

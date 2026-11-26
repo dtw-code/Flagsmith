@@ -1,0 +1,153 @@
+"""Where secrets live: the OS keyring when available, else `.env` with mode 0600 (plan section 7.2).
+
+Only `guardian setup` and the broker write here. Nothing else in the build reads `.env` directly:
+the operating contract (rule 6) says this build never reads `.env` or the keyring on its own
+initiative, and `doctor` fails if `.env` is tracked by git or readable by others.
+"""
+from __future__ import annotations
+
+import os
+import re
+import stat
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+# Every secret this build knows about. The name is all that is ever logged or printed.
+SECRET_NAMES = (
+    "FLAGSMITH_API_KEY",            # organisation / master key, for MCP and the Management API
+    "FLAGSMITH_CLIENT_ENV_KEY",     # environment client key, for the identity probe
+    "GITHUB_TOKEN",                 # fine-grained PAT, repo-scoped
+    "OPENROUTER_API_KEY",
+    "SLACK_BOT_TOKEN",
+    "APPROVAL_HMAC_SECRET",         # generated, never asked for (wizard step 11)
+)
+# Which wizard group each secret belongs to, so a missing one can name its own `--only` flag.
+SECRET_GROUP = {
+    "FLAGSMITH_API_KEY": "flagsmith", "FLAGSMITH_CLIENT_ENV_KEY": "flagsmith",
+    "GITHUB_TOKEN": "github", "OPENROUTER_API_KEY": "llm",
+    "SLACK_BOT_TOKEN": "slack", "APPROVAL_HMAC_SECRET": "approval",
+}
+LINE = re.compile(r"^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$")
+
+
+def tail(value: str, n: int = 4) -> str:
+    """The only form of a secret that may be shown: its last 4 characters (wizard step 12)."""
+    v = value or ""
+    return ("*" * 8 + v[-n:]) if len(v) > n else "*" * 8
+
+
+@dataclass
+class SecretStore:
+    """`.env`-backed store. `use_keyring` is honoured only if the `keyring` module imports."""
+
+    path: Path
+    use_keyring: bool = False
+    service: str = "experiment-guardian"
+
+    # ------------------------------------------------------------------ keyring
+    def _keyring(self):
+        if not self.use_keyring:
+            return None
+        try:
+            import keyring
+            return keyring
+        except Exception:
+            return None
+
+    # ------------------------------------------------------------------ .env
+    def _read_env_file(self) -> dict[str, str]:
+        if not self.path.exists():
+            return {}
+        out: dict[str, str] = {}
+        for raw in self.path.read_text(encoding="utf-8").splitlines():
+            if not raw.strip() or raw.lstrip().startswith("#"):
+                continue
+            m = LINE.match(raw.split(" #")[0])
+            if m:
+                out[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+        return out
+
+    def _write_env_file(self, values: dict[str, str]) -> None:
+        existing = self.path.read_text(encoding="utf-8").splitlines() if self.path.exists() else []
+        seen, lines = set(), []
+        for raw in existing:                       # keep comments and ordering
+            m = LINE.match(raw.split(" #")[0]) if raw.strip() and not raw.lstrip().startswith("#") else None
+            if m and m.group(1) in values:
+                lines.append(f"{m.group(1)}={values[m.group(1)]}")
+                seen.add(m.group(1))
+            else:
+                lines.append(raw)
+        for k, v in values.items():
+            if k not in seen:
+                lines.append(f"{k}={v}")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+        self.harden()
+
+    def harden(self) -> None:
+        """0600. On Windows `chmod` only moves the read-only bit, so this is best effort."""
+        try:
+            os.chmod(self.path, stat.S_IRUSR | stat.S_IWUSR)
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------ api
+    def get(self, name: str) -> str | None:
+        """Environment first (so a shell export and the scenario runner both win), then the store."""
+        if os.environ.get(name):
+            return os.environ[name]
+        kr = self._keyring()
+        if kr is not None:
+            try:
+                v = kr.get_password(self.service, name)
+                if v:
+                    return v
+            except Exception:
+                pass
+        return self._read_env_file().get(name) or None
+
+    def set(self, name: str, value: str) -> str:
+        """Store it and say where it went ('keyring' or the file path)."""
+        if name not in SECRET_NAMES:
+            raise ValueError(f"unknown secret {name!r}; known: {list(SECRET_NAMES)}")
+        kr = self._keyring()
+        if kr is not None:
+            try:
+                kr.set_password(self.service, name, value)
+                return "keyring"
+            except Exception:
+                pass
+        self._write_env_file({name: value})
+        return str(self.path)
+
+    def names_present(self) -> list[str]:
+        """Names only - never values. This is what `doctor` and the wizard summary print."""
+        return [n for n in SECRET_NAMES if self.get(n)]
+
+    # ------------------------------------------------------------------ hygiene
+    def is_tracked_by_git(self) -> bool:
+        """`doctor` hard-fails on this: a committed `.env` is the one unrecoverable mistake."""
+        if not self.path.exists():
+            return False
+        try:
+            r = subprocess.run(["git", "ls-files", "--error-unmatch", str(self.path)],
+                               capture_output=True, text=True, cwd=self.path.parent, timeout=15)
+            return r.returncode == 0
+        except Exception:
+            return False
+
+    def is_world_readable(self) -> bool:
+        if not self.path.exists():
+            return False
+        try:
+            return bool(self.path.stat().st_mode & (stat.S_IRGRP | stat.S_IROTH))
+        except OSError:
+            return False
+
+    def gitignore_covers_env(self, root: Path | None = None) -> bool:
+        gi = (root or self.path.parent) / ".gitignore"
+        if not gi.exists():
+            return False
+        return any(line.strip() in (".env", ".env*", "*.env", ".env.*")
+                   for line in gi.read_text(encoding="utf-8").splitlines())

@@ -1,0 +1,456 @@
+"""`guardian setup`: the first command a person runs (plan section 7.1).
+
+Twelve steps, in order. Each one explains why the value is needed, prompts (secrets with hidden
+input, never echoed), validates with a real call, shows a one-line result, and allows retry or
+skip. **A skipped step disables only the features that need it**, and the summary says which.
+
+Everything external is injected through `Probes`, so the whole wizard is driven by tests with
+scripted input and fake validators and makes no network call (plan section 7.3).
+
+Two rules this module exists to honour:
+  * The agent never handles a real credential: it builds this, and the **person** runs it.
+  * `APPROVAL_HMAC_SECRET` is **generated**, never asked for (step 11).
+"""
+from __future__ import annotations
+
+import secrets as _secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import yaml
+
+from . import validators as V
+from .config import (Config, EnvRef, PROFILES, is_production_name, prod_phrase, save as save_config)
+from .store import SecretStore, tail
+
+OK, SKIPPED, FAILED = "ok", "skipped", "failed"
+MAX_TRIES = 3
+
+# What stops working when a step is skipped. Printed in the summary, and the basis of test W2.
+DISABLES = {
+    "flagsmith_key": ["live and sandbox reads", "every Flagsmith write", "`guardian report`"],
+    "targets":       ["writes to any environment but the sandbox"],
+    "client_key":    ["the identity probe, so a traffic shift cannot be verified (P9)"],
+    "management_api": ["flag deletion through the API (gate A4)", "the end-experiment fallback"],
+    "github":        ["pushing a branch and opening a pull request (gate A3)"],
+    "target_repo":   ["code cleanup (gate A2) and the pull request"],
+    "llm":           ["model-written cleanup diffs (cleanup becomes report-only)", "the model narrator (templates are used)"],
+    "metrics":       ["per-experiment primary metrics; policy keeps its placeholders until I5"],
+    "slack":         ["the Slack channel"],
+}
+
+
+@dataclass
+class StepResult:
+    name: str
+    status: str
+    detail: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.status == OK
+
+
+@dataclass
+class Probes:
+    """Every external call the wizard can make. Tests pass fakes; nothing here is optional."""
+
+    mcp_call: Callable[[str, dict], Any] | None = None          # (tool, args) -> payload
+    edge_probe: Callable[[str], Any] | None = None              # (client key) -> payload
+    fetch_openapi: Callable[[], Any] | None = None
+    github_call: Callable[[str, dict], Any] | None = None       # ("GET /repos/o/n", args) -> payload
+    run_cmd: Callable[[list[str]], Any] | None = None           # -> exit code, or captured stdout
+    llm_call: Callable[[str], Any] | None = None                # (model id) -> structured dict
+    slack_post: Callable[[str], Any] | None = None
+
+
+# Routes recorded in B1 that the Management API must still expose (wizard step 5).
+REQUIRED_MGMT_PATHS = [
+    "/api/v1/environments/{}/experiments/{}/complete/",
+    "/api/v1/projects/{}/features/{}/",
+]
+
+
+class Wizard:
+    def __init__(self, channel, store: SecretStore, probes: Probes | None = None, *,
+                 root: Path | None = None, config: Config | None = None):
+        self.ch, self.store, self.p = channel, store, probes or Probes()
+        self.root = root or Path(".")
+        self.cfg = config or Config()
+        self.results: list[StepResult] = []
+        self._env_payload: list[dict] = []
+
+    # ------------------------------------------------------------------ plumbing
+    def _say(self, text: str) -> None:
+        from ..channels.base import Message
+        try:
+            self.ch.notify(Message(level="info", title="setup", body=text))
+        except Exception:
+            pass
+
+    def _record(self, name: str, status: str, detail: str = "") -> StepResult:
+        r = StepResult(name, status, detail)
+        self.results.append(r)
+        (self.cfg.completed_steps if status == OK else self.cfg.skipped_steps).append(name)
+        self._say(f"[{status}] {name}: {detail}" if detail else f"[{status}] {name}")
+        return r
+
+    def _ask_secret(self, name: str, why: str) -> str | None:
+        self._say(why)
+        v = (self.ch.ask_secret(f"{name} (leave empty to skip this step)") or "").strip()
+        return v or None
+
+    # ------------------------------------------------------------------ steps
+    def step1_profile(self, preset: str | None = None) -> StepResult:
+        why = ("Which world should this install talk to?\n"
+               "  demo    - everything fake. No credentials at all, and the regression scenarios run.\n"
+               "  sandbox - real Flagsmith reads, throwaway guardian_demo_* flags in Development only.\n"
+               "  live    - the configured target project and repository.")
+        self._say(why)
+        choice = preset or self.ch.ask_choice("Profile", list(PROFILES), "demo")
+        self.cfg.profile = choice
+        return self._record("profile", OK, choice)
+
+    def step2_flagsmith_key(self) -> StepResult:
+        why = ("The Flagsmith Organisation API key lets the Guardian read experiments through the MCP\n"
+               "server. The `Api-Key <key>` header is added for you. Note: this is checked with\n"
+               "list_organizations, not tools/list - a bad key still passes tools/list (B0).")
+        url = self.ch.ask_text("Flagsmith MCP URL", self.cfg.flagsmith.mcp_url)
+        self.cfg.flagsmith.mcp_url = url
+        for _ in range(MAX_TRIES):
+            key = self._ask_secret("FLAGSMITH_API_KEY", why)
+            if key is None:
+                return self._record("flagsmith_key", SKIPPED, "no key given")
+            if self.p.mcp_call is None:
+                return self._record("flagsmith_key", FAILED, "no MCP caller wired")
+            ok, detail = V.flagsmith_key(lambda t, a: self.p.mcp_call(t, a, key) if _takes_key(self.p.mcp_call)
+                                         else self.p.mcp_call(t, a))
+            if ok:
+                where = self.store.set("FLAGSMITH_API_KEY", key)
+                return self._record("flagsmith_key", OK, f"{detail}; stored in {where} ({tail(key)})")
+            self._say(detail + "  Try again, or leave empty to skip.")
+        return self._record("flagsmith_key", FAILED, f"rejected {MAX_TRIES} times")
+
+    def step3_targets(self, *, pick: Callable[[str, list[dict]], dict] | None = None) -> StepResult:
+        """Organisation, project, sandbox environment, target environments - all picked from live lists."""
+        if self.p.mcp_call is None:
+            return self._record("targets", SKIPPED, "no Flagsmith key, so nothing can be listed")
+        choose = pick or self._pick
+        try:
+            orgs = V._results(self.p.mcp_call("list_organizations", {}))
+            org = choose("organisation", orgs)
+            self.cfg.flagsmith.organisation_id = org.get("id")
+            projects = V._results(self.p.mcp_call("list_projects_in_organization", {"id": org.get("id")}))
+            proj = choose("project", projects)
+            self.cfg.flagsmith.project_id = proj.get("id")
+            envs = V._results(self.p.mcp_call("list_project_environments", {"id": proj.get("id")}))
+            self._env_payload = envs
+        except Exception as e:
+            return self._record("targets", FAILED, f"{type(e).__name__}: {e}")
+        if not envs:
+            return self._record("targets", FAILED, "that project has no environments")
+        sandbox = choose("sandbox environment (reads and throwaway flags)", envs)
+        self.cfg.flagsmith.sandbox_environment = EnvRef(id=sandbox.get("id"), name=str(sandbox.get("name", "")))
+        # Production-named environments are UNTICKED by default and need the typed phrase.
+        targets: list[EnvRef] = []
+        for e in envs:
+            name = str(e.get("name", ""))
+            if e.get("id") == sandbox.get("id"):
+                continue
+            if is_production_name(name):
+                self._say(f"{name} looks like production. It is NOT writable unless you type the phrase.")
+                if not self.ch.confirm(f"Allow writes to {name}?"):
+                    continue
+                typed = self.ch.ask_text(f"Type exactly `{prod_phrase(name)}` to allow it", "")
+                if typed.strip() != prod_phrase(name):
+                    self._say(f"phrase did not match; {name} stays read-only")
+                    continue
+            elif not self.ch.confirm(f"Allow writes to {name}?"):
+                continue
+            targets.append(EnvRef(id=e.get("id"), name=name))
+        self.cfg.flagsmith.target_environments = targets
+        names = ", ".join(t.name for t in targets) or "none (sandbox only)"
+        return self._record("targets", OK, f"project {self.cfg.flagsmith.project_id}, "
+                                           f"sandbox {sandbox.get('name')}, targets: {names}")
+
+    def step4_client_key(self) -> StepResult:
+        """Offered from the step-3 payload: B0 shows each environment carries its own api_key."""
+        key = None
+        sid = self.cfg.flagsmith.sandbox_environment.id
+        for e in self._env_payload:
+            if e.get("id") == sid and e.get("api_key"):
+                if self.ch.confirm(f"Use the client key already listed for {e.get('name')}?"):
+                    key = str(e["api_key"])
+                break
+        if key is None:
+            key = self._ask_secret("FLAGSMITH_CLIENT_ENV_KEY",
+                                   "The environment client key is used for the identity probe, which is how a\n"
+                                   "traffic shift is verified (P9). It is not the organisation key.")
+        if not key:
+            return self._record("client_key", SKIPPED, "no client key")
+        if self.p.edge_probe is None:
+            where = self.store.set("FLAGSMITH_CLIENT_ENV_KEY", key)
+            return self._record("client_key", OK, f"stored in {where} ({tail(key)}); not probed (no prober wired)")
+        ok, detail = V.client_env_key(self.p.edge_probe, key)
+        if not ok:
+            return self._record("client_key", FAILED, detail)
+        where = self.store.set("FLAGSMITH_CLIENT_ENV_KEY", key)
+        return self._record("client_key", OK, f"{detail}; stored in {where} ({tail(key)})")
+
+    def step5_management_api(self) -> StepResult:
+        base = self.ch.ask_text("Management API base URL (empty to skip)", self.cfg.flagsmith.api_url or "")
+        if not base.strip():
+            return self._record("management_api", SKIPPED, "no base URL")
+        self.cfg.flagsmith.api_url = base.strip()
+        if self.p.fetch_openapi is None:
+            return self._record("management_api", OK, f"{base} recorded; routes not checked (no fetcher wired)")
+        ok, detail = V.management_api(self.p.fetch_openapi, REQUIRED_MGMT_PATHS)
+        return self._record("management_api", OK if ok else FAILED, detail)
+
+    def step6_github(self) -> StepResult:
+        why = ("A pull request needs GitHub. `gh` is not installed on this machine, so a fine-grained\n"
+               "token is used: limit it to ONE repository, with Contents and Pull requests read/write.")
+        self._say(why)
+        repo = self.ch.ask_text("GitHub repo as owner/name (empty to skip)", self.cfg.github.repo or "")
+        if not repo.strip():
+            return self._record("github", SKIPPED, "no repo")
+        self.cfg.github.repo = repo.strip()
+        token = self._ask_secret("GITHUB_TOKEN", "Fine-grained personal access token for that one repository.")
+        if not token:
+            return self._record("github", SKIPPED, "no token")
+        if self.p.github_call is None:
+            where = self.store.set("GITHUB_TOKEN", token)
+            return self._record("github", OK, f"{repo} recorded; stored in {where} ({tail(token)}); not verified")
+        call = (lambda path, args: self.p.github_call(path, args, token)) if _takes_key(self.p.github_call) \
+            else self.p.github_call
+        ok, detail = V.github_token(call, self.cfg.github.repo)
+        if not ok:
+            return self._record("github", FAILED, detail)
+        scoped_ok, scope_detail = V.token_reach(call, self.cfg.github.repo)
+        if not scoped_ok:
+            self._say(scope_detail)
+        m = _branch_from(detail)
+        if m:
+            self.cfg.github.default_branch = m
+        self.cfg.github.auth = "token"
+        where = self.store.set("GITHUB_TOKEN", token)
+        return self._record("github", OK, f"{detail}; stored in {where} ({tail(token)})")
+
+    def step7_target_repo(self) -> StepResult:
+        path = self.ch.ask_text("Local path of the repository to clean up (empty to skip)",
+                                self.cfg.target_repo_path or "")
+        if not path.strip():
+            return self._record("target_repo", SKIPPED, "no path")
+        if self.p.run_cmd is None:
+            self.cfg.target_repo_path = path.strip()
+            return self._record("target_repo", OK, f"{path} recorded; not checked (no runner wired)")
+        ok, detail = V.target_repo(path.strip(), self.cfg.github.repo, run=self.p.run_cmd)
+        if not ok:
+            return self._record("target_repo", FAILED, detail)
+        self.cfg.target_repo_path = path.strip()
+        suggested = V.suggest_commands(path.strip())
+        baselines: dict[str, list[list[str]]] = {}
+        for kind in ("lint", "build", "test"):
+            for cmd in suggested.get(kind, []):
+                if not self.ch.confirm(f"{kind}: run `{' '.join(cmd)}`?"):
+                    continue
+                bok, bdetail = V.baseline_command(cmd, run=self.p.run_cmd)
+                self._say(bdetail)
+                baselines.setdefault(kind, []).append(cmd)
+                if not bok:
+                    self._say("recorded as the baseline anyway: cleanup may only leave it equally red (D-2B-42)")
+        self._write_cleanup_yaml(baselines)
+        return self._record("target_repo", OK, f"{detail}; commands: "
+                            + (", ".join(f"{k}={len(v)}" for k, v in baselines.items()) or "none"))
+
+    def step8_llm(self) -> StepResult:
+        why = ("Optional. Without it the narrator uses templates and cleanup is report-only: it finds and\n"
+               "reports flag references but proposes no edits. Turning `llm_for_code` on means source\n"
+               "snippets from files containing the flag are sent to the model provider.")
+        self._say(why)
+        key = self._ask_secret("OPENROUTER_API_KEY", "Leave empty to keep the scripted narrator and report-only cleanup.")
+        if not key:
+            self.cfg.llm.enabled = False
+            return self._record("llm", SKIPPED, "no key: scripted narrator, report-only cleanup")
+        narrator = self.ch.ask_text("Narrator model id", self.cfg.llm.narrator_model or "")
+        coder = self.ch.ask_text("Coder model id", self.cfg.llm.coder_model or "")
+        if self.p.llm_call is not None:
+            for label, model in (("narrator", narrator), ("coder", coder)):
+                if not model:
+                    continue
+                ok, detail = V.llm_model(self.p.llm_call, model)
+                self._say(f"{label}: {detail}")
+                if not ok:
+                    return self._record("llm", FAILED, f"{label} model rejected: {detail}")
+        consent = self.ch.confirm("May real source snippets be sent to the provider (llm_for_code)?")
+        self.cfg.llm.enabled, self.cfg.llm.narrator_model = True, narrator
+        self.cfg.llm.coder_model, self.cfg.llm.llm_for_code = coder, consent
+        where = self.store.set("OPENROUTER_API_KEY", key)
+        return self._record("llm", OK, f"narrator={narrator or '-'} coder={coder or '-'} "
+                                       f"llm_for_code={consent}; stored in {where} ({tail(key)})")
+
+    def step9_metrics(self) -> StepResult:
+        """Drafts `policy.draft.yaml`, NOT policy.yaml: the live values are approved at I5."""
+        if self.p.mcp_call is None or not self.cfg.flagsmith.sandbox_environment.id:
+            return self._record("metrics", SKIPPED, "no Flagsmith key, so experiments cannot be listed")
+        env_key = next((str(e.get("api_key")) for e in self._env_payload
+                        if e.get("id") == self.cfg.flagsmith.sandbox_environment.id and e.get("api_key")), None)
+        if not env_key:
+            return self._record("metrics", SKIPPED, "no environment client key in the listing")
+        try:
+            exps = V._results(self.p.mcp_call("list_experiments", {"environment_api_key": env_key}))
+        except Exception as e:
+            return self._record("metrics", FAILED, f"{type(e).__name__}: {e}")
+        draft: dict[str, Any] = {"primary_metric_map": {}, "metrics": {}}
+        for exp in exps:
+            eid = exp.get("id")
+            try:
+                detail = self.p.mcp_call("get_experiment", {"environment_api_key": env_key, "experiment_id": eid})
+            except Exception:
+                continue
+            names = [m.get("metric_name") or str(m.get("metric")) for m in (detail or {}).get("metrics", [])]
+            if not names:
+                continue
+            primary = self.ch.ask_choice(f"Experiment {eid} ({exp.get('name')}) primary metric", names, names[0])
+            draft["primary_metric_map"][str(eid)] = primary
+            for n in names:
+                kind = self.ch.ask_choice(f"  {n}: kind", ["conversion", "failure_rate", "guardrail"], "conversion")
+                crit = self.ch.confirm(f"  {n}: is it critical?")
+                entry: dict[str, Any] = {"kind": kind, "critical": crit, "status": "UNCONFIRMED"}
+                if kind == "failure_rate":
+                    entry["ceiling"] = self.ch.ask_text(f"  {n}: ceiling (e.g. 0.02)", "0.02")
+                draft["metrics"][n] = entry
+        p = self.root / "policy.draft.yaml"
+        p.write_text("# DRAFT, written by `guardian setup`. Every value is UNCONFIRMED until you\n"
+                     "# approve it at the I5 checkpoint, which is when it is merged into policy.yaml.\n"
+                     + yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
+        return self._record("metrics", OK, f"{len(draft['primary_metric_map'])} experiment(s) drafted into {p.name} "
+                                           "(all UNCONFIRMED until I5)")
+
+    def step10_slack(self) -> StepResult:
+        if not self.ch.confirm("Add the Slack channel? (off by default)"):
+            return self._record("slack", SKIPPED, "not requested")
+        token = self._ask_secret("SLACK_BOT_TOKEN", "A bot token that may post to the review channel.")
+        if not token:
+            return self._record("slack", SKIPPED, "no token")
+        if self.p.slack_post is not None:
+            ok, detail = V.slack_token(self.p.slack_post)
+            if not ok:
+                return self._record("slack", FAILED, detail)
+        where = self.store.set("SLACK_BOT_TOKEN", token)
+        if "slack" not in self.cfg.channels:
+            self.cfg.channels.append("slack")
+        return self._record("slack", OK, f"stored in {where} ({tail(token)})")
+
+    def step11_approval_secret(self) -> StepResult:
+        """GENERATED, never asked for. The one secret the person does not choose."""
+        if self.store.get("APPROVAL_HMAC_SECRET"):
+            return self._record("approval_secret", OK, "already set, left alone")
+        value = _secrets.token_hex(32)
+        ok, detail = V.approval_secret(value)
+        if not ok:
+            return self._record("approval_secret", FAILED, detail)
+        where = self.store.set("APPROVAL_HMAC_SECRET", value)
+        return self._record("approval_secret", OK, f"generated ({detail}) and stored in {where}")
+
+    def step12_summary(self) -> StepResult:
+        lines = ["", "Setup summary", "-------------"]
+        for r in self.results:
+            lines.append(f"  [{r.status:7s}] {r.name}: {r.detail}")
+        present = self.store.names_present()
+        lines += ["", "Secrets stored (names and last 4 characters only):"]
+        lines += [f"  {n} = {tail(self.store.get(n) or '')}" for n in present] or ["  none"]
+        disabled: list[str] = []
+        for r in self.results:
+            if r.status != OK:
+                disabled += DISABLES.get(r.name, [])
+        if disabled:
+            lines += ["", "Skipped steps disable exactly these features, and nothing else:"]
+            lines += [f"  - {d}" for d in dict.fromkeys(disabled)]
+        else:
+            lines += ["", "Nothing was skipped."]
+        self.cfg.completed_steps.append("summary")
+        path = save_config(self.cfg, root=self.root)
+        lines += ["", f"Wrote {path.name}. Secrets are NOT in it.", "Now run: guardian doctor"]
+        self._say("\n".join(lines))
+        return self._record("summary", OK, f"wrote {path.name}")
+
+    # ------------------------------------------------------------------ driver
+    def run(self, *, only: str | None = None, profile: str | None = None) -> int:
+        """`guardian setup`, or one group with `--only <group>`."""
+        groups = {
+            "flagsmith": [self.step2_flagsmith_key, self.step3_targets, self.step4_client_key,
+                          self.step5_management_api],
+            "github": [self.step6_github, self.step7_target_repo],
+            "llm": [self.step8_llm],
+            "metrics": [self.step9_metrics],
+            "slack": [self.step10_slack],
+            "approval": [self.step11_approval_secret],
+        }
+        if only:
+            if only not in groups:
+                self._say(f"unknown group {only!r}; known: {sorted(groups)}")
+                return 2
+            for step in groups[only]:
+                step()
+            self.step12_summary()
+            return 0 if all(r.status != FAILED for r in self.results) else 1
+
+        self.step1_profile(profile)
+        if self.cfg.profile == "demo":
+            self._say("demo profile: steps 2 to 10 are skipped entirely and everything runs fake.")
+            for name in ("flagsmith_key", "targets", "client_key", "management_api",
+                         "github", "target_repo", "llm", "metrics", "slack"):
+                self._record(name, SKIPPED, "demo profile")
+            self.step11_approval_secret()
+            self.step12_summary()
+            return 0
+        for step in (self.step2_flagsmith_key, self.step3_targets, self.step4_client_key,
+                     self.step5_management_api, self.step6_github, self.step7_target_repo,
+                     self.step8_llm, self.step9_metrics, self.step10_slack,
+                     self.step11_approval_secret):
+            step()
+        self.step12_summary()
+        return 0 if all(r.status != FAILED for r in self.results) else 1
+
+    # ------------------------------------------------------------------ helpers
+    def _pick(self, what: str, options: list[dict]) -> dict:
+        if not options:
+            raise ValueError(f"nothing to pick for {what}")
+        if len(options) == 1:
+            self._say(f"{what}: only one option, {options[0].get('name', options[0].get('id'))}")
+            return options[0]
+        labels = [f"{o.get('name', '?')} ({o.get('id')})" for o in options]
+        chosen = self.ch.ask_choice(f"Pick the {what}", labels, labels[0])
+        return options[labels.index(chosen)]
+
+    def _write_cleanup_yaml(self, baselines: dict[str, list[list[str]]]) -> Path:
+        p = self.root / "cleanup.yaml"
+        doc = {
+            "repo_path": self.cfg.target_repo_path,
+            "branch_prefix": "guardian/",
+            "language_pack": "python",
+            "commands": {k: [" ".join(c) for c in v] for k, v in baselines.items()},
+            "limits": {"max_changed_lines": 120, "window_lines": 15, "model_tries": 3},
+            "excluded_globs": ["**/.git/**", "**/node_modules/**", "**/.venv/**", "**/build/**"],
+            "keep_patterns": ["trackEvent", "track_event"],
+            "llm_allowlist": ["*.py"],
+        }
+        p.write_text("# cleanup.yaml - written by `guardian setup`, safe to edit.\n"
+                     + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+        return p
+
+
+def _takes_key(fn: Callable) -> bool:
+    """True if the injected caller wants the credential as a third argument."""
+    try:
+        import inspect
+        return len(inspect.signature(fn).parameters) >= 3
+    except Exception:
+        return False
+
+
+def _branch_from(detail: str) -> str:
+    m = detail.rsplit("default branch ", 1)
+    return m[1].strip() if len(m) == 2 else ""

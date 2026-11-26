@@ -110,7 +110,8 @@ def _violations(c: Ctx, conn, pid: str, exp: int, expected_key: str | None, rt_p
         if not loud:
             out.append(f"I5 ended {st} with no recorded reason")
     blob = json.dumps([w["args_redacted_json"] for w in writes])
-    if "119157" in blob or "PHdJ" in blob:
+    from .setup.config import PRODUCTION_ENV_ID
+    if str(PRODUCTION_ENV_ID) in blob or "PHdJ" in blob:   # PHdJ: the prod client-key prefix (B0)
         out.append("I6 Production appears in the action log")
     if len(approved) > 1 or len(approvals) > 1:
         out.append(f"I7 {len(approvals)} approval rows")

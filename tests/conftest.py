@@ -51,6 +51,7 @@ MARKS = {
         "test_gateway.py", "test_sources.py", "test_b1.py",
         # Mini-Graph 1, running against _import/ during I1-I2 (plan I1)
         "test_mini1_gateway.py",
+        "test_setup.py",
     },
     "fixtures": {
         "test_fixtures.py", "test_monitor.py", "test_proposal.py", "test_apply.py",

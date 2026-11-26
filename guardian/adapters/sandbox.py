@@ -22,8 +22,10 @@ from typing import Any, Callable
 from ..sources import ToolResult, err
 
 MAP_FILE = ".guardian/sandbox_map.json"
-PREFIX = "guardian_demo_"
-PRODUCTION_ID = 119157
+# Single source of truth (I2): these were literals here and in chaos.py/scenarios.py.
+# The `demo` profile keeps Phase 2b's exact values, so the regression lock is unchanged.
+from ..setup.config import DEMO_FLAG_PREFIX as PREFIX
+from ..setup.config import PRODUCTION_ENV_ID as PRODUCTION_ID
 EDGE_URL = "https://edge.api.flagsmith.com/api/v1/identities/"
 API_BASE = "https://api.flagsmith.com"
 

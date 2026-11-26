@@ -5,7 +5,7 @@ import getpass
 
 from rich.console import Console
 from rich.panel import Panel
-from rich.prompt import Prompt
+from rich.prompt import Confirm, Prompt
 
 from .base import Abort, Message
 
@@ -70,5 +70,36 @@ class CliChannel:
             else:
                 d["comment"] = Prompt.ask("Comment (optional)", default="", console=self.console) or None
             return d
+        except (KeyboardInterrupt, EOFError) as e:
+            raise Abort("prompt closed") from e
+
+    # ---------------------------------------------------------------- setup / broker (I2)
+    def ask_secret(self, prompt: str) -> str:
+        """Hidden input for a credential. Never echoed, never logged, never defaulted.
+
+        Used by `guardian setup` and by the credential broker's lazy prompt (plan section 7.2).
+        An empty answer means "skip", which the broker turns into fail-closed behaviour.
+        """
+        self.console.print(f"[cyan]{prompt}[/]")
+        try:
+            return getpass.getpass("  (input hidden): ")
+        except (KeyboardInterrupt, EOFError) as e:
+            raise Abort("secret prompt closed") from e
+
+    def ask_text(self, prompt: str, default: str = "") -> str:
+        try:
+            return Prompt.ask(prompt, default=default, console=self.console)
+        except (KeyboardInterrupt, EOFError) as e:
+            raise Abort("prompt closed") from e
+
+    def ask_choice(self, prompt: str, choices: list[str], default: str | None = None) -> str:
+        try:
+            return Prompt.ask(prompt, choices=choices, default=default or choices[0], console=self.console)
+        except (KeyboardInterrupt, EOFError) as e:
+            raise Abort("prompt closed") from e
+
+    def confirm(self, prompt: str) -> bool:
+        try:
+            return Confirm.ask(prompt, console=self.console, default=True)
         except (KeyboardInterrupt, EOFError) as e:
             raise Abort("prompt closed") from e

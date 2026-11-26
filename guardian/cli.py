@@ -12,7 +12,7 @@ from . import doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOCK_FILE = ".guardian/fixture_clock.json"
-USAGE = ("usage: guardian doctor [--fixtures] | verdicts | verdicts-detail | watch [--cycles N] [--advance] | inbox | review <proposal_id> | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
+USAGE = ("usage: guardian setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | doctor [--fixtures] | verdicts | verdicts-detail | watch [--cycles N] [--advance] | inbox | review <proposal_id> | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
          "flags stale [--repo PATH] | audit show --proposal <id> | --experiment <id> | audit verify | fixtures advance|reset")
 
 
@@ -38,6 +38,44 @@ def _inbox() -> int:
                   r["created_at"][:19])
     Console().print(t)
     return 0
+
+
+def _setup(a: list[str]) -> int:
+    """`guardian setup`. The agent never asks for a key: the PERSON runs this in their terminal."""
+    from .channels.cli import CliChannel
+    from .setup.config import load as load_config
+    from .setup.probes import live_probes
+    from .setup.store import SECRET_NAMES, SecretStore, tail
+    from .setup.wizard import Wizard
+
+    store = SecretStore(path=ROOT / ".env", use_keyring="--keyring" in a)
+    cfg = load_config(root=ROOT)
+
+    if "--check" in a:                                      # validate without prompting for anything
+        print(f"profile: {cfg.profile}")
+        print(f"setup complete: {cfg.setup_complete}")
+        print("secrets present (names only): " + (", ".join(store.names_present()) or "none"))
+        missing = [n for n in SECRET_NAMES if not store.get(n)]
+        print("not set: " + (", ".join(missing) or "none"))
+        return 0
+
+    rotate = _arg(a, "--rotate")
+    if rotate:
+        if rotate not in SECRET_NAMES:
+            print(f"unknown secret {rotate!r}; known: {', '.join(SECRET_NAMES)}")
+            return 2
+        ch = CliChannel()
+        value = (ch.ask_secret(f"New value for {rotate}") or "").strip()
+        if not value:
+            print("nothing entered; unchanged")
+            return 1
+        where = store.set(rotate, value)
+        print(f"{rotate} replaced in {where} ({tail(value)})")
+        return 0
+
+    probes = live_probes(cfg.flagsmith.mcp_url, cfg.flagsmith.api_url)
+    w = Wizard(CliChannel(), store, probes, root=ROOT, config=cfg)
+    return w.run(only=_arg(a, "--only"), profile=_arg(a, "--profile"))
 
 
 def _review(a: list[str]) -> int:
@@ -197,6 +235,8 @@ def main(argv: list[str] | None = None) -> int:
         rt = app.build_runtime(max_cycles=int(_arg(a, "--cycles") or 1), advance_clock="--advance" in a)
         print("cycle summary:", json.dumps(run_monitor(rt)["totals"]))
         return 0
+    if cmd == "setup":
+        return _setup(a)
     if cmd == "review":
         return _review(a)
     if cmd == "sandbox":

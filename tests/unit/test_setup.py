@@ -1,0 +1,428 @@
+"""I2: the setup wizard, the credential broker, the config file and the secret canary.
+
+No real key is used anywhere: every value here is obviously fake (`fs_test_FAKE_*`), every
+validator is injected, and nothing reaches a network (plan section 7.3).
+
+Acceptance rows covered (plan section 9, "Setup and secrets"):
+  W1 a bad key is rejected          W2 a skipped group disables only its own features
+  W3 non-interactive missing secret fails closed and monitoring continues
+  W4 a production environment needs the typed `PROD <env>`
+  W5 the canary finds no secret anywhere - and the canary itself is proved non-vacuous
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from guardian.gateway.redact import Redactor
+from guardian.setup import config as C
+from guardian.setup.broker import Broker, MissingSecret, is_interactive
+from guardian.setup.store import SECRET_NAMES, SecretStore, tail
+from guardian.setup.wizard import DISABLES, FAILED, OK, SKIPPED, Probes, Wizard
+
+FAKE_MASTER = "fs_test_FAKE_master_0000"
+FAKE_CLIENT = "fs_test_FAKE_client_0000"
+FAKE_TOKEN = "github_pat_FAKE_0000000000000000000000"
+
+
+# --------------------------------------------------------------------------- a scripted channel
+class ScriptedSetupChannel:
+    """Answers the wizard from queues, and records everything it was told."""
+
+    def __init__(self, secrets=(), texts=(), choices=(), confirms=()):
+        self.secrets, self.texts = list(secrets), list(texts)
+        self.choices, self.confirms = list(choices), list(confirms)
+        self.said: list[str] = []
+
+    def notify(self, message) -> None:
+        self.said.append(f"{message.title}: {message.body}")
+
+    def ask_secret(self, prompt: str) -> str:
+        return self.secrets.pop(0) if self.secrets else ""
+
+    def ask_text(self, prompt: str, default: str = "") -> str:
+        return self.texts.pop(0) if self.texts else default
+
+    def ask_choice(self, prompt: str, choices: list[str], default: str | None = None) -> str:
+        return self.choices.pop(0) if self.choices else (default or choices[0])
+
+    def confirm(self, prompt: str) -> bool:
+        return self.confirms.pop(0) if self.confirms else False
+
+    @property
+    def transcript(self) -> str:
+        return "\n".join(self.said)
+
+
+def store_at(tmp_path: Path) -> SecretStore:
+    return SecretStore(path=tmp_path / ".env")
+
+
+ORGS = {"results": [{"id": 41666, "name": "Acme"}]}
+PROJECTS = {"result": [{"id": 55611, "name": "Test project"}]}
+ENVS = {"result": [{"id": 119158, "name": "Development", "api_key": FAKE_CLIENT},
+                   {"id": 119157, "name": "Production", "api_key": "fs_test_FAKE_prod_0000"}]}
+
+
+def good_mcp(tool: str, args: dict, key: str | None = None):
+    if key is not None and key != FAKE_MASTER:
+        raise RuntimeError("HTTP error 401: Unauthorized - {'detail': 'Valid Master API Key not found.'}")
+    return {"list_organizations": ORGS, "list_projects_in_organization": PROJECTS,
+            "list_project_environments": ENVS}[tool]
+
+
+# =========================================================================== config
+def test_config_round_trips_and_refuses_unknown_keys(tmp_path):
+    cfg = C.Config(profile="sandbox")
+    cfg.flagsmith.project_id = 55611
+    cfg.flagsmith.sandbox_environment = C.EnvRef(id=119158, name="Development")
+    p = C.save(cfg, root=tmp_path)
+    back = C.load(root=tmp_path)
+    assert back.profile == "sandbox" and back.flagsmith.project_id == 55611
+    assert back.flagsmith.sandbox_environment.name == "Development"
+
+    p.write_text(p.read_text(encoding="utf-8") + "\nnot_a_real_key: 1\n", encoding="utf-8")
+    with pytest.raises(C.ConfigError, match="unknown key"):
+        C.load(root=tmp_path)
+
+
+def test_no_config_file_means_the_2b_demo_world(tmp_path):
+    """The regression lock must not change meaning just because guardian.yaml is absent."""
+    cfg = C.load(root=tmp_path)
+    assert cfg.profile == "demo"
+    assert cfg.flagsmith.project_id == C.DEMO_PROJECT_ID == 55611
+    assert cfg.writable_environment_ids() == [119158]
+    assert cfg.adapter("results") == "fixtures" and cfg.adapter("flags") == "fake"
+    assert cfg.setup_complete is True                      # demo needs no credentials
+
+
+def test_config_never_holds_a_secret(tmp_path):
+    cfg = C.Config(profile="live")
+    cfg.github.repo = "owner/name"
+    C.save(cfg, root=tmp_path)
+    text = (tmp_path / "guardian.yaml").read_text(encoding="utf-8")
+    for name in SECRET_NAMES:
+        assert name not in text, f"{name} must never be written into guardian.yaml"
+
+
+def test_production_names_are_recognised_by_marker_not_only_by_id():
+    assert C.is_production_name("Production") and C.is_production_name("prod-eu")
+    assert C.is_production_name("Live") and not C.is_production_name("Development")
+    assert C.EnvRef(id=C.PRODUCTION_ENV_ID, name="anything").looks_production
+
+
+# =========================================================================== store
+def test_store_reports_names_never_values(tmp_path):
+    s = store_at(tmp_path)
+    s.set("FLAGSMITH_API_KEY", FAKE_MASTER)
+    assert s.names_present() == ["FLAGSMITH_API_KEY"]
+    assert s.get("FLAGSMITH_API_KEY") == FAKE_MASTER
+    assert FAKE_MASTER not in tail(FAKE_MASTER) and tail(FAKE_MASTER).endswith(FAKE_MASTER[-4:])
+
+
+def test_store_refuses_an_unknown_secret_name(tmp_path):
+    with pytest.raises(ValueError, match="unknown secret"):
+        store_at(tmp_path).set("NOT_A_SECRET", "x")
+
+
+def test_store_rewrites_in_place_without_losing_comments(tmp_path):
+    p = tmp_path / ".env"
+    p.write_text("# a comment\nFLAGSMITH_API_KEY=old\nOTHER=keep\n", encoding="utf-8")
+    s = SecretStore(path=p)
+    s.set("FLAGSMITH_API_KEY", FAKE_MASTER)
+    text = p.read_text(encoding="utf-8")
+    assert "# a comment" in text and "OTHER=keep" in text and f"FLAGSMITH_API_KEY={FAKE_MASTER}" in text
+    assert "old" not in text
+
+
+# =========================================================================== W1: bad key
+def test_w1_a_bad_key_is_rejected_and_never_stored(tmp_path):
+    ch = ScriptedSetupChannel(secrets=["wrong-key", "wrong-again", "wrong-once-more"],
+                           texts=["https://mcp.flagsmith.com"])
+    s = store_at(tmp_path)
+    w = Wizard(ch, s, Probes(mcp_call=good_mcp), root=tmp_path)
+    r = w.step2_flagsmith_key()
+    assert r.status == FAILED
+    assert s.get("FLAGSMITH_API_KEY") is None, "a rejected key must never be stored"
+    assert "401" in ch.transcript or "Unauthorized" in ch.transcript
+
+
+def test_w1_a_good_key_is_accepted_and_only_its_tail_is_shown(tmp_path):
+    ch = ScriptedSetupChannel(secrets=[FAKE_MASTER], texts=["https://mcp.flagsmith.com"])
+    s = store_at(tmp_path)
+    r = Wizard(ch, s, Probes(mcp_call=good_mcp), root=tmp_path).step2_flagsmith_key()
+    assert r.status == OK and s.get("FLAGSMITH_API_KEY") == FAKE_MASTER
+    assert FAKE_MASTER not in ch.transcript, "the key itself must never be echoed"
+    assert FAKE_MASTER[-4:] in ch.transcript
+
+
+def test_the_key_is_validated_with_list_organizations_not_tools_list(tmp_path):
+    """B0: tools/list succeeds with a bad key, so validating with it would wave a wrong key through."""
+    called: list[str] = []
+
+    def spy(tool: str, args: dict, key: str | None = None):
+        called.append(tool)
+        return good_mcp(tool, args, key)
+
+    ch = ScriptedSetupChannel(secrets=[FAKE_MASTER], texts=["https://mcp.flagsmith.com"])
+    Wizard(ch, store_at(tmp_path), Probes(mcp_call=spy), root=tmp_path).step2_flagsmith_key()
+    assert called == ["list_organizations"]
+    assert "tools/list" not in called
+
+
+# =========================================================================== W4: production phrase
+def test_w4_a_production_environment_needs_the_typed_phrase(tmp_path):
+    """Confirming is not enough: the exact `PROD <name>` phrase must be typed."""
+    # one organisation and one project, so those are chosen without a prompt; only the
+    # environment pick asks, because there are two.
+    ch = ScriptedSetupChannel(choices=["Development (119158)"],
+                           confirms=[True],                 # yes, allow writes to Production...
+                           texts=["PROD Production"])       # ...and type the phrase correctly
+    w = Wizard(ch, store_at(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
+    r = w.step3_targets()
+    assert r.status == OK
+    assert [e.name for e in w.cfg.flagsmith.target_environments] == ["Production"]
+
+
+def test_w4_a_wrong_phrase_leaves_production_unwritable(tmp_path):
+    ch = ScriptedSetupChannel(choices=["Development (119158)"],
+                           confirms=[True], texts=["prod production"])      # wrong case
+    w = Wizard(ch, store_at(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
+    w.step3_targets()
+    assert w.cfg.flagsmith.target_environments == []
+    assert w.cfg.production_targets() == []
+
+
+def test_production_is_unticked_by_default(tmp_path):
+    """Default answers decline, so a person must opt IN to production, never out."""
+    ch = ScriptedSetupChannel(choices=["Development (119158)"])
+    w = Wizard(ch, store_at(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
+    w.step3_targets()
+    assert w.cfg.flagsmith.target_environments == []
+    assert w.cfg.writable_environment_ids() == [119158]
+
+
+# =========================================================================== W2: skip paths
+def test_w2_the_demo_profile_skips_every_credential_step(tmp_path):
+    ch = ScriptedSetupChannel()
+    s = store_at(tmp_path)
+    w = Wizard(ch, s, Probes(), root=tmp_path)
+    assert w.run(profile="demo") == 0
+    skipped = {r.name for r in w.results if r.status == SKIPPED}
+    assert {"flagsmith_key", "github", "llm", "slack", "metrics"} <= skipped
+    # ...but the generated approval secret is still there, because the fake world mints tokens
+    assert s.get("APPROVAL_HMAC_SECRET") and len(s.get("APPROVAL_HMAC_SECRET")) >= 32
+    assert w.cfg.setup_complete
+
+
+def test_w2_a_skipped_group_disables_only_its_own_features(tmp_path):
+    """Skipping the LLM must not disable GitHub, and vice versa."""
+    ch = ScriptedSetupChannel()                  # no secrets queued: every ask_secret returns ""
+    w = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path)
+    w.step8_llm()
+    assert w.results[-1].status == SKIPPED
+    w.step12_summary()
+    text = ch.transcript
+    for feature in DISABLES["llm"]:
+        assert feature in text, f"the summary must say that {feature!r} is disabled"
+    for feature in DISABLES["github"]:
+        assert feature not in text, "skipping the LLM must not disable GitHub"
+    assert w.cfg.llm.enabled is False
+
+
+def test_w2_skipping_the_llm_leaves_cleanup_report_only(tmp_path):
+    ch = ScriptedSetupChannel()
+    w = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path)
+    w.step8_llm()
+    assert w.cfg.llm.enabled is False and w.cfg.llm.llm_for_code is False
+
+
+def test_the_approval_secret_is_generated_and_never_asked_for(tmp_path):
+    """Step 11 is the one secret a person does not choose."""
+    ch = ScriptedSetupChannel(secrets=["should-never-be-read"])
+    s = store_at(tmp_path)
+    r = Wizard(ch, s, Probes(), root=tmp_path).step11_approval_secret()
+    assert r.status == OK
+    assert s.get("APPROVAL_HMAC_SECRET") != "should-never-be-read"
+    assert len(s.get("APPROVAL_HMAC_SECRET")) >= 64          # token_hex(32)
+    assert ch.secrets == ["should-never-be-read"], "step 11 must not consume a secret prompt"
+
+
+# =========================================================================== W3: fail closed
+def test_w3_a_missing_secret_in_a_non_interactive_run_fails_closed(tmp_path):
+    """No prompt, no guess, no silent continue: raise, audit, and name the remedy."""
+    b = Broker(store=store_at(tmp_path), interactive=False)
+    with pytest.raises(MissingSecret) as e:
+        b.require("FLAGSMITH_API_KEY", "read live experiments")
+    assert "guardian setup --only flagsmith" in str(e.value)
+    assert e.value.remedy == "guardian setup --only flagsmith"
+    assert b.skipped == {"FLAGSMITH_API_KEY": "read live experiments"}
+
+
+def test_w3_the_skip_is_audited_and_a_broken_audit_does_not_crash_the_run(tmp_path):
+    from guardian.store import db
+    conn = db.open_db(str(tmp_path / "g.db"), synchronous="NORMAL")
+    b = Broker(store=store_at(tmp_path), conn=conn, interactive=False)
+    with pytest.raises(MissingSecret):
+        b.require("GITHUB_TOKEN", "open a pull request")
+    rows = conn.execute(
+        "select event_type, actor, payload_json from audit_events where event_type='SECRET_MISSING'").fetchall()
+    assert rows, "the skip must be audited"
+    assert rows[0]["actor"] == "system:broker"
+    payload = json.loads(rows[0]["payload_json"])
+    assert payload["secret"] == "GITHUB_TOKEN"
+    assert payload["remedy"] == "guardian setup --only github"
+
+    class Broken:
+        def execute(self, *a, **k):
+            raise RuntimeError("database is gone")
+    b2 = Broker(store=store_at(tmp_path), conn=Broken(), interactive=False)
+    with pytest.raises(MissingSecret):                      # still MissingSecret, not RuntimeError
+        b2.require("OPENROUTER_API_KEY", "narrate")
+
+
+def test_w3_an_interactive_run_prompts_and_an_empty_answer_still_fails_closed(tmp_path):
+    ch = ScriptedSetupChannel(secrets=[""])
+    b = Broker(store=store_at(tmp_path), channel=ch, interactive=True)
+    with pytest.raises(MissingSecret):
+        b.require("FLAGSMITH_API_KEY", "read live experiments")
+    assert "guardian setup --only flagsmith" in ch.transcript
+
+
+def test_w3_a_prompted_secret_is_validated_before_it_is_accepted(tmp_path):
+    ch = ScriptedSetupChannel(secrets=["bad-value"], confirms=[True])
+    b = Broker(store=store_at(tmp_path), channel=ch, interactive=True,
+               validators={"FLAGSMITH_API_KEY": lambda v: (False, "rejected: not a key")})
+    with pytest.raises(MissingSecret):
+        b.require("FLAGSMITH_API_KEY", "read")
+    assert "rejected: not a key" in ch.transcript
+
+
+def test_is_interactive_is_false_when_the_environment_says_so(monkeypatch):
+    monkeypatch.setenv("GUARDIAN_NON_INTERACTIVE", "1")
+    assert is_interactive() is False
+
+
+# =========================================================================== the redactor link
+def test_the_broker_teaches_the_redactor_every_secret_by_value(tmp_path):
+    """This is what makes the canary possible: scrubbing by VALUE, not by key name."""
+    s = store_at(tmp_path)
+    s.set("FLAGSMITH_API_KEY", FAKE_MASTER)
+    r = Redactor()
+    b = Broker(store=s, redactor=r)
+    assert r.contains_secret(FAKE_MASTER) is False          # not known yet
+    assert b.require("FLAGSMITH_API_KEY", "read") == FAKE_MASTER
+    assert r.contains_secret(FAKE_MASTER) is True
+    assert FAKE_MASTER not in r.text(f"call failed with key {FAKE_MASTER} attached")
+    assert FAKE_MASTER not in json.dumps(r.obj({"nested": {"detail": f"key={FAKE_MASTER}"}}))
+
+
+def test_a_github_token_is_registered_in_its_base64_form_too(tmp_path):
+    """D-2B-48: git's credential helper leaks the token base64-encoded, not verbatim."""
+    from guardian.adapters import git as gitmod
+    s = store_at(tmp_path)
+    s.set("GITHUB_TOKEN", FAKE_TOKEN)
+    r = Redactor()
+    Broker(store=s, redactor=r).require("GITHUB_TOKEN", "push")
+    for form in gitmod.secret_forms(FAKE_TOKEN):
+        if form and len(form) >= 6:
+            assert r.contains_secret(form), f"the redactor must know the form {form[:12]}..."
+
+
+def test_broker_names_are_reported_values_are_not(tmp_path):
+    s = store_at(tmp_path)
+    s.set("FLAGSMITH_API_KEY", FAKE_MASTER)
+    b = Broker(store=s, redactor=Redactor())
+    b.require("FLAGSMITH_API_KEY", "read")
+    assert b.handed_out() == ["FLAGSMITH_API_KEY"]
+    assert FAKE_MASTER not in repr(b.handed_out())
+
+
+# =========================================================================== W5: the canary
+SCAN_SUFFIXES = (".json", ".yaml", ".yml", ".md", ".txt", ".log", ".patch", ".db", ".sql", ".py", ".env", "")
+
+
+def scan_for_secrets(root: Path, needles: list[str]) -> list[str]:
+    """Every file under `root`, read as bytes so a sqlite database is scanned too."""
+    hits = []
+    for p in root.rglob("*"):
+        if not p.is_file():
+            continue
+        try:
+            blob = p.read_bytes()
+        except OSError:
+            continue
+        for n in needles:
+            if n.encode() in blob:
+                hits.append(f"{p}: {n[:12]}...")
+    return hits
+
+
+def test_w5_the_canary_scanner_is_not_vacuous(tmp_path):
+    """Prove the scanner finds a planted secret, so a clean result later means something."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "leak.json").write_text(json.dumps({"k": FAKE_MASTER}), encoding="utf-8")
+    (tmp_path / "sub" / "leak.db").write_bytes(b"\x00\x01" + FAKE_CLIENT.encode() + b"\x02")
+    hits = scan_for_secrets(tmp_path, [FAKE_MASTER, FAKE_CLIENT])
+    assert len(hits) == 2, f"the scanner missed a planted secret: {hits}"
+
+
+def test_w5_no_secret_reaches_the_store_logs_or_artifacts(tmp_path, monkeypatch):
+    """Run a real scenario in a private world with fake secrets loaded, then scan everything."""
+    from guardian import scenarios
+
+    s = store_at(tmp_path)
+    s.set("FLAGSMITH_API_KEY", FAKE_MASTER)
+    s.set("FLAGSMITH_CLIENT_ENV_KEY", FAKE_CLIENT)
+    s.set("GITHUB_TOKEN", FAKE_TOKEN)
+    redactor = Redactor()
+    broker = Broker(store=s, redactor=redactor)
+    for name in ("FLAGSMITH_API_KEY", "FLAGSMITH_CLIENT_ENV_KEY", "GITHUB_TOKEN"):
+        broker.require(name, "canary")                      # hand them out, as adapters would
+
+    world = tmp_path / "worlds"
+    monkeypatch.setattr(scenarios, "ROOT", tmp_path)
+    monkeypatch.setattr(scenarios, "DEMO_ROOT", "worlds")
+    res = scenarios.run_scenario("S1")
+    assert res.ok, f"S1 must pass for the canary to mean anything: {res}"
+
+    needles = [FAKE_MASTER, FAKE_CLIENT, FAKE_TOKEN]
+    hits = [h for h in scan_for_secrets(world, needles)] if world.exists() else []
+    assert not hits, f"a secret reached an artifact: {hits}"
+    # and the .env itself is the ONLY place the values live
+    env_hits = scan_for_secrets(tmp_path, needles)
+    assert all(h.startswith(str(tmp_path / ".env")) for h in env_hits), \
+        f"secrets found outside .env: {[h for h in env_hits if not h.startswith(str(tmp_path / '.env'))]}"
+
+
+# =========================================================================== doctor
+def test_doctor_demo_profile_passes_with_no_secrets_present(tmp_path):
+    """The I2 definition of done."""
+    from guardian import doctor
+    (tmp_path / ".gitignore").write_text(".env\n", encoding="utf-8")
+    rows = doctor.check_setup(root=tmp_path, profile="demo")
+    by = {name: (ok, msg) for name, ok, msg in rows}
+    assert by["config_valid"][0] and by["profile"][0] and by["adapters_resolve"][0]
+    assert by["secrets_present"][0], by["secrets_present"][1]
+    assert by["gitignore_covers_env"][0] and by["env_file_not_tracked"][0]
+    assert by["no_production_target"][0]
+
+
+def test_doctor_fails_when_gitignore_does_not_cover_env(tmp_path):
+    from guardian import doctor
+    (tmp_path / ".gitignore").write_text("# nothing useful\n", encoding="utf-8")
+    by = {n: ok for n, ok, _ in doctor.check_setup(root=tmp_path, profile="demo")}
+    assert by["gitignore_covers_env"] is False
+
+
+def test_doctor_reports_an_allowed_production_target_as_a_failure(tmp_path):
+    from guardian import doctor
+    cfg = C.Config(profile="live")
+    cfg.flagsmith.target_environments = [C.EnvRef(id=999, name="Production EU")]
+    C.save(cfg, root=tmp_path)
+    (tmp_path / ".gitignore").write_text(".env\n", encoding="utf-8")
+    by = {n: (ok, msg) for n, ok, msg in doctor.check_setup(root=tmp_path)}
+    assert by["no_production_target"][0] is False
+    assert "Production EU" in by["no_production_target"][1]

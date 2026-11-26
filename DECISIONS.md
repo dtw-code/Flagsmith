@@ -380,3 +380,36 @@ Consequences for I2: wizard step 8 (OpenRouter) and step 10 (Slack) are skip pat
 only their own features; step 3 unticks every production-named environment; step 7 suggests the
 Python pack from `pubspec.yaml`-style detection on `fixtures/demo_app`. `gh` is absent (V10), so
 step 6 takes a fine-grained token, and the sandbox repo `owner/name` is asked for there.
+
+## D-I2: built during I2
+
+**D-I2-02 - Config is a default provider, never an override.** `guardian.yaml` supplies defaults;
+`os.environ` still wins. 2b reads the environment everywhere and the scenario runner clears it and
+forces the fake adapters (D-2B-53), so an overriding config would silently change the regression
+lock. A missing `guardian.yaml` means the `demo` profile with Phase 2b's exact values, so the suite
+runs on a bare checkout with no credentials.
+
+**D-I2-03 - Step 9 drafts `policy.draft.yaml`, it does not touch `policy.yaml`.** The user chose to
+keep the metric placeholders until I5 (Q5), and `policy.yaml` is load-bearing for 52 stats tests.
+The wizard writes a separate draft with every value marked `UNCONFIRMED`; I5 merges it.
+
+**D-I2-04 - `doctor` no longer calls `load_dotenv`.** It used to load `.env` to report whether keys
+were set. Rule 6 says this build does not read `.env`, so presence is now reported through
+`SecretStore`, by name and last 4 characters only. A tracked `.env` or a `.gitignore` that misses
+it are **hard** failures, not warnings - they are the one unrecoverable mistake.
+
+**D-I2-05 - Hard-coded ids now have one source.** `DEMO_FLAG_PREFIX`, `PRODUCTION_ENV_ID` and
+`DEMO_PROJECT_ID` live in `setup/config.py`; `adapters/sandbox.py`, `chaos.py` and `scenarios.py`
+import them instead of repeating literals. Values are unchanged, so `demo` behaves identically.
+
+**D-I2-06 - Setup validation uses 2b's `McpClient` for now.** `setup/probes.py` is the only place
+that touches the network. Mini-Graph 1's proven transport replaces it in I3 when it lands in
+`gateway/mcp_client.py`; that is a one-import change, and `D-I0-06` still has the 2b client dropped.
+
+**D-I2-07 - Two bugs the new tests caught, worth recording because both were silent.** The broker
+called `audit.append(conn, event=..., experiment_id=...)`, but the real signature is
+`append(conn, event_type, actor, *, payload=...)` and the table is `audit_events` - so every
+fail-closed skip would have thrown inside its own `except Exception: pass` and been audited
+nowhere. And `Broker._notify` passed a string where channels take a `Message`, so no notification
+would have reached the person. Both only surfaced because the tests assert on the audit row and the
+transcript rather than on the exception alone.
