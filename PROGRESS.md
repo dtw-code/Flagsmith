@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I2 complete, awaiting your `guardian setup` run** · 2026-11-26
+Last updated: **I3 PARTIAL** (commit b53900b) · 2026-11-26
 
 ---
 
@@ -87,7 +87,7 @@ nothing** — the contended resource is process creation, which is the very thin
 | **I0** | Inventory and freeze both repos | **Yes** | **DONE**, Q1–Q4 answered (`D-I1-01..04`) |
 | **I1** | One repo, one package, both suites green, no behaviour change | no | **DONE** |
 | **I2** | Setup wizard, credential broker, merged `doctor` | **Yes** | **DONE** — awaiting your `guardian setup --profile sandbox` + `doctor` output |
-| I3 | Live read path and `guardian report` | **Yes** | **NEXT** (after your doctor output) |
+| I3 | Live read path and `guardian report` | **Yes** | **PARTIAL** - code done, live run + drift test + X3 outstanding |
 | I4 | Live spikes on a real seeded experiment | **Yes** | not started |
 | I5 | Verdicts on live data, thresholds approved | **Yes** | not started |
 | I6 | Monitor graph live, read-only soak | no | not started |
@@ -104,7 +104,24 @@ nothing** — the contended resource is process creation, which is the very thin
 `guardian setup --profile sandbox` then `guardian doctor` in your own terminal and paste the doctor
 output. Nothing in I3 should start before that, because I3's whole point is the first live read.
 
-**Then I3, in this order:**
+**I3 is PART DONE. Built and green (fast gate 371 pass):** `gateway/mcp_client.py` (transport
+adapted, 2b's deleted), `models.py`, `mapping.py`, `stats.py` moved onto the snapshot with all 52
+stats tests passing unmodified, `sources/mcp.py`, `report.py`, `guardian report [--offline]`, and
+the X2 locality test. The offline report reproduces B0 exactly.
+
+**What is LEFT in I3, in this order:**
+
+1. **Run it live:** `guardian report --project 55611`. Credentials are in place and doctor is green,
+   so this should work; it has never been run against the real service.
+2. **Drift/contract test:** live key sets vs `fixtures/real/`, and `doctor --live --check-drift`.
+   `sources/mcp.py` already has `drift_shapes()` as the starting point.
+3. **Empty and delete `_import/`** - acceptance test X3. Only `_import/mini1/` remains; its
+   `gateway.py`/`state.py`/`mapping.py`/`nodes/` are superseded by the modules above, so this is
+   deletion plus removing the `sys.path` line in `tests/conftest.py`.
+4. **Write `checkpoints/I3.md`** and stop: the checkpoint is you comparing `guardian report` with
+   the Flagsmith UI, number by number, for two experiments.
+
+**Superseded - the original I3 plan, for reference:**
 
 1. Move Mini-Graph 1's `transport.py` out of `_import/` to `gateway/mcp_client.py`; point
    `setup/probes.py` at it and drop 2b's `adapters/mcp_client.py` (`D-I0-06`, `D-I2-06`).
