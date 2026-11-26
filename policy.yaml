@@ -1,0 +1,67 @@
+policy_version: 2
+
+# integrity gates
+min_identities_per_variation: 50        # Flagsmith floor
+min_conversions_occurrence: 5           # Flagsmith floor
+max_results_age_minutes: 30
+max_excluded_identity_share: 0.02       # design choice, not Flagsmith
+excluded_growth_tolerance: 0.005
+min_runtime_hours: 0                    # demo only; use 168 for real traffic
+g5_tolerance: 0.000001
+wilson_z: 1.96
+
+# sample ratio mismatch (Flagsmith docs: one in a thousand, at least 100 identities)
+srm_p_threshold: 0.001
+srm_min_identities: 100
+allow_unknown_srm: true                 # demo only; false for real traffic
+
+# winner
+winner_min_win_probability: 0.95
+winner_rule: both                       # both | win_probability_only
+allow_borderline_proposal: false
+
+# harm
+harm_max_win_probability: 0.05
+severe_requires_ci_below_zero: true
+severe_min_relative_worsening: 0.25     # placeholder
+guardrail_warn_win_probability_max: 0.20
+
+# S3 UNVERIFIED: is chance_to_win in the metric's good direction, or P(metric higher)?
+win_probability_semantics: good_direction
+
+# declared by a person, never inferred from names. Ceilings are placeholders you confirm.
+metrics:
+  "9104": { kind: failure_rate, criticality: critical, abs_ceiling: 0.02 }   # payment_failure
+  "9106": { kind: failure_rate, criticality: critical, abs_ceiling: 0.05 }   # checkout_error
+  "9107": { kind: failure_rate, criticality: critical, abs_ceiling: 0.05 }   # login_failure
+  "9105": { kind: standard,     criticality: standard }                      # ticket_rate
+  "9108": { kind: standard,     criticality: standard }                      # refund_rate
+
+# experiment id -> primary metric id (the payload has no is_primary)
+primary_metric_map:
+  "438": "380"
+  "9001": "9101"
+  "9002": "9102"
+  "9003": "9103"
+  "9004": "9104"
+  "9005": "9105"
+  "9006": "9106"
+  "9007": "9101"
+  "9008": "9111"
+  "9009": "9107"
+  "9011": "9101"
+  "9012": "9109"
+  "9013": "9110"
+  "9014": "9101"
+
+# confirmation and autonomy
+confirmation_cycles: 1                  # 2 in the cycle-stability scenarios
+poll_interval_seconds: 300
+auto_rollback_severe: false
+approval_ttl_minutes: 60
+revalidate_before_apply: true
+allowed_environments: [119158]          # Development only; Production (119157) is never listed
+prod_name_markers: ["prod"]
+probe_identities: 20
+kill_switch_file: .guardian_stop
+results_source: fixtures

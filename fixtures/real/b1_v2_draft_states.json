@@ -1,0 +1,44 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"result\":[{\"id\":1873406,\"feature\":303919,\"enabled\":true,\"feature_state_value\":{\"type\":\"unicode\",\"string_value\":\"control_value\",\"integer_value\":null,\"boolean_value\":null},\"feature_segment\":null,\"deleted_at\":null,\"uuid\":\"b8c556f9-2508-4595-8265-f1ae9e64a3fb\",\"created_at\":\"2026-11-25T13:31:29.817416Z\",\"updated_at\":\"2026-11-25T13:31:29.817428Z\",\"live_from\":null,\"environment\":119158,\"identity\":null,\"change_request\":null,\"multivariate_feature_state_values\":[{\"id\":383746,\"multivariate_feature_option\":36781,\"percentage_allocation\":0.0}]}]}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "result": [
+      {
+        "id": 1873406,
+        "feature": 303919,
+        "enabled": true,
+        "feature_state_value": {
+          "type": "unicode",
+          "string_value": "control_value",
+          "integer_value": null,
+          "boolean_value": null
+        },
+        "feature_segment": null,
+        "deleted_at": null,
+        "uuid": "b8c556f9-2508-4595-8265-f1ae9e64a3fb",
+        "created_at": "2026-11-25T13:31:29.817416Z",
+        "updated_at": "2026-11-25T13:31:29.817428Z",
+        "live_from": null,
+        "environment": 119158,
+        "identity": null,
+        "change_request": null,
+        "multivariate_feature_state_values": [
+          {
+            "id": 383746,
+            "multivariate_feature_option": 36781,
+            "percentage_allocation": 0.0
+          }
+        ]
+      }
+    ]
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

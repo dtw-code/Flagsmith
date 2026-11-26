@@ -1,0 +1,364 @@
+"""Phase 2 section 6.9 (12 worked rows) and 6.11 (symmetry, monotonic safety, SRM, determinism, no literals,
+boundaries) plus the slice extensions."""
+import ast
+import copy
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import ROOT, load_generator
+from guardian import policy as pol, stats
+
+gen = load_generator()
+POLICY = pol.load(ROOT / "policy.yaml")
+NOW = "2026-11-25T12:02:00+00:00"
+
+
+def inf(lift, lo, hi, win):
+    return {"lift": lift, "ci_low": lo, "ci_high": hi, "chance_to_win": win}
+
+
+def build(blocks, *, names=("purchase",), arms=("v",), srm=0.5, status="running", exp_id=9001, direction=None,
+          excluded=0, as_of=gen.AS_OF, agg="occurrence"):
+    exp = gen.experiment_obj(exp_id, "", "f", list(names), list(arms), status=status, aggregation=agg,
+                             direction_override=direction)
+    pairs = blocks
+    return {"experiment": exp,
+            "results": gen.results_obj([b for b, _ in pairs], pairs[0][1], as_of, srm)["results"],
+            "exposures": gen.exposures_obj(pairs[0][1], as_of, excluded)["exposures"], "now": NOW}
+
+
+def blk(name, control, arms, sign=1, override=None, no_inference=False):
+    return gen.metric_block(gen.METRICS[name][0], control, arms, sign=sign, override=override, no_inference=no_inference)
+
+
+def ev_conv(o, control=(5000, 211), arm=(5000, 234)):
+    return build([blk("purchase", control, {"v": arm}, override={"v": o})])
+
+
+def verdict(ev, policy=POLICY, **kw):
+    return stats.evaluate(ev, policy, **kw)
+
+
+ROW1 = inf(0.11, 0.02, 0.20, 0.99)
+
+
+# ---------------------------------------------------------------- 6.9 worked examples
+def test_row01_winner():
+    v = verdict(ev_conv(ROW1))
+    assert (v.verdict, v.candidates, v.next_node) == ("WINNER", ["v"], "create_rollout_proposal")
+
+
+def test_row02_borderline():
+    v = verdict(ev_conv(inf(0.11, -0.03, 0.14, 0.97)))
+    assert v.verdict == "WINNER_BORDERLINE" and v.next_node == "record_no_decision"
+
+
+def test_row03_inconclusive():
+    assert verdict(ev_conv(inf(0.11, -0.03, 0.14, 0.84))).verdict == "INCONCLUSIVE"
+
+
+def test_row04_severe_harm():
+    ev = build([blk("payment_failure", (800, 10), {"v": (800, 25)}, sign=-1, override={"v": inf(1.58, 0.6, 2.8, 0.001)})],
+               names=("payment_failure",), exp_id=9004)
+    v = verdict(ev)
+    assert (v.verdict, v.priority, v.next_node) == ("SEVERE_HARM", "HIGH", "create_rollback_proposal")
+    assert v.alert and v.critical_metrics == ["9104"] and v.safe_state == "control"
+
+
+def test_row05_harmful_variant_high():
+    ev = build([blk("payment_failure", (800, 10), {"v": (800, 15)}, sign=-1, override={"v": inf(0.58, -0.05, 1.40, 0.04)})],
+               names=("payment_failure",), exp_id=9004)
+    v = verdict(ev)
+    assert (v.verdict, v.priority) == ("HARMFUL_VARIANT", "HIGH")
+
+
+def test_row06_guardrail_warning():
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1}),
+                blk("refund_rate", (5000, 100), {"v": (5000, 140)}, sign=-1, override={"v": inf(0.40, -0.20, 1.00, 0.12)})],
+               names=("purchase", "refund_rate"), exp_id=9011)
+    v = verdict(ev)
+    assert (v.verdict, v.next_node) == ("GUARDRAIL_WARNING", "notify_only")
+
+
+def test_row07_srm_blocks():
+    ev = ev_conv(ROW1); ev["results"]["payload"]["srm_p_value"] = 0.0004
+    v = verdict(ev)
+    assert v.verdict == "DATA_UNTRUSTED" and v.srm_warning is True and "srm_warning" in v.codes()
+
+
+def test_row08_collecting():
+    ev = build([blk("purchase", (30, 4), {"v": (5000, 234)}, no_inference=True)])
+    assert verdict(ev).verdict == "COLLECTING_DATA"
+
+
+def test_row09_systemic_failure():
+    ev = build([blk("login_failure", (5000, 600), {"v": (5000, 625)}, sign=-1)], names=("login_failure",), exp_id=9009)
+    v = verdict(ev)
+    assert (v.verdict, v.next_node) == ("SYSTEMIC_FAILURE", "notify_only") and v.alert
+
+
+def test_row10_null_results():
+    ev = ev_conv(ROW1); ev["results"] = None
+    assert verdict(ev).verdict == "DATA_UNTRUSTED"
+
+
+def test_row11_two_candidates():
+    ev = build([blk("purchase", (5000, 211), {"B": (5000, 240), "C": (5000, 238)},
+                    override={"B": inf(0.14, 0.03, 0.25, 0.97), "C": inf(0.13, 0.02, 0.24, 0.96)})], arms=("B", "C"))
+    v = verdict(ev)
+    assert v.verdict == "WINNER" and v.candidates == ["B", "C"]
+
+
+def test_row12_direction_contradiction():
+    ev = build([blk("ticket_rate", (5000, 200), {"v": (5000, 220)}, sign=-1, override={"v": inf(0.10, 0.02, 0.18, 0.97)})],
+               names=("ticket_rate",), exp_id=9005)
+    v = verdict(ev)
+    assert v.verdict == "DATA_UNTRUSTED" and "direction_semantics" in v.codes()
+
+
+# ---------------------------------------------------------------- 6.11
+def _flip(ev):
+    """Flip the metric direction and negate lift and bounds (win probability stays 'good direction')."""
+    ev = copy.deepcopy(ev)
+    ev["experiment"]["metrics"][0]["expected_direction"] = {"increase": "decrease", "decrease": "increase"}[
+        ev["experiment"]["metrics"][0]["expected_direction"]]
+    for m in ev["results"]["payload"]["metrics"]:
+        for i in m["inference"].values():
+            i["lift"], i["ci_low"], i["ci_high"] = -i["lift"], -i["ci_high"], -i["ci_low"]
+    return ev
+
+
+@pytest.mark.parametrize("o,expected", [(ROW1, "WINNER"), (inf(0.11, -0.03, 0.14, 0.97), "WINNER_BORDERLINE"),
+                                        (inf(0.11, -0.03, 0.14, 0.84), "INCONCLUSIVE"),
+                                        (inf(-0.30, -0.50, -0.10, 0.01), "SEVERE_HARM"),
+                                        (inf(-0.30, -0.60, 0.01, 0.04), "HARMFUL_VARIANT")])
+def test_symmetry(o, expected):
+    ev = ev_conv(o)
+    flipped = _flip(ev)
+    assert verdict(ev).verdict == expected == verdict(flipped).verdict
+
+
+@pytest.mark.parametrize("factor", [1, 1.5, 2, 5, 20])
+def test_widening_never_creates_a_winner(factor):
+    lift, lo, hi = 0.11, -0.03, 0.14          # INCONCLUSIVE at factor 1
+    mid = (lo + hi) / 2
+    half = (hi - lo) / 2 * factor
+    ev = ev_conv(inf(mid, mid - half, mid + half, 0.84))
+    assert verdict(ev).verdict != "WINNER"
+
+
+@pytest.mark.parametrize("factor", [1.5, 3, 10])
+def test_widening_a_winner_never_becomes_harm_free_upgrade(factor):
+    ev = ev_conv(inf(0.11, 0.11 - 0.09 * factor, 0.11 + 0.09 * factor, 0.99))
+    assert verdict(ev).verdict in ("WINNER", "WINNER_BORDERLINE")
+    assert verdict(ev).verdict != "WINNER" or 0.11 - 0.09 * factor > 0
+
+
+def test_srm_always_untrusted_and_harm_outranks_winner():
+    for o in (ROW1, inf(-0.3, -0.5, -0.1, 0.01)):
+        ev = ev_conv(o); ev["results"]["payload"]["srm_p_value"] = 0.0001
+        assert verdict(ev).verdict == "DATA_UNTRUSTED"
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1}),
+                blk("refund_rate", (5000, 100), {"v": (5000, 180)}, sign=-1, override={"v": inf(0.8, 0.5, 1.1, 0.001)})],
+               names=("purchase", "refund_rate"), exp_id=9011)
+    assert verdict(ev).verdict == "SEVERE_HARM"          # guardrail breach beats the primary win
+
+
+def test_determinism():
+    ev = ev_conv(ROW1)
+    assert verdict(ev).to_dict() == verdict(copy.deepcopy(ev)).to_dict()
+
+
+def test_no_threshold_literals_in_stats():
+    tree = ast.parse((ROOT / "guardian" / "stats.py").read_text(encoding="utf-8"))
+    allowed = {0, 1, 2, 4, 0.5}      # structural constants (sign, midpoint, Wilson formula)
+    bad = [(n.lineno, n.value) for n in ast.walk(tree)
+           if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool)
+           and n.value not in allowed]
+    assert not bad, f"threshold-like literals in stats.py: {bad}"
+
+
+# boundaries -------------------------------------------------------------------------------------------
+def _win(win, ci_low=0.01):
+    return verdict(ev_conv(inf(0.11, ci_low, 0.21, win)))
+
+
+def test_boundary_win_probability_exactly_at_threshold():
+    assert _win(POLICY.winner_min_win_probability).verdict == "WINNER"
+    assert _win(POLICY.winner_min_win_probability - 1e-6).verdict == "INCONCLUSIVE"
+
+
+def test_boundary_interval_touching_zero_is_borderline():
+    assert _win(0.99, ci_low=0.0).verdict == "WINNER_BORDERLINE"
+
+
+def test_boundary_harm_probability():
+    def h(w):
+        return verdict(ev_conv(inf(-0.1, -0.30, 0.10, w))).verdict
+    assert h(POLICY.harm_max_win_probability) == "HARMFUL_VARIANT"
+    assert h(POLICY.harm_max_win_probability + 1e-6) == "INCONCLUSIVE"
+
+
+def test_boundary_guardrail_warning():
+    def g(w):
+        ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1}),
+                    blk("refund_rate", (5000, 100), {"v": (5000, 110)}, sign=-1, override={"v": inf(0.1, -0.3, 0.5, w)})],
+                   names=("purchase", "refund_rate"), exp_id=9011)
+        return verdict(ev).verdict
+    assert g(POLICY.guardrail_warn_win_probability_max) == "GUARDRAIL_WARNING"
+    assert g(POLICY.guardrail_warn_win_probability_max + 1e-6) == "WINNER"
+
+
+def test_boundary_identities_and_conversions():
+    floor_n, floor_c = POLICY.min_identities_per_variation, POLICY.min_conversions_occurrence
+    ok = build([blk("purchase", (floor_n, floor_c), {"v": (5000, 234)}, override={"v": ROW1})])
+    assert verdict(ok).verdict != "COLLECTING_DATA"
+    assert verdict(build([blk("purchase", (floor_n - 1, floor_c), {"v": (5000, 234)}, no_inference=True)])).verdict == "COLLECTING_DATA"
+    assert verdict(build([blk("purchase", (floor_n, floor_c - 1), {"v": (5000, 234)}, no_inference=True)])).verdict == "COLLECTING_DATA"
+
+
+# ---------------------------------------------------------------- slice extensions
+def test_g5_fires_on_corrupted_real_shaped_fixture():
+    doc = json.loads((ROOT / "fixtures" / "dummy" / "E01.json").read_text())
+    st = doc["steps"][0]
+    ev = {"experiment": doc["get_experiment"], "results": st["results"]["results"], "exposures": st["exposures"]["exposures"], "now": NOW}
+    assert verdict(ev).verdict == "WINNER"
+    ev["results"]["payload"]["metrics"][0]["inference"]["buy_now"]["chance_to_win"] = 0.01   # corrupt
+    v = verdict(ev)
+    assert v.verdict == "DATA_UNTRUSTED" and "direction_semantics" in v.codes()
+
+
+def test_semantics_switch_metric_higher():
+    base = lambda w: build([blk("checkout_error", (3000, 90), {"v": (3000, 60)}, sign=-1)], names=("checkout_error",), exp_id=9006)
+    ev = base(0)
+    # generated under good_direction: winner. Read the same numbers as "P(metric higher)" and G5 must catch it.
+    assert verdict(ev).verdict == "WINNER"
+    assert "direction_semantics" in verdict(ev, replace(POLICY, win_probability_semantics="metric_higher")).codes()
+    # a payload that really reports P(metric higher) is understood
+    ev2 = copy.deepcopy(ev)
+    i = ev2["results"]["payload"]["metrics"][0]["inference"]["v"]
+    i["chance_to_win"] = 1 - i["chance_to_win"]
+    assert verdict(ev2, replace(POLICY, win_probability_semantics="metric_higher")).verdict == "WINNER"
+
+
+def test_unknown_direction_and_aggregation_and_unmatched_metric():
+    ev = ev_conv(ROW1); ev["experiment"]["metrics"][0]["expected_direction"] = "sideways"
+    assert "unknown_direction" in verdict(ev).codes()
+    ev = ev_conv(ROW1); ev["experiment"]["metrics"][0]["aggregation"] = "sum"
+    assert "unsupported_aggregation" in verdict(ev).codes()
+    ev = ev_conv(ROW1); ev["experiment"]["metrics"][0]["metric"] = 1
+    assert "metric_unmatched" in verdict(ev).codes()
+
+
+def test_status_gate_and_override():
+    ev = ev_conv(ROW1); ev["experiment"]["status"] = "COMPLETED"
+    assert "status_not_actionable" in verdict(ev).codes()
+    assert verdict(ev, allowed_statuses=("running", "completed")).verdict == "WINNER"
+
+
+def test_stale_results():
+    ev = ev_conv(ROW1); ev["now"] = "2026-11-25T13:00:00+00:00"
+    v = verdict(ev)
+    assert v.verdict == "DATA_UNTRUSTED" and "stale_results" in v.codes()
+
+
+def test_srm_unknown_policy():
+    ev = ev_conv(ROW1); ev["results"]["payload"]["srm_p_value"] = None
+    v = verdict(ev)
+    assert v.verdict == "WINNER" and v.srm_warning is None and "srm_unknown" in v.codes()
+    assert verdict(ev, replace(POLICY, allow_unknown_srm=False)).verdict == "DATA_UNTRUSTED"
+
+
+def test_srm_needs_minimum_identities():
+    ev = build([blk("purchase", (50, 6), {"v": (50, 8)}, no_inference=True)])
+    ev["results"]["payload"]["srm_p_value"] = 0.0001           # 100 identities total: gate may fire
+    assert verdict(ev).srm_warning is True
+    ev = build([blk("purchase", (40, 6), {"v": (40, 8)}, no_inference=True)], srm=0.0001)
+    assert verdict(ev).srm_warning is False                    # fewer than srm_min_identities: cannot fire
+
+
+def test_excluded_identities_gate():
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1})], excluded=1000)
+    assert "excluded_share_high" in verdict(ev).codes()
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1})], excluded=100)   # ~1%
+    assert verdict(ev).verdict == "WINNER"
+    assert "excluded_share_growing" in verdict(ev, prior_excluded_share=0.0).codes()
+
+
+def test_min_runtime_hours():
+    p = replace(POLICY, min_runtime_hours=168)
+    v = verdict(ev_conv(ROW1), p)
+    assert v.verdict == "COLLECTING_DATA" and "min_runtime" in v.codes()
+
+
+def test_zero_exposure_and_missing_control():
+    ev = build([blk("purchase", (5000, 211), {"v": (0, 0)}, no_inference=True)])
+    assert "zero_exposure" in verdict(ev).codes()
+    ev = ev_conv(ROW1); del ev["results"]["payload"]["metrics"][0]["variants"]["control"]
+    assert "no_control_arm" in verdict(ev).codes()
+
+
+def test_missing_inference_after_collecting_gate():
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, no_inference=True)])
+    assert verdict(ev).verdict == "DATA_UNTRUSTED" and "missing_inference" in verdict(ev).codes()
+
+
+def test_confirmation_cycles():
+    p = replace(POLICY, confirmation_cycles=2)
+    first = verdict(ev_conv(ROW1), p, prior_consecutive=0)
+    assert first.verdict == "INCONCLUSIVE" and "awaiting_confirmation" in first.codes()
+    assert verdict(ev_conv(ROW1), p, prior_consecutive=1).verdict == "WINNER"
+
+
+def test_no_primary_metric_blocks_winner_but_not_harm():
+    p = replace(POLICY, primary_metric_map={})
+    v = verdict(ev_conv(ROW1), p)
+    assert v.verdict == "INCONCLUSIVE" and "no_primary_metric" in v.codes()
+    ev = build([blk("ticket_rate", (800, 24), {"v": (800, 42)}, sign=-1)], names=("ticket_rate",), exp_id=9005)
+    assert verdict(ev, p).verdict == "HARMFUL_VARIANT"
+
+
+def test_borderline_proposal_switch():
+    ev = ev_conv(inf(0.11, -0.03, 0.14, 0.97))
+    assert verdict(ev, replace(POLICY, allow_borderline_proposal=True)).next_node == "create_rollout_proposal"
+    assert verdict(ev, replace(POLICY, winner_rule="win_probability_only")).verdict == "WINNER"
+
+
+def test_safe_state_prefers_proven_treatment():
+    ev = build([blk("payment_failure", (800, 10), {"bad": (800, 38), "good": (800, 5)}, sign=-1,
+                    override={"bad": inf(2.8, 0.2, 5.4, 0.01), "good": inf(-0.6, -0.9, -0.3, 0.99)})],
+               names=("payment_failure",), arms=("bad", "good"), exp_id=9004)
+    v = verdict(ev)
+    assert v.verdict == "SEVERE_HARM" and v.harmful_arms == ["bad"] and v.safe_state == "good"
+
+
+def test_absolute_ceiling_harm_without_significance():
+    # treatment breaches the ceiling, control does not, relative test is not significant -> HARMFUL_VARIANT
+    ev = build([blk("payment_failure", (800, 12), {"v": (800, 40)}, sign=-1, override={"v": inf(2.3, -0.4, 5.0, 0.2)})],
+               names=("payment_failure",), exp_id=9004)
+    v = verdict(ev)
+    assert v.verdict == "HARMFUL_VARIANT" and v.rows[0]["breach_arm"] and not v.rows[0]["breach_control"]
+
+
+def test_evidence_hash_ignores_now_and_tracks_data():
+    a, b = ev_conv(ROW1), ev_conv(ROW1)
+    b["now"] = "2026-11-25T12:09:00+00:00"
+    assert stats.evidence_hash(a) == stats.evidence_hash(b)
+    c = ev_conv(inf(0.12, 0.02, 0.20, 0.99))
+    assert stats.evidence_hash(a) != stats.evidence_hash(c)
+
+
+def test_comparison_count():
+    ev = build([blk("purchase", (5000, 211), {"B": (5000, 240), "C": (5000, 238)},
+                    override={"B": inf(0.14, 0.03, 0.25, 0.97), "C": inf(0.13, 0.02, 0.24, 0.96)})], arms=("B", "C"))
+    assert verdict(ev).comparisons == 2
+
+
+def test_winner_seen_flag_tracks_held_back_winner():
+    p = replace(POLICY, confirmation_cycles=2)
+    held = verdict(ev_conv(ROW1), p, prior_consecutive=0)
+    assert held.verdict == "INCONCLUSIVE" and held.winner_seen
+    assert not verdict(ev_conv(inf(0.11, -0.03, 0.14, 0.84)), p).winner_seen

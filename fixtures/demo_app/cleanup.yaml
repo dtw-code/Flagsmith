@@ -1,0 +1,10 @@
+# Per-repo settings for guardian flag cleanup (language pack: python).
+sdk_calls: [get_feature_value, is_feature_enabled]      # how this app reads flags
+exclude: ["legacy/**", "CHANGELOG.md", "**/*.lock"]       # never edited, never counted as references
+keep_patterns: ["track_event("]                           # conversion calls: must be unchanged by a cleanup
+window_lines: 15                                          # an edit must sit within this many lines of a reference
+max_changed_lines: 120
+commands:
+  lint: "{python} -m compileall -q ."
+  build: "{python} -c \"import shop, analytics, constants, flags_client\""
+  test: "{python} -m pytest -q -p no:cacheprovider"

@@ -1,0 +1,108 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"count\":2,\"next\":null,\"previous\":null,\"results\":[{\"id\":438,\"feature\":{\"id\":301761,\"name\":\"payments\",\"type\":\"MULTIVARIATE\",\"initial_value\":null,\"multivariate_options\":[{\"id\":36457,\"uuid\":\"2478d5f3-4d27-49e0-8b78-8f91ba7ed7f3\",\"type\":\"unicode\",\"integer_value\":null,\"string_value\":\"UPI_variant\",\"boolean_value\":null,\"default_percentage_allocation\":10.0,\"key\":\"Variant_2\"}]},\"name\":\"payment_broski\",\"hypothesis\":\"get a clear winner\",\"status\":\"running\",\"metrics\":[{\"id\":458,\"metric\":380,\"metric_name\":\"Payment Success Rate\",\"aggregation\":\"occurrence\",\"direction\":\"up\",\"expected_direction\":\"increase\",\"created_at\":\"2026-11-24T18:10:46.041512Z\"}],\"created_at\":\"2026-11-24T18:10:46.037545Z\",\"updated_at\":\"2026-11-24T18:10:47.327654Z\",\"started_at\":\"2026-11-24T18:10:47.310405Z\",\"ended_at\":null,\"rollout_decision\":null,\"rollout_variant\":null},{\"id\":410,\"feature\":{\"id\":301679,\"name\":\"payment_button_copy\",\"type\":\"MULTIVARIATE\",\"initial_value\":\"control\",\"multivariate_options\":[{\"id\":36441,\"uuid\":\"c4e77210-1df3-4260-aed4-9b4de81597be\",\"type\":\"unicode\",\"integer_value\":null,\"string_value\":\"buy_now\",\"boolean_value\":null,\"default_percentage_allocation\":0.0,\"key\":\"buy_now\"}]},\"name\":\"Payment Button A/B Test\",\"hypothesis\":\"Changing the payment button to Buy Now increases payment completions\",\"status\":\"created\",\"metrics\":[{\"id\":427,\"metric\":363,\"metric_name\":\"payment_completed_metric\",\"aggregation\":\"occurrence\",\"direction\":\"up\",\"expected_direction\":\"increase\",\"created_at\":\"2026-11-24T07:18:32.815048Z\"}],\"created_at\":\"2026-11-24T07:18:32.811192Z\",\"updated_at\":\"2026-11-24T07:18:32.862439Z\",\"started_at\":null,\"ended_at\":null,\"rollout_decision\":null,\"rollout_variant\":null}],\"status_counts\":{\"created\":1,\"running\":1,\"paused\":0,\"completed\":0}}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "count": 2,
+    "next": null,
+    "previous": null,
+    "results": [
+      {
+        "id": 438,
+        "feature": {
+          "id": 301761,
+          "name": "payments",
+          "type": "MULTIVARIATE",
+          "initial_value": null,
+          "multivariate_options": [
+            {
+              "id": 36457,
+              "uuid": "2478d5f3-4d27-49e0-8b78-8f91ba7ed7f3",
+              "type": "unicode",
+              "integer_value": null,
+              "string_value": "UPI_variant",
+              "boolean_value": null,
+              "default_percentage_allocation": 10.0,
+              "key": "Variant_2"
+            }
+          ]
+        },
+        "name": "payment_broski",
+        "hypothesis": "get a clear winner",
+        "status": "running",
+        "metrics": [
+          {
+            "id": 458,
+            "metric": 380,
+            "metric_name": "Payment Success Rate",
+            "aggregation": "occurrence",
+            "direction": "up",
+            "expected_direction": "increase",
+            "created_at": "2026-11-24T18:10:46.041512Z"
+          }
+        ],
+        "created_at": "2026-11-24T18:10:46.037545Z",
+        "updated_at": "2026-11-24T18:10:47.327654Z",
+        "started_at": "2026-11-24T18:10:47.310405Z",
+        "ended_at": null,
+        "rollout_decision": null,
+        "rollout_variant": null
+      },
+      {
+        "id": 410,
+        "feature": {
+          "id": 301679,
+          "name": "payment_button_copy",
+          "type": "MULTIVARIATE",
+          "initial_value": "control",
+          "multivariate_options": [
+            {
+              "id": 36441,
+              "uuid": "c4e77210-1df3-4260-aed4-9b4de81597be",
+              "type": "unicode",
+              "integer_value": null,
+              "string_value": "buy_now",
+              "boolean_value": null,
+              "default_percentage_allocation": 0.0,
+              "key": "buy_now"
+            }
+          ]
+        },
+        "name": "Payment Button A/B Test",
+        "hypothesis": "Changing the payment button to Buy Now increases payment completions",
+        "status": "created",
+        "metrics": [
+          {
+            "id": 427,
+            "metric": 363,
+            "metric_name": "payment_completed_metric",
+            "aggregation": "occurrence",
+            "direction": "up",
+            "expected_direction": "increase",
+            "created_at": "2026-11-24T07:18:32.815048Z"
+          }
+        ],
+        "created_at": "2026-11-24T07:18:32.811192Z",
+        "updated_at": "2026-11-24T07:18:32.862439Z",
+        "started_at": null,
+        "ended_at": null,
+        "rollout_decision": null,
+        "rollout_variant": null
+      }
+    ],
+    "status_counts": {
+      "created": 1,
+      "running": 1,
+      "paused": 0,
+      "completed": 0
+    }
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

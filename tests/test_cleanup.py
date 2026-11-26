@@ -1,0 +1,333 @@
+"""B7: flag cleanup on the demo app (S10, S11, S8 at A2 and A3) and the mutation tests that stop a bad diff."""
+import copy
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from guardian import cleanup as cl, coder as coder_mod
+from guardian.adapters import git
+from guardian.channels.scripted import ScriptedChannel
+from guardian.coder import DEMO_SCRIPT, ScriptedCoder
+from guardian.monitor_graph import run_monitor
+from guardian.review import run_cleanup, run_review
+from guardian.store import audit, db
+from tests.helpers import actions
+from tests.live_helpers import DEMO_APP, make_cleanup
+
+APPROVE = {"decision": "approve"}
+GOOD = DEMO_SCRIPT[("checkout_cta", "buy_now")]
+
+
+def good():
+    return copy.deepcopy(GOOD)
+
+
+def verified_world(tmp_path, *, coder=None, store_path=None, mode="live"):
+    rt, conn, source, store, repo = make_cleanup(tmp_path, store_path=store_path, coder=coder, mode="live")
+    run_monitor(rt)
+    pid = conn.execute("SELECT proposal_id FROM proposals WHERE experiment_id=9001").fetchone()[0]
+    rt.channel = ScriptedChannel([{"decision": "approve", "typed_phrase": "END 9001"}], messages=list(rt.channel.messages))
+    assert run_review(rt, pid, checkpoint_path=tmp_path / "cp.db")["outcome"] == "verified"
+    rt.channel = ScriptedChannel([])
+    rt.gateway.mode = mode
+    return rt, conn, source, store, repo, pid
+
+
+def clean(rt, pid, tmp_path):
+    return run_cleanup(rt, pid, checkpoint_path=tmp_path / "cp.db")
+
+
+def status(conn, pid):
+    return db.get_proposal(conn, pid)["status"]
+
+
+def job(conn, pid):
+    return dict(conn.execute("SELECT * FROM cleanup_jobs WHERE proposal_id=?", (pid,)).fetchone())
+
+
+def types(conn, pid):
+    return [e["type"] for e in audit.show(conn, pid)]
+
+
+def git_actions(conn, pid):
+    return [(a["tool"], a["status"]) for a in actions(conn) if a["idempotency_key"].startswith(pid) and a["tool"].startswith("git:")
+            and a["status"] in ("STARTED", "SUCCEEDED", "FAILED")]
+
+
+# ------------------------------------------------------------------------------------ S10
+def test_s10_cleanup_then_pr_approval(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    main_head = git.head_sha(repo)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "pr_raised", res
+    assert status(conn, pid) == "PR_RAISED"
+    j = job(conn, pid)
+    wt = Path(j["worktree_path"])
+    assert (wt / ".git").exists() and git.default_branch(wt) == j["branch"] and j["branch"].startswith("guardian/")
+    assert git.head_sha(repo) == main_head and git.is_clean(repo)         # your main branch and files are untouched
+    # the cleanup itself
+    shop = (wt / "shop.py").read_text()
+    assert "get_feature_value" not in shop and "track_exposure" not in shop and 'return "Buy now"' in shop
+    assert 'track_event("purchase"' in shop                                # the conversion call is kept
+    assert "CHECKOUT_CTA_FLAG" not in (wt / "constants.py").read_text()
+    assert "checkout_cta" not in (wt / "app.py").read_text() and "checkout_cta" not in (wt / "tests/test_shop.py").read_text().replace("checkout_cta_v2", "")
+    # decoys untouched
+    assert 'is_feature_enabled("checkout_cta_v2")' in shop                 # a different flag with a similar name
+    assert (wt / "legacy/old_shop.py").read_text() == (repo / "legacy/old_shop.py").read_text()      # excluded path
+    assert (wt / "CHANGELOG.md").read_text() == (repo / "CHANGELOG.md").read_text()
+    assert "checkout_cta experiment does not change prices" in shop        # a comment is reported, never rewritten
+    # committed locally on the branch, once
+    assert git.run(["rev-list", "--count", f"{j['base_sha']}..HEAD"], wt) == "1"
+    # verification evidence: green before and after
+    runs = {r["kind"]: r["exit_code"] for r in conn.execute("SELECT kind, exit_code FROM verification_runs WHERE job_id=?", (j["job_id"],))}
+    assert runs == {f"{p}_{k}": 0 for p in ("baseline", "after") for k in ("lint", "build", "test")}
+    # gates: A2 then A3, each approved by a person; only local git actions ran
+    assert [(r["gate"], r["decision"]) for r in conn.execute("SELECT gate, decision FROM approvals WHERE proposal_id=? AND gate IN ('A2','A3')", (pid,))] == [("A2", "APPROVED"), ("A3", "APPROVED")]
+    assert git_actions(conn, pid) == [("git:worktree_add", "STARTED"), ("git:worktree_add", "SUCCEEDED"), ("git:commit", "STARTED"), ("git:commit", "SUCCEEDED"),
+                                      ("git:push", "STARTED"), ("git:push", "SUCCEEDED")]
+    assert [(a["tool"], a["status"]) for a in actions(conn) if a["tool"] == "gh:pr_create" and a["status"] in ("STARTED", "SUCCEEDED")] == [("gh:pr_create", "STARTED"), ("gh:pr_create", "SUCCEEDED")]
+    assert not [a for a in actions(conn) if "merge" in a["tool"]]                          # nothing in the system can merge
+    # the PR approval showed the exact diff, and is bound to its hash
+    a3 = rt.channel.requests[1]
+    assert a3["gate"] == "A3" and "-    track_exposure" in a3["diff"] and 'track_event("purchase"' not in "\n".join(l for l in a3["diff"].splitlines() if l.startswith("-"))
+    assert a3["evidence_hash"] == cl.diff_hash(git.diff(wt, j["base_sha"]) + "\n")
+    assert [s["tool"] if "tool" in s else s["text"] for s in a3["steps"]] and "Push" in a3["steps"][0]["text"]
+    assert any("Mentions left in comments or docs (not edited): 3" in l for l in a3["evidence_lines"])
+    assert audit.verify(conn).ok
+
+
+def test_the_approval_names_the_branch_and_head(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    clean(rt, pid, tmp_path)
+    ev = [e for e in audit.show(conn, pid) if e["type"] == "PR_APPROVED"][0]["detail"]
+    assert ev["head_sha"] == git.head_sha(job(conn, pid)["worktree_path"]) and ev["branch"].startswith("guardian/cleanup-checkout-cta")
+
+
+# ------------------------------------------------------------------------------------ S8 at A2 and A3
+def test_s8_reject_at_a2_creates_no_worktree(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([{"decision": "reject", "comment": "later"}])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "rejected" and status(conn, pid) == "REJECTED"
+    assert not (tmp_path / "wt").exists() and git_actions(conn, pid) == []
+    assert git.run(["worktree", "list"], repo).count("\n") == 0             # only the main working copy exists
+
+
+def test_s8_reject_at_a3_pushes_nothing_and_keeps_the_worktree(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([APPROVE, {"decision": "reject", "comment": "not this way"}])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "rejected" and status(conn, pid) == "REJECTED"
+    assert Path(job(conn, pid)["worktree_path"]).exists()
+    assert not [a for a in actions(conn) if a["tool"] in ("git:push", "gh:pr_create")]
+    assert not [r for r in conn.execute("SELECT * FROM approvals WHERE proposal_id=? AND gate='A3' AND decision='APPROVED'", (pid,))]
+
+
+def test_decisions_for_the_wrong_gate_or_stale_diff_are_not_accepted(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([{**APPROVE, "gate": "A3"}, {**APPROVE, "evidence_hash": "0" * 64}, {**APPROVE, "actor": "me"}])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "invalid" and status(conn, pid) == "CLEANUP_OFFERED" and not (tmp_path / "wt").exists()
+
+
+# ------------------------------------------------------------------------------------ S11 red tests
+def test_s11_red_tests_offer_no_pr_and_keep_the_worktree(tmp_path):
+    bad = good()
+    bad[2] = {**bad[2], "new": '    return "Buy now!!"\n'}                    # parses, passes every validator, but the behaviour changed
+    rt, conn, source, store, repo, pid = verified_world(tmp_path, coder=ScriptedCoder([bad]))
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "verification_failed" and "tests that passed before now fail" in res["reason"]
+    assert status(conn, pid) == "FAILED"
+    assert len(rt.channel.requests) == 1                                   # only A2 was ever asked: no PR offered
+    wt = Path(job(conn, pid)["worktree_path"])
+    assert wt.exists() and (wt / "shop.py").read_text().count("Buy now!!") == 1       # kept for you to look at
+    assert git.run(["rev-list", "--count", f"{job(conn, pid)['base_sha']}..HEAD"], wt) == "0"       # nothing committed
+    assert [a for a in rt.channel.messages if a.level == "alert" and "verification_failed" in a.title]
+    assert "No PR was offered" in [m for m in rt.channel.messages if "verification_failed" in m.title][0].body
+
+
+def test_a_baseline_that_was_already_red_only_fails_on_new_failures(tmp_path):
+    base = {"lint": {"rc": 0}, "build": {"rc": 0}, "test": {"rc": 1, "failed": ["tests/test_x.py::old"], "passed": 4}}
+    same = {"lint": {"rc": 0}, "build": {"rc": 0}, "test": {"rc": 1, "failed": ["tests/test_x.py::old"], "passed": 3}}
+    worse = {"lint": {"rc": 0}, "build": {"rc": 0}, "test": {"rc": 1, "failed": ["tests/test_x.py::old", "tests/test_x.py::new"], "passed": 2}}
+    assert cl.compare(base, same) == []
+    assert [p.code for p in cl.compare(base, worse)] == ["tests_failed"]
+    broken_lint = {**same, "lint": {"rc": 1}}
+    assert [p.code for p in cl.compare(base, broken_lint)] == ["lint_failed"]
+    nothing = {"lint": {"rc": 0}, "build": {"rc": 0}, "test": {"rc": 0, "failed": [], "passed": 0}}
+    assert "tests_vanished" in [p.code for p in cl.compare({**base, "test": {"rc": 0, "failed": [], "passed": 4}}, nothing)]
+
+
+# ------------------------------------------------------------------------------------ mutation tests: a bad diff is never written
+def edit(path, old, new):
+    return {"path": path, "old": old, "new": new}
+
+
+MUTATIONS = {
+    "out_of_locality_file": (good() + [edit("analytics.py", "EVENTS = []\n", "EVENTS = []  # touched\n")], "out_of_locality"),
+    "out_of_locality_excluded_path": (good() + [edit("legacy/old_shop.py", '"Checkout"', '"Buy now"')], "out_of_locality"),
+    "other_flag": (good() + [edit("shop.py", '    if flags.is_feature_enabled("checkout_cta_v2"):\n        return "green"\n    return "blue"\n', '    return "blue"\n')], "touches_other_flag"),
+    "secret": (good() + [edit("constants.py", 'CURRENCY = "EUR"\n', 'CURRENCY = "EUR"\nAPI_TOKEN = "sk-live-abcdef1234567890abcdef"\n')], "secret_in_diff"),
+    "secret_assignment": (good() + [edit("constants.py", 'CURRENCY = "EUR"\n', 'CURRENCY = "EUR"\npassword = "hunter2hunter2"\n')], "secret_in_diff"),
+    "syntax_break": ([*good()[:2], edit("shop.py", _o := good()[2]["old"], '    return "Buy now\n'), *good()[3:]], "syntax_error"),
+    "residual_reference": ([e for e in good() if e["path"] != "app.py"], "residual_reference"),
+    "residual_alias": ([e for e in good() if e["path"] != "constants.py" and e["old"] != "from constants import CHECKOUT_CTA_FLAG, CURRENCY\n"], "residual_reference"),
+    "conversion_removed": (good() + [edit("shop.py", '    track_event("purchase", user_id=user_id, amount=amount)\n', "")], "keep_pattern_changed"),
+    "text_not_found": (good() + [edit("shop.py", "this text is not in the file", "x")], "edit_not_applicable"),
+    "no_change": ([edit("shop.py", "from flags_client import FlagsClient\n", "from flags_client import FlagsClient\n")], "no_change"),
+    "absolute_path": (good() + [edit("/etc/passwd", "root", "x")], "out_of_locality"),
+    "parent_path": (good() + [edit("../outside.py", "a", "b")], "out_of_locality"),
+}
+
+
+@pytest.mark.parametrize("name", [n for n, (_, code) in MUTATIONS.items() if code])
+def test_mutation_is_refused_and_nothing_is_written(tmp_path, name):
+    edits, code = MUTATIONS[name]
+    rt, conn, source, store, repo, pid = verified_world(tmp_path, coder=ScriptedCoder([edits]))
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "edits_rejected" and code in res["reason"], res
+    assert status(conn, pid) == "FAILED" and len(rt.channel.requests) == 1                 # no PR offered
+    wt = Path(job(conn, pid)["worktree_path"])
+    assert git.is_clean(wt) and git.head_sha(wt) == job(conn, pid)["base_sha"]            # the refused diff never touched a file
+    proposed = [e for e in audit.show(conn, pid) if e["type"] == "EDITS_PROPOSED"]
+    assert len(proposed) == 3 and all(not e["detail"]["accepted"] for e in proposed)      # the model got 3 tries
+    assert code in {p["code"] for p in proposed[0]["detail"]["problems"]}
+
+
+def test_a_small_edit_further_from_a_reference_than_the_window_is_refused(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    cfg = cl.Config.load(repo)
+    files = cl.read_tree(repo, cfg)
+    tail = "x = 1\n"
+    files["shop.py"] += "y = 0\n" * 40 + tail                             # an edit 40+ lines below the last reference in the file
+    new, spans, probs = cl.apply_edits(files, [edit("shop.py", tail, "x = 2\n")])
+    problems, _ = cl.validate(files, new, spans, "checkout_cta", cfg)
+    assert "out_of_locality" in [p.code for p in problems] and not probs
+
+
+def test_the_model_is_told_what_was_wrong_and_can_fix_it(tmp_path):
+    first = [e for e in good() if e["path"] != "app.py"]                  # leaves a reference
+    coder = ScriptedCoder([first, good()])
+    rt, conn, source, store, repo, pid = verified_world(tmp_path, coder=coder)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "pr_raised" and coder.calls == 2
+    assert coder.feedback[0] is None and any("residual_reference" in f for f in coder.feedback[1])
+    assert [e["detail"]["accepted"] for e in audit.show(conn, pid) if e["type"] == "EDITS_PROPOSED"] == [False, True]
+
+
+def test_no_scripted_answer_for_this_flag_stops_cleanly(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    conn.execute("UPDATE proposals SET chosen_variation='something_else' WHERE proposal_id=?", (pid,))
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "no_coder" and status(conn, pid) == "FAILED"
+
+
+# ------------------------------------------------------------------------------------ references, residuals, aliases
+def test_references_include_aliases_and_ignore_a_longer_flag_name():
+    cfg = cl.Config.load(DEMO_APP)
+    files = cl.read_tree(DEMO_APP, cfg)
+    assert cl.find_aliases(files, "checkout_cta") == ["CHECKOUT_CTA_FLAG"]
+    refs = cl.find_references(files, "checkout_cta")
+    assert {r["form"] for r in refs} >= {"checkout_cta", "CHECKOUT_CTA_FLAG"}
+    assert not [r for r in refs if "checkout_cta_v2" in files[r["path"]].splitlines()[r["line"] - 1] and r["form"] == "checkout_cta"]
+    assert "legacy/old_shop.py" not in files and "CHANGELOG.md" not in files               # excluded paths are never even read
+    assert {r["kind"] for r in refs if r["path"] == "shop.py"} == {"code", "text"}
+
+
+def test_residual_mentions_are_reported_for_the_pr_not_edited(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    clean(rt, pid, tmp_path)
+    residual = json.loads((Path(rt.cleanup_dir) / job(conn, pid)["job_id"] / "residual.json").read_text())
+    assert {(r["path"], r["kind"]) for r in residual} == {("shop.py", "text"), ("README.md", "text")}
+
+
+# ------------------------------------------------------------------------------------ safety and readiness
+def test_dry_run_creates_nothing(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path, mode="dry_run")
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "dry_run_preview" and not (tmp_path / "wt").exists()
+    assert git_actions(conn, pid) == [] and status(conn, pid) == "CLEANUP_RUNNING"
+    assert [a["status"] for a in actions(conn) if a["tool"] == "git:worktree_add"] == ["PLANNED"]
+
+
+def test_a_folder_inside_another_repository_is_refused(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.repo_path = str(DEMO_APP)                                          # inside the guardian repository itself
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "bad_repo" and "inside the repository" in res["reason"]
+    assert not (tmp_path / "wt").exists() and status(conn, pid) == "VERIFIED"
+
+
+def test_a_dirty_repo_is_refused(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    (repo / "shop.py").write_text((repo / "shop.py").read_text() + "\n# local change\n")
+    assert clean(rt, pid, tmp_path)["outcome"] == "repo_dirty"
+
+
+def test_cleanup_needs_a_verified_proposal(tmp_path):
+    rt, conn, source, store, repo = make_cleanup(tmp_path)
+    run_monitor(rt)
+    pid = conn.execute("SELECT proposal_id FROM proposals WHERE experiment_id=9001").fetchone()[0]
+    rt.channel = ScriptedChannel([APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "not_ready" and "PENDING_APPROVAL" in res["reason"]
+    assert run_cleanup(rt, "prop_nope", checkpoint_path=tmp_path / "cp.db")["outcome"] == "not_found"
+
+
+def test_a_crlf_checkout_of_the_demo_app_still_cleans_up(tmp_path):
+    """A fresh clone on Windows turns the demo app into CRLF; the exact-text edits must still apply (found by the clean-checkout run)."""
+    import shutil
+    crlf = tmp_path / "crlf_app"
+    shutil.copytree(DEMO_APP, crlf, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+    for p in crlf.rglob("*"):
+        if p.is_file():
+            p.write_bytes(p.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    assert b"\r\n" in (crlf / "shop.py").read_bytes()
+    repo = git.init_demo_repo(crlf, tmp_path / "repo2")
+    assert all(b"\r" not in p.read_bytes() for p in repo.rglob("*.py"))
+    cfg = cl.Config.load(repo)
+    files = cl.read_tree(repo, cfg)
+    new, spans, probs = cl.apply_edits(files, good())
+    assert not probs and not cl.validate(files, new, spans, "checkout_cta", cfg)[0]
+
+
+def test_the_git_adapter_refuses_paths_branches_and_shas_it_should_not_touch(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    be = git.GitBackend(tmp_path / "wt")
+    sha = git.head_sha(repo)
+    ok = {"repo": str(repo), "branch": "guardian/x", "path": str(tmp_path / "wt" / "a"), "base_sha": sha}
+    for bad in ({**ok, "path": str(tmp_path / "elsewhere")}, {**ok, "branch": "main"}, {**ok, "base_sha": "HEAD"},
+                {**ok, "repo": str(DEMO_APP)}):
+        assert not be.call("worktree_add", bad).ok
+    assert not (tmp_path / "wt").exists() or not any((tmp_path / "wt").iterdir())
+    assert be.call("worktree_add", ok).ok and be.call("worktree_add", ok).data["already"] is True      # idempotent
+
+
+def test_openrouter_coder_will_not_send_source_without_permission(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL_CODER", "some/model")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k" * 20)
+    monkeypatch.delenv("ALLOW_SOURCE_TO_LLM", raising=False)
+    with pytest.raises(coder_mod.NoScript, match="not allowed"):
+        coder_mod.OpenRouterCoder()
+    monkeypatch.setenv("ALLOW_SOURCE_TO_LLM", "1")
+    seen = {}
+
+    def post(url, headers, body):
+        seen.update(body=body)
+        return '{"edits": [{"path": "a.py", "old": "x", "new": "y"}]}'
+    c = coder_mod.OpenRouterCoder(post=post)
+    out = c.edits({"flag": "f", "retained": "v", "references": [], "reference_files": ["a.py"], "sdk_calls": []},
+                  {"a.py": "x", "secret.py": "TOP"}, ["residual_reference: x"])
+    assert out == [{"path": "a.py", "old": "x", "new": "y"}]
+    sent = json.dumps(seen["body"])
+    assert "TOP" not in sent and "residual_reference" in sent             # only files that contain a reference are sent

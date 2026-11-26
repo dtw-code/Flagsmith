@@ -1,0 +1,59 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"id\":301761,\"name\":\"payments\",\"type\":\"MULTIVARIATE\",\"default_enabled\":true,\"initial_value\":null,\"created_date\":\"2026-11-24T09:04:29.235675Z\",\"description\":null,\"tags\":[],\"multivariate_options\":[{\"id\":36457,\"uuid\":\"2478d5f3-4d27-49e0-8b78-8f91ba7ed7f3\",\"type\":\"unicode\",\"integer_value\":null,\"string_value\":\"UPI_variant\",\"boolean_value\":null,\"default_percentage_allocation\":0.0,\"key\":\"Variant_2\"}],\"is_archived\":false,\"owners\":[{\"id\":72559,\"email\":\"redacted@example.com\",\"first_name\":\"R\",\"last_name\":\"R\",\"last_login\":\"2026-11-25T12:03:05.560089Z\",\"uuid\":\"511c1ab9-5042-45b9-ad46-5b37b2016e77\"}],\"group_owners\":[],\"uuid\":\"2be31546-a1e7-438a-b8dc-f5ca96c350f8\",\"project\":55611,\"environment_feature_state\":null,\"segment_feature_state\":null,\"num_segment_overrides\":0,\"num_identity_overrides\":null,\"is_num_identity_overrides_complete\":true,\"is_server_key_only\":false,\"last_modified_in_any_environment\":\"2026-11-24T18:10:47.406060+00:00\",\"last_modified_in_current_environment\":null,\"metadata\":[],\"code_references_counts\":[]}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "id": 301761,
+    "name": "payments",
+    "type": "MULTIVARIATE",
+    "default_enabled": true,
+    "initial_value": null,
+    "created_date": "2026-11-24T09:04:29.235675Z",
+    "description": null,
+    "tags": [],
+    "multivariate_options": [
+      {
+        "id": 36457,
+        "uuid": "2478d5f3-4d27-49e0-8b78-8f91ba7ed7f3",
+        "type": "unicode",
+        "integer_value": null,
+        "string_value": "UPI_variant",
+        "boolean_value": null,
+        "default_percentage_allocation": 0.0,
+        "key": "Variant_2"
+      }
+    ],
+    "is_archived": false,
+    "owners": [
+      {
+        "id": 72559,
+        "email": "redacted@example.com",
+        "first_name": "R",
+        "last_name": "R",
+        "last_login": "2026-11-25T12:03:05.560089Z",
+        "uuid": "511c1ab9-5042-45b9-ad46-5b37b2016e77"
+      }
+    ],
+    "group_owners": [],
+    "uuid": "2be31546-a1e7-438a-b8dc-f5ca96c350f8",
+    "project": 55611,
+    "environment_feature_state": null,
+    "segment_feature_state": null,
+    "num_segment_overrides": 0,
+    "num_identity_overrides": null,
+    "is_num_identity_overrides_complete": true,
+    "is_server_key_only": false,
+    "last_modified_in_any_environment": "2026-11-24T18:10:47.406060+00:00",
+    "last_modified_in_current_environment": null,
+    "metadata": [],
+    "code_references_counts": []
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

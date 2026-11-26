@@ -1,0 +1,14 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "Error calling tool 'get_experiment': HTTP error 404: Not Found - {'detail': 'No Experiment matches the given query.'}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": null,
+  "is_error": true,
+  "result_type": "complete"
+}

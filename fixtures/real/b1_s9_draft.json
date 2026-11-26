@@ -1,0 +1,24 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"created_at\":\"2026-11-25T13:35:59.252988Z\",\"updated_at\":\"2026-11-25T13:35:59.253002Z\",\"published\":false,\"live_from\":null,\"uuid\":\"12cbdc7d-a97a-4612-8996-78d144dbf170\",\"is_live\":false,\"published_by\":null,\"created_by\":null,\"description\":\"S9 lock test\"}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "created_at": "2026-11-25T13:35:59.252988Z",
+    "updated_at": "2026-11-25T13:35:59.253002Z",
+    "published": false,
+    "live_from": null,
+    "uuid": "12cbdc7d-a97a-4612-8996-78d144dbf170",
+    "is_live": false,
+    "published_by": null,
+    "created_by": null,
+    "description": "S9 lock test"
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

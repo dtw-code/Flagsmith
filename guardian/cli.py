@@ -1,0 +1,243 @@
+"""guardian command line."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from . import doctor
+
+ROOT = Path(__file__).resolve().parent.parent
+CLOCK_FILE = ".guardian/fixture_clock.json"
+USAGE = ("usage: guardian doctor [--fixtures] | verdicts | verdicts-detail | watch [--cycles N] [--advance] | inbox | review <proposal_id> | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
+         "flags stale [--repo PATH] | audit show --proposal <id> | --experiment <id> | audit verify | fixtures advance|reset")
+
+
+def _db():
+    from .store import db
+    return db.open_db(os.environ.get("GUARDIAN_DB_PATH", ".guardian/guardian.db"))
+
+
+def _arg(a: list[str], flag: str) -> str | None:
+    return a[a.index(flag) + 1] if flag in a and a.index(flag) + 1 < len(a) else None
+
+
+def _inbox() -> int:
+    from rich.console import Console
+    from rich.table import Table
+    from .store import db
+    rows = db.list_open(_db())
+    t = Table(title=f"{len(rows)} open proposal(s)")
+    for c in ("id", "priority", "verdict", "experiment", "feature", "status", "created"):
+        t.add_column(c, no_wrap=True)
+    for r in rows:
+        t.add_row(r["proposal_id"], r["priority"], r["verdict"], str(r["experiment_id"]), r["feature_name"], r["status"],
+                  r["created_at"][:19])
+    Console().print(t)
+    return 0
+
+
+def _review(a: list[str]) -> int:
+    from . import app
+    from .review import run_review
+    pid = next((x for x in a[1:] if not x.startswith("--")), None)
+    if not pid:
+        print("review needs a proposal id (see `guardian inbox`)")
+        return 2
+    rt = app.build_runtime()
+    res = run_review(rt, pid, checkpoint_path=os.environ.get("CHECKPOINT_DB_PATH", ".guardian/checkpoints.db"))
+    print(f"outcome: {res.get('outcome')}  {res.get('reason') or ''}")
+    return 0 if res.get("outcome") in ("approved", "verified", "approved_no_preview", "rejected", "deferred", "aborted", "superseded", "voided") else 1
+
+
+def _cleanup(a: list[str]) -> int:
+    from . import app
+    from .review import run_cleanup
+    pid = next((x for x in a[1:] if not x.startswith("--")), None)
+    if not pid:
+        print("cleanup needs the id of a VERIFIED proposal (see `guardian inbox`)")
+        return 2
+    rt = app.build_runtime()
+    res = run_cleanup(rt, pid, checkpoint_path=os.environ.get("CHECKPOINT_DB_PATH", ".guardian/checkpoints.db"))
+    print(f"outcome: {res.get('outcome')}  {res.get('reason') or ''}")
+    return 0 if res.get("outcome") in ("pr_approved", "rejected", "deferred", "aborted", "dry_run_preview", "no_references") else 1
+
+
+def _finish(a: list[str]) -> int:
+    from . import app
+    from .review import run_finish
+    pid = next((x for x in a[1:] if not x.startswith("--")), None)
+    if not pid:
+        print("finish needs the id of a proposal whose PR was raised")
+        return 2
+    rt = app.build_runtime()
+    res = run_finish(rt, pid, checkpoint_path=os.environ.get("CHECKPOINT_DB_PATH", ".guardian/checkpoints.db"))
+    print(f"outcome: {res.get('outcome')}  {res.get('reason') or ''}")
+    return 0 if res.get("outcome") in ("deleted", "already_deleted", "rejected", "deferred", "aborted", "dry_run_preview", "not_merged") else 1
+
+
+def _github(a: list[str]) -> int:
+    """seed-base: push the local base branch once. status: what the port sees. fake-merge: stands in for YOU merging (fake mode only)."""
+    from . import app
+    from .adapters.github import FakeGithub, GithubError, seed_base
+    rt = app.build_runtime()
+    gh, sub = rt.github, (a[1] if len(a) > 1 else "")
+    if sub == "seed-base":
+        try:
+            print(f"{gh.repo}: base branch {seed_base(gh, rt.repo_path, 'main', os.environ.get('GITHUB_TOKEN') if not isinstance(gh, FakeGithub) else None)}")
+        except (GithubError, Exception) as e:  # noqa: BLE001
+            print(f"seed-base failed: {e}")
+            return 1
+        return 0
+    if sub == "status":
+        print(f"{'FAKE' if isinstance(gh, FakeGithub) else 'REAL'} github {gh.repo}, remote {gh.remote_url}, main at {str(gh.branch_sha('main'))[:10]}")
+        return 0
+    if sub == "fake-merge" and isinstance(gh, FakeGithub) and len(a) > 2:
+        pr = gh.fake_merge(int(a[2]))
+        print(f"fake PR {pr['number']} merged (this stands in for you merging on GitHub): {pr['base']} is now {pr['merge_sha'][:10]}")
+        return 0
+    print("usage: guardian github seed-base | status | fake-merge <n> (fake mode only)")
+    return 2
+
+
+def _demo(a: list[str]) -> int:
+    from .adapters import git
+    if a[1:2] == ["run"]:
+        from . import scenarios
+        return scenarios.run(a[2:])
+    if a[1:2] == ["chaos"]:
+        from . import chaos
+        return chaos.run(a[2:])
+    if a[1:2] != ["init-repo"]:
+        print("usage: guardian demo init-repo | demo run <S1..S14|name|all|list> [--interactive] | demo chaos [--runs N] [--seed S]")
+        return 2
+    dest = git.init_demo_repo(ROOT / "fixtures" / "demo_app", os.environ.get("TARGET_REPO_PATH", ".guardian/demo_repo"))
+    if os.environ.get("GITHUB_MODE", "fake") == "fake":                    # the fake remote gets the base branch, like a real one would have
+        from .adapters.github import FakeGithub, seed_base
+        gh = FakeGithub(os.environ.get("FAKE_GITHUB_PATH", ".guardian/fake_github.json"), os.environ.get("FAKE_REMOTE_PATH", ".guardian/fake_remote.git"))
+        print(f"fake remote base branch: {seed_base(gh, dest)}")
+    print(f"demo repository ready at {dest} (a git repository of its own; set TARGET_REPO_PATH to use another)")
+    return 0
+
+
+def _sandbox(a: list[str]) -> int:
+    """Throwaway flags in Development only (slice section 2). Run by a person; never by a graph."""
+    from .adapters import sandbox as sb
+    from .adapters.mcp_client import McpClient
+    from .policy import load
+    from .sources import FixtureResultsSource
+    sub = a[1] if len(a) > 1 else ""
+    path = os.environ.get("SANDBOX_MAP_PATH", sb.MAP_FILE)
+    policy = load(ROOT / "policy.yaml")
+    env_id = policy.allowed_environments[0]
+    if sub == "status":
+        m = sb.SandboxMap.load(path)
+        for dummy, info in m.features.items():
+            print(f"dummy feature {dummy:>7} -> flag {info['name']} (id {info['feature_id']}), options {info['options']}")
+        return 0
+    key = os.environ.get("FLAGSMITH_API_KEY", "")
+    if sub == "seed":
+        wanted = tuple(int(x) for x in (_arg(a, "--experiments") or "9001,9003,9004,9006").split(","))
+        src = FixtureResultsSource()
+        project_id = src.call("list_projects_in_organization", {"id": src.call("list_organizations", {}).data["results"][0]["id"]}).data["result"][0]["id"]
+        print(f"seeding {len(wanted)} throwaway flag(s) in project {project_id}, environment {env_id} (Development). Production is not touched.")
+        smap = sb.seed(McpClient(os.environ.get("FLAGSMITH_MCP_URL", ""), key), src.docs, project_id=project_id,
+                       environment_id=env_id, experiments=wanted)
+        smap.save(path)
+        print(f"map saved to {path}")
+        return 0
+    if sub == "teardown":
+        m = sb.SandboxMap.load(path)
+        from rich.prompt import Confirm
+        n = sb.teardown(m, key, confirm=lambda q: Confirm.ask(q, default=False))
+        print(f"{n} flag(s) deleted")
+        return 0
+    print("usage: guardian sandbox seed [--experiments 9001,9003,...] | status | teardown")
+    return 2
+
+
+def _flags_stale(a: list[str]) -> int:
+    from . import app, flagscan
+    rt = app.build_runtime()
+    org = rt.gateway.read("list_organizations", {})["results"][0]
+    project = rt.gateway.read("list_projects_in_organization", {"id": org["id"]})["result"][0]
+    for r in flagscan.stale_flags(rt.conn, rt.gateway, _arg(a, "--repo"), project["id"]):
+        print(f"{'STALE' if r['stale'] else 'clean':5} {r['feature']:22} {r['proposal_id']} {r['status']:20} "
+              f"mcp_refs={r['mcp_references']} local_hits={len(r['local_hits'])}")
+        for h in r["local_hits"][:10]:
+            print(f"        {h['path']}:{h['line']}  ({h['form']})")
+    print("(read-only report: nothing was edited)")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    if not os.environ.get("GUARDIAN_NO_DOTENV"):                    # scenario runs must not pick up real settings from a local .env
+        load_dotenv(ROOT / ".env")
+    a = list(sys.argv[1:] if argv is None else argv)
+    if not a:
+        print(USAGE)
+        return 2
+    cmd = a[0]
+    if cmd == "doctor":
+        return doctor.run(a[1:])
+    if cmd == "verdicts":
+        from . import verdicts
+        print(verdicts.render(verdicts.table()))
+        return 0
+    if cmd == "verdicts-detail":
+        from . import verdicts
+        print(verdicts.detail())
+        return 0
+    if cmd == "watch":
+        from . import app
+        from .monitor_graph import run_monitor
+        rt = app.build_runtime(max_cycles=int(_arg(a, "--cycles") or 1), advance_clock="--advance" in a)
+        print("cycle summary:", json.dumps(run_monitor(rt)["totals"]))
+        return 0
+    if cmd == "review":
+        return _review(a)
+    if cmd == "sandbox":
+        return _sandbox(a)
+    if cmd == "cleanup":
+        return _cleanup(a)
+    if cmd == "demo":
+        return _demo(a)
+    if cmd == "finish":
+        return _finish(a)
+    if cmd == "github":
+        return _github(a)
+    if cmd == "inbox":
+        return _inbox()
+    if cmd == "flags" and a[1:2] == ["stale"]:
+        return _flags_stale(a)
+    if cmd == "audit" and len(a) > 1:
+        from .store import audit
+        conn = _db()
+        if a[1] == "verify":
+            res = audit.verify(conn)
+            print(res)
+            return 0 if res.ok else 1
+        if a[1] == "show":
+            pid, eid = _arg(a, "--proposal"), _arg(a, "--experiment")
+            if not (pid or eid):
+                print("audit show needs --proposal <id> or --experiment <id>")
+                return 2
+            for e in (audit.show(conn, pid) if pid else audit.show_experiment(conn, int(eid))):
+                print(f"{e['ts']}  {e['kind']:6} {e['type']:34} {e['actor']:10} {json.dumps(e['detail'], default=str)}")
+            return 0
+    if cmd == "fixtures" and len(a) > 1 and a[1] in ("advance", "reset"):
+        from .sources import FixtureClock
+        clock = FixtureClock(CLOCK_FILE)
+        if a[1] == "reset":                                  # the fake flag world goes back to its starting state too
+            Path(os.environ.get("FAKE_STORE_PATH", ".guardian/fake_flagstore.json")).unlink(missing_ok=True)
+        print("fixture clock step:", clock.advance() if a[1] == "advance" else (clock.reset() or 0))
+        return 0
+    print(f"unknown command: {' '.join(a)}\n{USAGE}")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

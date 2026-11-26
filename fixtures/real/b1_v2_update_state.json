@@ -1,0 +1,14 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "Error calling tool 'update_environment_feature_version_state': HTTP error 400: Bad Request - {'feature_state_value': ['This field is required.']}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": null,
+  "is_error": true,
+  "result_type": "complete"
+}

@@ -1,0 +1,337 @@
+{
+ "scenario": "E14",
+ "description": "timeline for confirmation and supersession",
+ "environment_id": 119158,
+ "environment_api_key": "fs_test_FAKE_0000",
+ "get_experiment": {
+  "id": 9014,
+  "feature": {
+   "id": 409014,
+   "name": "checkout_cta_tl",
+   "type": "MULTIVARIATE",
+   "initial_value": null,
+   "multivariate_options": [
+    {
+     "id": 140140,
+     "uuid": "00000000-0000-4000-8000-009014000000",
+     "type": "unicode",
+     "integer_value": null,
+     "string_value": "buy_now_value",
+     "boolean_value": null,
+     "default_percentage_allocation": 0.0,
+     "key": "buy_now"
+    }
+   ]
+  },
+  "name": "checkout_cta_tl_exp",
+  "hypothesis": "dummy scenario for checkout_cta_tl",
+  "status": "running",
+  "metrics": [
+   {
+    "id": 150140,
+    "metric": 9101,
+    "metric_name": "purchase",
+    "aggregation": "occurrence",
+    "direction": "up",
+    "expected_direction": "increase",
+    "created_at": "2026-11-20T09:00:00.000000Z"
+   }
+  ],
+  "experiment_rollout": {
+   "enabled": true,
+   "rollout_percentage": 100.0,
+   "feature_state_value": {
+    "type": "string",
+    "value": "control_value"
+   },
+   "multivariate_feature_state_values": [
+    {
+     "multivariate_feature_option": 140140,
+     "percentage_allocation": 50.0
+    }
+   ],
+   "audience": {
+    "match": "any",
+    "segments": []
+   }
+  },
+  "created_at": "2026-11-20T09:00:00.000000Z",
+  "updated_at": "2026-11-20T09:05:00.000000Z",
+  "started_at": "2026-11-20T09:05:00.000000Z",
+  "ended_at": null,
+  "rollout_decision": null,
+  "rollout_variant": null
+ },
+ "steps": [
+  {
+   "results": {
+    "results": {
+     "as_of": "2026-11-25T12:00:00.000000Z",
+     "last_error_at": null,
+     "refresh_requested_at": "2026-11-25T12:00:00.000000Z",
+     "payload": {
+      "metrics": [
+       {
+        "variants": {
+         "control": {
+          "n": 10000,
+          "sum": 420.0,
+          "sum_squares": 420.0
+         },
+         "buy_now": {
+          "n": 10000,
+          "sum": 500.0,
+          "sum_squares": 500.0
+         }
+        },
+        "inference": {
+         "buy_now": {
+          "lift": 0.19047619047619047,
+          "ci_low": 0.039602193502016825,
+          "ci_high": 0.3413501874503641,
+          "chance_to_win": 0.9933283177281848
+         }
+        },
+        "metric_id": 9101,
+        "conversions_timeseries": {
+         "points": [
+          {
+           "bucket": "2026-11-25T12:00:00+00:00",
+           "converted_identities": {
+            "control": 420,
+            "buy_now": 500
+           }
+          }
+         ],
+         "granularity": "hour"
+        }
+       }
+      ],
+      "srm_p_value": 0.6,
+      "exposures_timeseries": {
+       "points": [
+        {
+         "bucket": "2026-11-25T12:00:00+00:00",
+         "new_identities": {
+          "control": 10000,
+          "buy_now": 10000
+         }
+        }
+       ],
+       "granularity": "hour"
+      }
+     },
+     "is_final": false
+    }
+   },
+   "exposures": {
+    "exposures": {
+     "as_of": "2026-11-25T12:00:00.000000Z",
+     "last_error_at": null,
+     "refresh_requested_at": "2026-11-25T12:00:00.000000Z",
+     "payload": {
+      "timeseries": {
+       "points": [
+        {
+         "bucket": "2026-11-25T12:00:00+00:00",
+         "new_identities": {
+          "control": 10000,
+          "buy_now": 10000
+         }
+        }
+       ],
+       "granularity": "hour"
+      },
+      "excluded_identities": 0
+     },
+     "is_final": false
+    }
+   },
+   "expected": {
+    "verdict": "INCONCLUSIVE",
+    "codes": [
+     "awaiting_confirmation"
+    ]
+   },
+   "note": "cycle 1 (confirmation_cycles=2)"
+  },
+  {
+   "results": {
+    "results": {
+     "as_of": "2026-11-25T12:10:00.000000Z",
+     "last_error_at": null,
+     "refresh_requested_at": "2026-11-25T12:10:00.000000Z",
+     "payload": {
+      "metrics": [
+       {
+        "variants": {
+         "control": {
+          "n": 10200,
+          "sum": 428.0,
+          "sum_squares": 428.0
+         },
+         "buy_now": {
+          "n": 10150,
+          "sum": 508.0,
+          "sum_squares": 508.0
+         }
+        },
+        "inference": {
+         "buy_now": {
+          "lift": 0.19276276414529714,
+          "ci_low": 0.042916459685289954,
+          "ci_high": 0.3426090686053043,
+          "chance_to_win": 0.9941547288872055
+         }
+        },
+        "metric_id": 9101,
+        "conversions_timeseries": {
+         "points": [
+          {
+           "bucket": "2026-11-25T12:00:00+00:00",
+           "converted_identities": {
+            "control": 428,
+            "buy_now": 508
+           }
+          }
+         ],
+         "granularity": "hour"
+        }
+       }
+      ],
+      "srm_p_value": 0.6,
+      "exposures_timeseries": {
+       "points": [
+        {
+         "bucket": "2026-11-25T12:00:00+00:00",
+         "new_identities": {
+          "control": 10200,
+          "buy_now": 10150
+         }
+        }
+       ],
+       "granularity": "hour"
+      }
+     },
+     "is_final": false
+    }
+   },
+   "exposures": {
+    "exposures": {
+     "as_of": "2026-11-25T12:10:00.000000Z",
+     "last_error_at": null,
+     "refresh_requested_at": "2026-11-25T12:10:00.000000Z",
+     "payload": {
+      "timeseries": {
+       "points": [
+        {
+         "bucket": "2026-11-25T12:00:00+00:00",
+         "new_identities": {
+          "control": 10200,
+          "buy_now": 10150
+         }
+        }
+       ],
+       "granularity": "hour"
+      },
+      "excluded_identities": 0
+     },
+     "is_final": false
+    }
+   },
+   "expected": {
+    "verdict": "WINNER"
+   },
+   "note": "cycle 2"
+  },
+  {
+   "results": {
+    "results": {
+     "as_of": "2026-11-25T12:20:00.000000Z",
+     "last_error_at": null,
+     "refresh_requested_at": "2026-11-25T12:20:00.000000Z",
+     "payload": {
+      "metrics": [
+       {
+        "variants": {
+         "control": {
+          "n": 10400,
+          "sum": 437.0,
+          "sum_squares": 437.0
+         },
+         "buy_now": {
+          "n": 10350,
+          "sum": 455.0,
+          "sum_squares": 455.0
+         }
+        },
+        "inference": {
+         "buy_now": {
+          "lift": 0.04621983440011501,
+          "ci_low": -0.08814253347670603,
+          "ci_high": 0.18058220227693605,
+          "chance_to_win": 0.749916826063181
+         }
+        },
+        "metric_id": 9101,
+        "conversions_timeseries": {
+         "points": [
+          {
+           "bucket": "2026-11-25T12:00:00+00:00",
+           "converted_identities": {
+            "control": 437,
+            "buy_now": 455
+           }
+          }
+         ],
+         "granularity": "hour"
+        }
+       }
+      ],
+      "srm_p_value": 0.6,
+      "exposures_timeseries": {
+       "points": [
+        {
+         "bucket": "2026-11-25T12:00:00+00:00",
+         "new_identities": {
+          "control": 10400,
+          "buy_now": 10350
+         }
+        }
+       ],
+       "granularity": "hour"
+      }
+     },
+     "is_final": false
+    }
+   },
+   "exposures": {
+    "exposures": {
+     "as_of": "2026-11-25T12:20:00.000000Z",
+     "last_error_at": null,
+     "refresh_requested_at": "2026-11-25T12:20:00.000000Z",
+     "payload": {
+      "timeseries": {
+       "points": [
+        {
+         "bucket": "2026-11-25T12:00:00+00:00",
+         "new_identities": {
+          "control": 10400,
+          "buy_now": 10350
+         }
+        }
+       ],
+       "granularity": "hour"
+      },
+      "excluded_identities": 0
+     },
+     "is_final": false
+    }
+   },
+   "expected": {
+    "verdict": "INCONCLUSIVE"
+   },
+   "note": "cycle 3 effect fades"
+  }
+ ]
+}

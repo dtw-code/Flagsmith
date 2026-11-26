@@ -1,0 +1,34 @@
+# Experiment Guardian: the ONE merged lock file (I1, D-I1 / plan I1 DoD).
+#
+# Union of Phase 2b's requirements.txt and what Mini-Graph 1 actually imports.
+# Mini-Graph 1 had no dependency file of its own (INTEGRATION_MAP V11); its venv was
+# read with `pip freeze` and compared pin by pin. No version clash: both venvs were
+# Python 3.13.0 with identical langgraph / mcp / httpx / PyYAML / pytest pins.
+#
+# Python: 3.13.0
+
+# --- graph runtime ---
+langgraph==1.2.24
+langgraph-checkpoint-sqlite==3.1.3
+
+# --- Flagsmith MCP transport (imported lazily in gateway/mcp_client.py) ---
+mcp==2.3.0
+httpx==0.28.1
+
+# --- models: Mini-Graph 1's snapshot types, merged into guardian/models.py ---
+pydantic==2.14.4
+
+# --- config, terminal, env ---
+PyYAML==6.0.4
+rich==15.0.0
+python-dotenv==1.2.4
+
+# --- tests ---
+pytest==9.2.0
+
+# Deliberately NOT included, although present in Mini-Graph 1's venv:
+#   langchain-core, langchain-openai, langchain-protocol, langgraph-sdk,
+#   langgraph-prebuilt, httpx2, mcp-types
+# Nothing in either sub-project imports them (checked by grep over every .py);
+# they came in as incidental installs. The LLM client is plain httpx against
+# OpenRouter (D-2B-45), not a langchain integration.

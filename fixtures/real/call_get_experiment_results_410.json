@@ -1,0 +1,16 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"results\":null}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "results": null
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

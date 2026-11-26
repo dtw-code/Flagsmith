@@ -1,0 +1,16 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"exposures\":null}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "exposures": null
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

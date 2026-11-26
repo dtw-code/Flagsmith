@@ -1,0 +1,19 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"count\":0,\"next\":null,\"previous\":null,\"results\":[]}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "count": 0,
+    "next": null,
+    "previous": null,
+    "results": []
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

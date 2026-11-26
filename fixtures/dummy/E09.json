@@ -1,0 +1,157 @@
+{
+ "scenario": "E9",
+ "description": "control already above ceiling",
+ "environment_id": 119158,
+ "environment_api_key": "fs_test_FAKE_0000",
+ "get_experiment": {
+  "id": 9009,
+  "feature": {
+   "id": 409009,
+   "name": "login_flow",
+   "type": "MULTIVARIATE",
+   "initial_value": null,
+   "multivariate_options": [
+    {
+     "id": 140090,
+     "uuid": "00000000-0000-4000-8000-009009000000",
+     "type": "unicode",
+     "integer_value": null,
+     "string_value": "v2_value",
+     "boolean_value": null,
+     "default_percentage_allocation": 0.0,
+     "key": "v2"
+    }
+   ]
+  },
+  "name": "login_flow_exp",
+  "hypothesis": "dummy scenario for login_flow",
+  "status": "running",
+  "metrics": [
+   {
+    "id": 150090,
+    "metric": 9107,
+    "metric_name": "login_failure",
+    "aggregation": "occurrence",
+    "direction": "down",
+    "expected_direction": "decrease",
+    "created_at": "2026-11-20T09:00:00.000000Z"
+   }
+  ],
+  "experiment_rollout": {
+   "enabled": true,
+   "rollout_percentage": 100.0,
+   "feature_state_value": {
+    "type": "string",
+    "value": "control_value"
+   },
+   "multivariate_feature_state_values": [
+    {
+     "multivariate_feature_option": 140090,
+     "percentage_allocation": 50.0
+    }
+   ],
+   "audience": {
+    "match": "any",
+    "segments": []
+   }
+  },
+  "created_at": "2026-11-20T09:00:00.000000Z",
+  "updated_at": "2026-11-20T09:05:00.000000Z",
+  "started_at": "2026-11-20T09:05:00.000000Z",
+  "ended_at": null,
+  "rollout_decision": null,
+  "rollout_variant": null
+ },
+ "steps": [
+  {
+   "results": {
+    "results": {
+     "as_of": "2026-11-25T12:00:00.000000Z",
+     "last_error_at": null,
+     "refresh_requested_at": "2026-11-25T12:00:00.000000Z",
+     "payload": {
+      "metrics": [
+       {
+        "variants": {
+         "control": {
+          "n": 5000,
+          "sum": 600.0,
+          "sum_squares": 600.0
+         },
+         "v2": {
+          "n": 5000,
+          "sum": 625.0,
+          "sum_squares": 625.0
+         }
+        },
+        "inference": {
+         "v2": {
+          "lift": 0.04166666666666674,
+          "ci_low": -0.06764674191753348,
+          "ci_high": 0.15098007525086696,
+          "chance_to_win": 0.22750541246713651
+         }
+        },
+        "metric_id": 9107,
+        "conversions_timeseries": {
+         "points": [
+          {
+           "bucket": "2026-11-25T12:00:00+00:00",
+           "converted_identities": {
+            "control": 600,
+            "v2": 625
+           }
+          }
+         ],
+         "granularity": "hour"
+        }
+       }
+      ],
+      "srm_p_value": 0.9,
+      "exposures_timeseries": {
+       "points": [
+        {
+         "bucket": "2026-11-25T12:00:00+00:00",
+         "new_identities": {
+          "control": 5000,
+          "v2": 5000
+         }
+        }
+       ],
+       "granularity": "hour"
+      }
+     },
+     "is_final": false
+    }
+   },
+   "exposures": {
+    "exposures": {
+     "as_of": "2026-11-25T12:00:00.000000Z",
+     "last_error_at": null,
+     "refresh_requested_at": "2026-11-25T12:00:00.000000Z",
+     "payload": {
+      "timeseries": {
+       "points": [
+        {
+         "bucket": "2026-11-25T12:00:00+00:00",
+         "new_identities": {
+          "control": 5000,
+          "v2": 5000
+         }
+        }
+       ],
+       "granularity": "hour"
+      },
+      "excluded_identities": 0
+     },
+     "is_final": false
+    }
+   },
+   "expected": {
+    "verdict": "SYSTEMIC_FAILURE",
+    "alert": true
+   },
+   "note": ""
+  }
+ ]
+}

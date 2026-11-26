@@ -1,0 +1,101 @@
+"""`guardian doctor` (offline checks first; --live adds MCP tools/list)."""
+from __future__ import annotations
+import json, os, shutil, sqlite3, sys
+from pathlib import Path
+from . import shapes, toolpolicy as tp
+
+ROOT = Path(__file__).resolve().parent.parent
+REAL = ROOT / "fixtures" / "real"
+
+
+def load_tools(path: Path | None = None) -> list[dict]:
+    d = json.loads((path or REAL / "tools_list.json").read_text(encoding="utf-8"))
+    return d["tools"] if isinstance(d, dict) else d
+
+
+def check_tools(tools: list[dict]) -> list[tuple[str, bool, str]]:
+    out = []
+    names = {t["name"] for t in tools}
+    cls = tp.classify(tools)
+    out.append(("tools_count", len(tools) == 54, f"{len(tools)} tools, {sum(v=='READ' for v in cls.values())} read"))
+    missing = sorted((tp.READ_ALLOWLIST | tp.WRITE_ALLOWLIST | tp.SEED_WRITE_ALLOWLIST) - names)
+    out.append(("allowlisted_tools_exist", not missing, f"missing: {missing}" if missing else "all present"))
+    bad_r = sorted(n for n in tp.READ_ALLOWLIST if cls.get(n) != "READ")
+    out.append(("read_allowlist_is_readonly", not bad_r, f"annotated write: {bad_r}" if bad_r else "ok"))
+    bad_w = sorted(n for n in tp.WRITE_ALLOWLIST | tp.SEED_WRITE_ALLOWLIST if cls.get(n) != "WRITE")
+    out.append(("write_allowlist_is_write", not bad_w, f"annotated read: {bad_w}" if bad_w else "ok"))
+    noann = sorted(t["name"] for t in tools if not isinstance(t.get("annotations"), dict) or "read_only_hint" not in t["annotations"])
+    out.append(("all_tools_annotated", not noann, f"unannotated (treated as write): {noann}" if noann else "ok"))
+    has = lambda s: any(s in n for n in names)
+    out.append(("no_end_experiment_tool", not has("end_experiment"), "UNVERIFIED route: see S4"))
+    out.append(("no_delete_feature_tool", "delete_feature" not in names, "Management API fallback needed (A4)"))
+    return out
+
+
+def check_env() -> list[tuple[str, bool, str]]:
+    out = []
+    mode = os.environ.get("GUARDIAN_MODE", "dry_run")
+    out.append(("guardian_mode", mode in ("dry_run", "live"), mode))
+    sec = os.environ.get("APPROVAL_HMAC_SECRET", "")
+    out.append(("approval_secret_set", len(sec) >= 16, "set" if len(sec) >= 16 else "missing or shorter than 16 characters (needed to mint tokens)"))
+    out.append(("flagsmith_api_key_set", bool(os.environ.get("FLAGSMITH_API_KEY")), "set" if os.environ.get("FLAGSMITH_API_KEY") else "missing (needed for live/sandbox only)"))
+    for b in ("git", "dart", "rg"):
+        out.append((f"binary_{b}", shutil.which(b) is not None, shutil.which(b) or "not on PATH"))
+    return out
+
+
+def check_sqlite() -> list[tuple[str, bool, str]]:
+    c = sqlite3.connect(":memory:")
+    try:
+        c.execute("create table t(a)"); c.execute("insert into t values(1)")
+        c.execute("create trigger n before update on t begin select raise(abort,'append-only'); end")
+        try:
+            c.execute("update t set a=2"); ok = False
+        except sqlite3.DatabaseError:
+            ok = True
+    finally:
+        c.close()
+    return [("sqlite_triggers", ok, f"sqlite {sqlite3.sqlite_version}")]
+
+
+def check_fixtures(dummy_dir: Path | None = None) -> list[tuple[str, bool, str]]:
+    """Every dummy file must have the same key sets as the recorded real payloads (fails on shape drift)."""
+    dummy_dir = dummy_dir or ROOT / "fixtures" / "dummy"
+    sc = lambda n: json.loads((REAL / n).read_text(encoding="utf-8"))["structured_content"]
+    real_exp, real_res, real_expo = shapes.shape(sc("call_get_experiment_438.json")), shapes.shape(sc("call_get_experiment_results_438.json")), shapes.shape(sc("call_get_experiment_exposures_438.json"))
+    real_null_res = sc("call_get_experiment_results_410.json")
+    out = []
+    files = sorted(dummy_dir.glob("E*.json"))
+    out.append(("dummy_fixtures_present", bool(files), f"{len(files)} files in {dummy_dir}"))
+    for f in files:
+        doc = json.loads(f.read_text(encoding="utf-8"))
+        problems = [f"experiment{d}" for d in shapes.diff(shapes.shape(doc["get_experiment"]), real_exp)]
+        for i, st in enumerate(doc["steps"]):
+            if st["results"]["results"] is None:
+                if st["results"] != real_null_res:
+                    problems.append(f"step{i}: null results envelope differs from real")
+                continue
+            problems += [f"step{i}.results{d}" for d in shapes.diff(shapes.shape(st["results"]), real_res)]
+            problems += [f"step{i}.exposures{d}" for d in shapes.diff(shapes.shape(st["exposures"]), real_expo)]
+        out.append((f"fixture_{f.stem}", not problems, "ok" if not problems else "; ".join(problems[:4])))
+    return out
+
+
+def run(argv: list[str] | None = None) -> int:
+    argv = argv if argv is not None else sys.argv[1:]
+    try:
+        from dotenv import load_dotenv  # optional
+        load_dotenv(ROOT / ".env")
+    except Exception:
+        pass
+    results = check_tools(load_tools()) + check_env() + check_sqlite()
+    if "--fixtures" in argv:
+        results += check_fixtures()
+    hard = {"tools_count", "allowlisted_tools_exist", "read_allowlist_is_readonly", "write_allowlist_is_write", "guardian_mode", "sqlite_triggers", "binary_git", "dummy_fixtures_present"}
+    bad = 0
+    for name, ok, msg in results:
+        hardfail = name in hard or name.startswith("fixture_")
+        tag = "OK  " if ok else ("FAIL" if hardfail else "WARN")
+        bad += (not ok and hardfail)
+        print(f"[{tag}] {name}: {msg}")
+    return 1 if bad else 0

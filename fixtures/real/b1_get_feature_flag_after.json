@@ -1,0 +1,50 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"id\":303919,\"name\":\"guardian_demo_spike\",\"type\":\"MULTIVARIATE\",\"default_enabled\":true,\"initial_value\":\"control_value\",\"created_date\":\"2026-11-25T13:30:46.750947Z\",\"description\":\"Guardian B1 throwaway spike flag\",\"tags\":[],\"multivariate_options\":[{\"id\":36781,\"uuid\":\"002291d7-0914-4e95-b6e0-8d39466badc4\",\"type\":\"unicode\",\"integer_value\":null,\"string_value\":\"buy_now_value\",\"boolean_value\":null,\"default_percentage_allocation\":0.0,\"key\":null}],\"is_archived\":false,\"owners\":[],\"group_owners\":[],\"uuid\":\"2a757a77-2a62-47ee-acba-3d9a61b4a288\",\"project\":55611,\"environment_feature_state\":null,\"segment_feature_state\":null,\"num_segment_overrides\":0,\"num_identity_overrides\":null,\"is_num_identity_overrides_complete\":true,\"is_server_key_only\":false,\"last_modified_in_any_environment\":\"2026-11-25T13:32:25.820580+00:00\",\"last_modified_in_current_environment\":null,\"metadata\":[],\"code_references_counts\":[]}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "id": 303919,
+    "name": "guardian_demo_spike",
+    "type": "MULTIVARIATE",
+    "default_enabled": true,
+    "initial_value": "control_value",
+    "created_date": "2026-11-25T13:30:46.750947Z",
+    "description": "Guardian B1 throwaway spike flag",
+    "tags": [],
+    "multivariate_options": [
+      {
+        "id": 36781,
+        "uuid": "002291d7-0914-4e95-b6e0-8d39466badc4",
+        "type": "unicode",
+        "integer_value": null,
+        "string_value": "buy_now_value",
+        "boolean_value": null,
+        "default_percentage_allocation": 0.0,
+        "key": null
+      }
+    ],
+    "is_archived": false,
+    "owners": [],
+    "group_owners": [],
+    "uuid": "2a757a77-2a62-47ee-acba-3d9a61b4a288",
+    "project": 55611,
+    "environment_feature_state": null,
+    "segment_feature_state": null,
+    "num_segment_overrides": 0,
+    "num_identity_overrides": null,
+    "is_num_identity_overrides_complete": true,
+    "is_server_key_only": false,
+    "last_modified_in_any_environment": "2026-11-25T13:32:25.820580+00:00",
+    "last_modified_in_current_environment": null,
+    "metadata": [],
+    "code_references_counts": []
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

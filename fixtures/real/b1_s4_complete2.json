@@ -1,0 +1,4 @@
+{
+ "status": 200,
+ "body": "{\"id\":470,\"feature\":{\"id\":303919,\"name\":\"guardian_demo_spike\",\"type\":\"MULTIVARIATE\",\"initial_value\":\"control_value\",\"multivariate_options\":[{\"id\":36781,\"uuid\":\"002291d7-0914-4e95-b6e0-8d39466badc4\",\"type\":\"unicode\",\"integer_value\":null,\"string_value\":\"buy_now_value\",\"boolean_value\":null,\"default_percentage_allocation\":0.0,\"key\":null}]},\"name\":\"guardian_demo_spike_exp2\",\"hypothesis\":\"B1 throwaway 2\",\"status\":\"completed\",\"metrics\":[{\"id\":494,\"metric\":380,\"metric_name\":\"Payment Success Rate\",\"aggregation\":\"occurrence\",\"direction\":\"up\",\"expected_direction\":\"increase\",\"created_at\":\"2026-11-25T13:38:25.020134Z\"}],\"created_at\":\"2026-11-25T13:38:25.017553Z\",\"updated_at\":\"2026-11-25T13:38:45.274092Z\",\"started_at\":\"2026-11-25T13:38:34.138092Z\",\"ended_at\":\"2026-11-25T13:38:44.871377Z\",\"rollout_decision\":\"variant\",\"rollout_variant\":36781}"
+}

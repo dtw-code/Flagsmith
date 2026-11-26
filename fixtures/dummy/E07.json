@@ -1,0 +1,159 @@
+{
+ "scenario": "E7",
+ "description": "sample ratio mismatch",
+ "environment_id": 119158,
+ "environment_api_key": "fs_test_FAKE_0000",
+ "get_experiment": {
+  "id": 9007,
+  "feature": {
+   "id": 409007,
+   "name": "promo_banner",
+   "type": "MULTIVARIATE",
+   "initial_value": null,
+   "multivariate_options": [
+    {
+     "id": 140070,
+     "uuid": "00000000-0000-4000-8000-009007000000",
+     "type": "unicode",
+     "integer_value": null,
+     "string_value": "big_value",
+     "boolean_value": null,
+     "default_percentage_allocation": 0.0,
+     "key": "big"
+    }
+   ]
+  },
+  "name": "promo_banner_exp",
+  "hypothesis": "dummy scenario for promo_banner",
+  "status": "running",
+  "metrics": [
+   {
+    "id": 150070,
+    "metric": 9101,
+    "metric_name": "purchase",
+    "aggregation": "occurrence",
+    "direction": "up",
+    "expected_direction": "increase",
+    "created_at": "2026-11-20T09:00:00.000000Z"
+   }
+  ],
+  "experiment_rollout": {
+   "enabled": true,
+   "rollout_percentage": 100.0,
+   "feature_state_value": {
+    "type": "string",
+    "value": "control_value"
+   },
+   "multivariate_feature_state_values": [
+    {
+     "multivariate_feature_option": 140070,
+     "percentage_allocation": 50.0
+    }
+   ],
+   "audience": {
+    "match": "any",
+    "segments": []
+   }
+  },
+  "created_at": "2026-11-20T09:00:00.000000Z",
+  "updated_at": "2026-11-20T09:05:00.000000Z",
+  "started_at": "2026-11-20T09:05:00.000000Z",
+  "ended_at": null,
+  "rollout_decision": null,
+  "rollout_variant": null
+ },
+ "steps": [
+  {
+   "results": {
+    "results": {
+     "as_of": "2026-11-25T12:00:00.000000Z",
+     "last_error_at": null,
+     "refresh_requested_at": "2026-11-25T12:00:00.000000Z",
+     "payload": {
+      "metrics": [
+       {
+        "variants": {
+         "control": {
+          "n": 10000,
+          "sum": 420.0,
+          "sum_squares": 420.0
+         },
+         "big": {
+          "n": 10000,
+          "sum": 500.0,
+          "sum_squares": 500.0
+         }
+        },
+        "inference": {
+         "big": {
+          "lift": 0.19047619047619047,
+          "ci_low": 0.039602193502016825,
+          "ci_high": 0.3413501874503641,
+          "chance_to_win": 0.9933283177281848
+         }
+        },
+        "metric_id": 9101,
+        "conversions_timeseries": {
+         "points": [
+          {
+           "bucket": "2026-11-25T12:00:00+00:00",
+           "converted_identities": {
+            "control": 420,
+            "big": 500
+           }
+          }
+         ],
+         "granularity": "hour"
+        }
+       }
+      ],
+      "srm_p_value": 0.0004,
+      "exposures_timeseries": {
+       "points": [
+        {
+         "bucket": "2026-11-25T12:00:00+00:00",
+         "new_identities": {
+          "control": 10000,
+          "big": 10000
+         }
+        }
+       ],
+       "granularity": "hour"
+      }
+     },
+     "is_final": false
+    }
+   },
+   "exposures": {
+    "exposures": {
+     "as_of": "2026-11-25T12:00:00.000000Z",
+     "last_error_at": null,
+     "refresh_requested_at": "2026-11-25T12:00:00.000000Z",
+     "payload": {
+      "timeseries": {
+       "points": [
+        {
+         "bucket": "2026-11-25T12:00:00+00:00",
+         "new_identities": {
+          "control": 10000,
+          "big": 10000
+         }
+        }
+       ],
+       "granularity": "hour"
+      },
+      "excluded_identities": 0
+     },
+     "is_final": false
+    }
+   },
+   "expected": {
+    "verdict": "DATA_UNTRUSTED",
+    "codes": [
+     "srm_warning"
+    ]
+   },
+   "note": ""
+  }
+ ]
+}

@@ -1,0 +1,24 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"created_at\":\"2026-11-25T13:32:25.820580Z\",\"updated_at\":\"2026-11-25T13:32:25.820587Z\",\"published\":false,\"live_from\":null,\"uuid\":\"33c2ee67-4869-413e-803d-25c4d77bb043\",\"is_live\":false,\"published_by\":null,\"created_by\":null,\"description\":\"guardian B1 spike 2\"}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "created_at": "2026-11-25T13:32:25.820580Z",
+    "updated_at": "2026-11-25T13:32:25.820587Z",
+    "published": false,
+    "live_from": null,
+    "uuid": "33c2ee67-4869-413e-803d-25c4d77bb043",
+    "is_live": false,
+    "published_by": null,
+    "created_by": null,
+    "description": "guardian B1 spike 2"
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

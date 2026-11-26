@@ -1,0 +1,20 @@
+id        verdict           prio   next node                alert reasons
+-------------------------------------------------------------------------
+E1        WINNER            NORMAL create_rollout_proposal  False winner  cand=['buy_now']
+E2        INCONCLUSIVE      NORMAL record_no_decision       False inconclusive
+E3        WINNER            NORMAL create_rollout_proposal  False winner,winner  cand=['B', 'C']
+E4        SEVERE_HARM       HIGH   create_rollback_proposal True  severe_harm
+E5        HARMFUL_VARIANT   NORMAL create_rollback_proposal False harmful_variant
+E6        WINNER            NORMAL create_rollout_proposal  False winner  cand=['fix_v1']
+E7        DATA_UNTRUSTED    NORMAL record_no_decision       False srm_warning
+E8        COLLECTING_DATA   NORMAL record_no_decision       False srm_unknown,collecting_identities
+E9        SYSTEMIC_FAILURE  HIGH   notify_only              True  systemic_failure
+E10       DATA_UNTRUSTED    NORMAL record_no_decision       False status_not_actionable,null_results
+E11       GUARDRAIL_WARNING NORMAL notify_only              False guardrail_warning
+E12       DATA_UNTRUSTED    NORMAL record_no_decision       False direction_semantics
+E13       DATA_UNTRUSTED    NORMAL record_no_decision       False unknown_direction
+E14.1     INCONCLUSIVE      NORMAL record_no_decision       False awaiting_confirmation
+E14.2     WINNER            NORMAL create_rollout_proposal  False winner  cand=['buy_now']
+E14.3     INCONCLUSIVE      NORMAL record_no_decision       False inconclusive
+real-438  INCONCLUSIVE      NORMAL record_no_decision       False srm_unknown,inconclusive
+real-410  DATA_UNTRUSTED    NORMAL record_no_decision       False status_not_actionable,null_results

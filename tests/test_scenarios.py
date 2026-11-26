@@ -1,0 +1,109 @@
+"""B9: the scenario runner, the chaos harness (and proof that the harness can actually catch something), and the README."""
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from guardian import chaos, cli, scenarios
+from guardian.monitor_graph import run_monitor
+from guardian.review import run_review
+from guardian.store import db
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_every_scenario_is_listed_and_resolves_by_id_and_by_name():
+    assert list(scenarios.SCENARIOS) == [f"S{i}" for i in range(1, 15)]
+    for sid, (name, title, fn) in scenarios.SCENARIOS.items():
+        assert scenarios.resolve(sid) == sid and scenarios.resolve(name) == sid and scenarios.resolve(sid.lower()) == sid
+    assert scenarios.resolve("nonsense") is None
+    assert scenarios.run(["list"]) == 0 and scenarios.run(["nope"]) == 2
+
+
+@pytest.mark.parametrize("sid", ["S1", "S4", "S5", "S6", "S7", "S9"])
+def test_fast_scenarios_pass(sid, tmp_path, monkeypatch):
+    monkeypatch.setattr(scenarios, "ROOT", tmp_path)                  # keep the worlds out of the project folder
+    monkeypatch.setattr(scenarios, "DEMO_ROOT", "worlds")
+    res = scenarios.run_scenario(sid)
+    assert res.ok, (res.error, [(c.name, c.detail) for c in res.checks if not c.ok])
+    assert len(res.checks) >= 2
+
+
+def test_a_scenario_cannot_reach_real_services(tmp_path, monkeypatch):
+    for k in ("FLAGSMITH_API_KEY", "GITHUB_TOKEN", "OPENROUTER_API_KEY"):
+        monkeypatch.setenv(k, "real-looking-value-0123456789")
+    monkeypatch.setenv("GITHUB_MODE", "real")
+    monkeypatch.setenv("FLAG_BACKEND", "sandbox")
+    import os
+    with scenarios.world("probe", root=tmp_path):
+        assert not any(os.environ.get(k) for k in ("FLAGSMITH_API_KEY", "GITHUB_TOKEN", "OPENROUTER_API_KEY"))
+        assert (os.environ["GITHUB_MODE"], os.environ["FLAG_BACKEND"], os.environ["RESULTS_SOURCE"], os.environ["CODER"]) == ("fake", "fake", "fixtures", "scripted")
+        assert Path.cwd() == (tmp_path / "probe").resolve()
+    assert os.environ["GITHUB_MODE"] == "real" and os.environ["FLAGSMITH_API_KEY"]              # restored afterwards
+    assert Path.cwd() != (tmp_path / "probe").resolve()
+
+
+def test_a_crashing_scenario_is_reported_as_failing_with_the_reason(monkeypatch):
+    def boom(c):
+        raise RuntimeError("something broke")
+    monkeypatch.setitem(scenarios.SCENARIOS, "S5", ("harm_noncritical", "x", boom))
+    res = scenarios.run_scenario("S5")
+    assert not res.ok and "RuntimeError: something broke" in res.error
+    assert "FAIL" in scenarios.render([res])
+
+
+# ------------------------------------------------------------------------------------ chaos
+def test_chaos_is_deterministic_and_keeps_every_invariant(tmp_path, monkeypatch):
+    monkeypatch.setattr(scenarios, "ROOT", tmp_path)
+    monkeypatch.setattr(scenarios, "DEMO_ROOT", "worlds")
+    a = [chaos.run_one(i, seed=5) for i in range(12)]
+    b = [chaos.run_one(i, seed=5) for i in range(12)]
+    assert [(r["exp"], r["fault"], r["status"]) for r in a] == [(r["exp"], r["fault"], r["status"]) for r in b]      # same seed, same faults
+    assert [r for r in a if r["violations"]] == []
+    assert len({r["fault"].split(":")[0] for r in a}) >= 5                                                          # it really varies
+
+
+def test_the_chaos_checks_are_not_vacuous(tmp_path):
+    """Break the world on purpose and make sure each invariant notices."""
+    import os
+    with scenarios.world("meta", root=tmp_path):
+        c = scenarios.Ctx(False)
+        rt, chan = c.runtime(cycles=2, advance=True)
+        run_monitor(rt)
+        conn = c.conn()
+        pid = c.pid(conn, 9001)
+        rt, chan = c.runtime([scenarios.approve(9001)])
+        assert run_review(rt, pid, checkpoint_path=os.environ["CHECKPOINT_DB_PATH"])["outcome"] == "verified"
+        probe = lambda e, i: rt.prober.store.served(e, i)                                                          # noqa: E731
+        assert chaos._violations(c, conn, pid, 9001, "buy_now", probe) == []
+        assert any(v.startswith("I4") for v in chaos._violations(c, conn, pid, 9001, "something_else", probe))   # VERIFIED but not what was approved
+        store_file = Path(os.environ["FAKE_STORE_PATH"])
+        d = json.loads(store_file.read_text())
+        d["effects"]["experiment_complete"] = 2
+        store_file.write_text(json.dumps(d))
+        assert any(v.startswith("I2") for v in chaos._violations(c, conn, pid, 9001, "buy_now", probe))           # a write took effect twice
+        d["effects"]["experiment_complete"] = 1
+        store_file.write_text(json.dumps(d))
+        conn.execute("DELETE FROM approvals WHERE proposal_id=?", (pid,))
+        assert any(v.startswith("I1") for v in chaos._violations(c, conn, pid, 9001, "buy_now", probe))           # a write with no approval
+        conn.execute("UPDATE proposals SET status='SHIFTING' WHERE proposal_id=?", (pid,))
+        assert any(v.startswith("I3") for v in chaos._violations(c, conn, pid, 9001, None, probe))                # stuck half way
+
+
+# ------------------------------------------------------------------------------------ README
+def test_every_command_in_the_readme_exists():
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    commands = re.findall(r"-m guardian ([a-z\-]+)(?: ([a-z\-]+))?", text)
+    assert len(commands) >= 15
+    known = set(re.findall(r"(?:^|\| )([a-z\-]+)(?= |\[|$)", cli.USAGE.replace("usage: guardian ", "")))
+    for cmd, sub in commands:
+        assert cmd in known, f"README uses `guardian {cmd}` which the CLI does not list"
+    for sid in scenarios.SCENARIOS:
+        assert f"| {sid} |" in text, f"README does not describe {sid}"
+    for sid, (name, _, _) in scenarios.SCENARIOS.items():
+        assert name in text
+    assert "requirements.txt" in text and (ROOT / "requirements.txt").exists()
+    for key in re.findall(r"`([A-Z][A-Z_]{4,})`", text):
+        assert key in (ROOT / ".env.example").read_text() or key in ("GUARDIAN_MODE", "PENDING_APPROVAL", "APPROVED", "SHIFTING", "APPLIED", "VERIFIED", "CLEANUP_OFFERED",
+                                                                    "CLEANUP_RUNNING", "PR_PENDING_APPROVAL", "PR_RAISED", "PR_MERGED", "FLAG_DELETED", "REJECTED", "SUPERSEDED", "PARTIAL", "FAILED", "UNVERIFIED", "SIMULATED"), key

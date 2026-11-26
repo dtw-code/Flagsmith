@@ -1,0 +1,16 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"live_from\":\"2026-11-25T13:36:38.780948Z\"}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "live_from": "2026-11-25T13:36:38.780948Z"
+  },
+  "is_error": false,
+  "result_type": "complete"
+}
