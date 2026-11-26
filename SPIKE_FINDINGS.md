@@ -321,3 +321,30 @@ So `payment_failure` (661's metric) is arriving, from the person's own testing a
 (`Flagsmith(enable_events=True)`, `track_event`). `POST /api/v1/events/` still answers
 `404 "This environment does not store events in Flagsmith."`, so **`guardian sim --send` remains the one broken
 path** (`D-I8-10`) - and it is no longer needed, because the app supplies real traffic.
+
+## I8 - S9b answered: the real end of a real experiment
+
+Experiment **661 "Guardian Payment Failure Test"** was ended for good on 2026-11-26 at **17:24:42Z**, in Development
+(119158), through the approved plan. Both calls and their timings came from the action log:
+
+| step | call | result |
+| --- | --- | --- |
+| 1 | `PATCH .../experiments/661/rollout/` body `rollout_percentage: 0` (reversible contain) | 2,326 ms SUCCEEDED |
+| 2 | `POST .../experiments/661/complete/` body `{"rollout_decision": "control"}` (irreversible) | 1,317 ms SUCCEEDED |
+
+**S9b - what is served in the seconds right after `complete/`:**
+
+- `get_experiment` immediately shows `status: "completed"`, `rollout_decision: "control"`, `rollout_variant: null`,
+  `ended_at` set. No read-back retry was needed: the first read already agreed, so this instance has **no visible lag**
+  on `complete/` (the bounded poll stayed unused, which is why it is a poll and not a fixed sleep).
+- **`experiment_rollout` becomes `null`.** The experiment's own rollout object is removed by `complete/`, which
+  confirms B1's note that the call also drops the experiment's segment override. Anything that reads
+  `experiment_rollout` after an end must tolerate null - the plan builder already does (`build_plans` takes the
+  `ended` branch and emits the v2 steps instead).
+- **Every identity is served control at once, including identities never seen before.** The 20 probe identities and a
+  separate set of four fresh ones (`verify-0..3`) all resolved to `control`. So the base state takes over immediately;
+  there is no window in which an unseen identity still gets the variant.
+- `list_experiments` reports 661 as `completed`, and the next monitor cycle skipped it (`SKIPPED_COMPLETED`) instead of
+  proposing again.
+
+Audit chain verified (45 events). The A1 token was consumed exactly once per step, 17:24:41 and 17:24:43.

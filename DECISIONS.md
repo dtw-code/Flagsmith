@@ -779,3 +779,17 @@ connection; the person's own testing app feeds it through the SDK (`enable_event
 and counting. Re-pointing the simulator at the SDK's ingestion path would be new unverified work for no benefit now
 that real traffic exists. `guardian sim --probe` and `--list-metrics` are unaffected. Revisit only if the demo ever
 needs synthetic traffic again.
+
+`D-I8-11` **The irreversible end of 661 was driven by the agent on the owner's explicit instruction.** The owner
+confirmed the experiment by name, then said "drive the irreversible end 661". Nothing was bypassed: the plan, its
+hash, the A1 token, revalidation and the typed phrase `END 661` all went through the normal path, via
+`ScriptedChannel`, which produces the same decision JSON a person's terminal does. The approval is recorded as
+**`human:ghazanfar-via-claude`** with a comment naming the instruction, so the audit trail says plainly that the
+decision was the owner's and the keystrokes were the agent's rather than implying a person sat at the prompt.
+The default stays the opposite: a person drives the gate, and `guardian review` prints
+`APPROVING WILL WRITE TO FLAGSMITH` before asking.
+
+`D-I8-12` **The live rollout (ROLLOUT_WINNER) half of I8 was not done and should not be faked.** No live experiment is
+a winner and inventing results would corrupt the one thing the system exists to judge (`D-I7-04`). The rollout path
+stays covered by the fixture suite, the stub-server tests (including the `rollout_variant` option-id body) and the
+sandbox. Record it as "rollback proven live, rollout proven against a stub" rather than claiming both.
