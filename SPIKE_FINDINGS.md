@@ -159,3 +159,42 @@ which is what the deliberately-bad-variant experiment is for.
 Also confirmed live: `excluded_identities` is present and 0 (not missing); `srm_p_value` is null on
 every running experiment, so SRM stays unknown and `allow_unknown_srm` governs; and a `created`
 experiment returns null results exactly as B0 Q6 recorded.
+
+## I4: how synthetic traffic actually reaches a metric (verified from the instance's own OpenAPI)
+
+**Event ingestion is an SDK endpoint, not a Management API one.**
+
+`POST /api/v1/events/`, header `X-Environment-Key: <CLIENT-side environment key>`.
+Body is `SDKExperimentationEventBatch`: `{"events": [ ... ]}`. Each event is
+`SDKExperimentationEvent`, **required** `event` (string) and `timestamp` (integer), optional
+`feature_name`, `identifier`, `value`, `traits`, `metadata`. The security scheme is declared as
+`apiKey` in header `X-Environment-Key`, described as "For SDK endpoints" - so the master key is
+neither needed nor accepted here.
+
+**The `event` string is the metric's `definition.event`, NOT its display name.** This is the part
+that would silently produce nothing. `GET /api/v1/environments/{client_key}/experiment-metrics/`
+(master key) returns, per metric, `{id, name, description, aggregation, direction, definition:
+{event, version}, experiments: [...]}`. Recorded in `fixtures/real/b2_experiment_metrics.json`:
+
+| id | direction | `definition.event` (send this) | display name | used by |
+| --- | --- | --- | --- | --- |
+| 363 | up | `payment_completed` | payment_completed_metric | 410 |
+| 380 | up | `payment_success` | Payment Success Rate | 438, 494, 495 |
+| 381 | **down** | `payment_failure` | Payment Failure Rate | **none** |
+| 480 | **down** | `refund_requested` | Refunds Requested | 496 |
+
+Note the metric carries its own `direction` (`up`/`down`), separate from the experiment's
+`expected_direction`. **Metric 381 is a `down` metric attached to no experiment** - the natural
+choice for the S3-settling experiment.
+
+**An identity evaluation IS the exposure.** `GET .../identities/?identifier=` does not merely read:
+it puts the identity into the exposures timeseries (`new_identities`, B0 Q4). So `guardian sim`
+makes **no** call in a dry run, and its `--probe` option says in as many words that it adds
+exposures to the experiment.
+
+**Still UNVERIFIED:** whether `timestamp` is epoch seconds or milliseconds. The schema says only
+`integer`. `guardian sim --timestamp-unit seconds|milliseconds` selects it, default seconds, and
+the first real run against a metric count will settle it.
+
+**Tool list re-checked against B1** (`fixtures/real/b2_tools_list_relisted.json`): **54 tools, 31
+read-only, none added, none removed, none unannotated.** Stable since 2026-11-25.

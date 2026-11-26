@@ -50,6 +50,7 @@ MARKS = {
         "test_setup.py",
         "test_mapping_locality.py",
         "test_drift.py",
+        "test_sim.py",
     },
     "fixtures": {
         "test_fixtures.py", "test_monitor.py", "test_proposal.py", "test_apply.py",

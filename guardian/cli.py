@@ -12,7 +12,7 @@ from . import doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOCK_FILE = ".guardian/fixture_clock.json"
-USAGE = ("usage: guardian report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | doctor [--fixtures] | verdicts | verdicts-detail | watch [--cycles N] [--advance] | inbox | review <proposal_id> | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
+USAGE = ("usage: guardian sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | doctor [--fixtures] | verdicts | verdicts-detail | watch [--cycles N] [--advance] | inbox | review <proposal_id> | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
          "flags stale [--repo PATH] | audit show --proposal <id> | --experiment <id> | audit verify | fixtures advance|reset")
 
 
@@ -126,6 +126,79 @@ def _report(a: list[str]) -> int:
     path = rp.write_json(snapshots, src.errors, project_id=project)
     print(f"JSON report: {path}")
     return 0 if not src.errors else 1
+
+
+def _sim(a: list[str]) -> int:
+    """Synthetic traffic for a real experiment. DRY RUN unless --send is given."""
+    from .setup.broker import Broker, MissingSecret, is_interactive
+    from .setup.config import load as load_config
+    from .setup.store import SecretStore
+    from .sim.traffic import SimError, TrafficSimulator
+
+    if "--list-metrics" in a:
+        from .sim.traffic import list_metrics, render_metrics
+        cfg = load_config(root=ROOT)
+        broker = Broker(store=SecretStore(path=ROOT / ".env"), interactive=is_interactive())
+        try:
+            master = broker.require("FLAGSMITH_API_KEY", "list the experiment metrics")
+            client = broker.require("FLAGSMITH_CLIENT_ENV_KEY", "identify the environment")
+        except MissingSecret as e:
+            print(e)
+            return 2
+        try:
+            rows = list_metrics(cfg.flagsmith.api_url or "https://api.flagsmith.com", client, master)
+        except SimError as e:
+            print(e)
+            return 1
+        print(render_metrics(rows))
+        return 0
+
+    feature, event = _arg(a, "--feature"), _arg(a, "--event")
+    if not feature or not event:
+        print("sim needs --feature <flag name> and --event <the metric's definition.event>")
+        print("find the event name with: guardian sim --list-metrics")
+        return 2
+    users = int(_arg(a, "--users") or 200)
+    rates: dict[str, float] = {}
+    for i, x in enumerate(a):
+        if x == "--rate" and i + 1 < len(a) and "=" in a[i + 1]:
+            arm, _, r = a[i + 1].partition("=")
+            rates[arm] = float(r)
+    if not rates:
+        print("sim needs at least one --rate <arm>=<probability>, e.g. --rate control=0.10")
+        return 2
+
+    cfg = load_config(root=ROOT)
+    broker = Broker(store=SecretStore(path=ROOT / ".env"), interactive=is_interactive())
+    try:
+        client_key = broker.require("FLAGSMITH_CLIENT_ENV_KEY", "send synthetic traffic")
+    except MissingSecret as e:
+        print(e)
+        return 2
+    try:
+        sim = TrafficSimulator(client_key=client_key,
+                               api_url=cfg.flagsmith.api_url or "https://api.flagsmith.com",
+                               seed=int(_arg(a, "--seed") or 1),
+                               timestamp_unit=_arg(a, "--timestamp-unit") or "seconds")
+    except SimError as e:
+        print(e)
+        return 2
+
+    print(sim.plan(feature_name=feature, event_name=event, users=users, rates=rates))
+    print()
+    if "--probe" in a:
+        print("PROBE: evaluating a few identities to show arm assignment.")
+        print("Note: an evaluation IS an exposure, so this adds exposures to the experiment.")
+        res = sim.probe(feature_name=feature, users=int(_arg(a, "--probe") or 5))
+        print(res.summary())
+        return 1 if res.errors else 0
+    if "--send" not in a:
+        print("DRY RUN: no call is made at all (an identity evaluation would itself be an "
+              "exposure). Add --send to run it, or --probe N to inspect arm assignment.")
+        return 0
+    res = sim.run(feature_name=feature, event_name=event, users=users, rates=rates, send=True)
+    print(res.summary())
+    return 1 if res.errors else 0
 
 
 def _review(a: list[str]) -> int:
@@ -289,6 +362,8 @@ def main(argv: list[str] | None = None) -> int:
         return _setup(a)
     if cmd == "report":
         return _report(a)
+    if cmd == "sim":
+        return _sim(a)
     if cmd == "review":
         return _review(a)
     if cmd == "sandbox":

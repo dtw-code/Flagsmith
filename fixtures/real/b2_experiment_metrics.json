@@ -1,0 +1,91 @@
+{
+  "count": 4,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 363,
+      "name": "payment_completed_metric",
+      "description": "",
+      "aggregation": "occurrence",
+      "direction": "up",
+      "definition": {
+        "event": "payment_completed",
+        "version": 1
+      },
+      "experiments": [
+        {
+          "id": 410,
+          "name": "Payment Button A/B Test",
+          "status": "created"
+        }
+      ],
+      "created_at": "2026-11-24T07:16:16.224369Z",
+      "updated_at": "2026-11-24T07:16:16.224378Z"
+    },
+    {
+      "id": 380,
+      "name": "Payment Success Rate",
+      "description": "Finds payment success rate",
+      "aggregation": "occurrence",
+      "direction": "up",
+      "definition": {
+        "event": "payment_success",
+        "version": 1
+      },
+      "experiments": [
+        {
+          "id": 438,
+          "name": "payment_broski",
+          "status": "running"
+        },
+        {
+          "id": 494,
+          "name": "PROMO BANNER",
+          "status": "running"
+        },
+        {
+          "id": 495,
+          "name": "CHECKOUT CONFIG",
+          "status": "running"
+        }
+      ],
+      "created_at": "2026-11-24T15:05:46.732588Z",
+      "updated_at": "2026-11-24T15:05:46.732600Z"
+    },
+    {
+      "id": 381,
+      "name": "Payment Failure Rate",
+      "description": "Measures rate of failure",
+      "aggregation": "occurrence",
+      "direction": "down",
+      "definition": {
+        "event": "payment_failure",
+        "version": 1
+      },
+      "experiments": [],
+      "created_at": "2026-11-24T15:06:55.916288Z",
+      "updated_at": "2026-11-24T15:06:55.916306Z"
+    },
+    {
+      "id": 480,
+      "name": "Refunds Requested",
+      "description": "",
+      "aggregation": "occurrence",
+      "direction": "down",
+      "definition": {
+        "event": "refund_requested",
+        "version": 1
+      },
+      "experiments": [
+        {
+          "id": 496,
+          "name": "Instant REFUND",
+          "status": "running"
+        }
+      ],
+      "created_at": "2026-11-25T18:37:01.719431Z",
+      "updated_at": "2026-11-25T18:37:01.719443Z"
+    }
+  ]
+}

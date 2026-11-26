@@ -579,3 +579,25 @@ against the recordings with `shapes.diff`, so new experiments and changed number
 while a renamed or vanished field is. Verified live: all three match the B0 recordings. The test
 plants a removed field to prove the check is not vacuous, and asserts that a changed *value* is
 **not** reported.
+
+## D-I4: built during I4
+
+**D-I4-01 - `guardian sim` takes the client-side key only, and refuses a server-side one.** Event
+ingestion authenticates with `X-Environment-Key`, so the simulator never loads the master key and
+therefore cannot change a flag or an experiment even by accident. A `ser.`-prefixed key raises
+rather than being accepted as a convenience.
+
+**D-I4-02 - The event name comes from the metric's `definition.event`.** Not its display name:
+metric 480 "Refunds Requested" ingests `refund_requested`. Sending the display name would be
+accepted and attributed to nothing, which is the worst kind of failure - a green run that produces
+no data. `guardian sim --list-metrics` prints the mapping so nobody has to guess.
+
+**D-I4-03 - A dry run makes no call at all.** The first version evaluated identities and merely
+withheld the conversion events, which is not a dry run: an identity evaluation is itself the
+exposure, so it would have changed the experiment's data. Arm inspection moved to an explicit
+`--probe N` that states it adds exposures.
+
+**D-I4-04 - The arm is read from Flagsmith, never assigned by us.** Each user's variation comes
+back from the flag evaluation, because the experiment's own segment override decides it (B1 S9). A
+simulator that assigned arms itself would fabricate the very attribution the experiment is meant to
+measure, and the numbers would look fine.
