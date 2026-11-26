@@ -75,12 +75,27 @@ def build_finish_graph(rt: Runtime, checkpointer):
         return dict(r) if r else None
 
     def project_id() -> int:
+        """The configured project, not "the first project of the first organization": that ordering is not guaranteed and
+        names the wrong project the moment a second one exists, which here would aim an irreversible delete (`D-I10-01`)."""
+        pk = getattr(rt.source, "project_id", None)
+        if pk:
+            return int(pk)
         org = gw.read("list_organizations", {})["results"][0]
         return gw.read("list_projects_in_organization", {"id": org["id"]})["result"][0]["id"]
 
     def listed(flag: str, pk: int) -> list[dict]:
         res = gw.read("list_project_features", {"project_pk": pk, "search": flag})
         return [f for f in res.get("results", []) if f["name"] == flag]
+
+    def target_ok(flag: str, feature_id: int, pk: int) -> str | None:
+        """The flag the plan names must really be that project's flag under that id. Returns why not, or None."""
+        found = listed(flag, pk)
+        if not found:
+            return f"project {pk} lists no flag named {flag}"
+        ids = [f["id"] for f in found]
+        if feature_id not in ids:
+            return f"{flag} in project {pk} has id {ids[0]}, not the recorded {feature_id}; it was recreated"
+        return None
 
     def end_or(nxt: str):
         return lambda state: END if state.get("outcome") else nxt
@@ -160,6 +175,9 @@ def build_finish_graph(rt: Runtime, checkpointer):
         pid, run_id = state["proposal_id"], state["run_id"]
         row, pr, scan = prow(pid), prr(pid), _scan(pid)
         pk = project_id()
+        why = target_ok(row["feature_name"], row["feature_id"], pk)
+        if why is not None:
+            return {"outcome": "target_mismatch", "reason": f"not asking to delete anything: {why}"}
         plan = a4_plan(pk, row["feature_id"], row["feature_name"])
         ehash = _evidence(pid, scan)
         lines = [f"Pull request {pr['pr_url']} was merged. The {scan['base']} branch ({scan['sha'][:10]}) has no code that reads {row['feature_name']}.",
@@ -233,6 +251,9 @@ def build_finish_graph(rt: Runtime, checkpointer):
         if row["status"] == "FLAG_DELETED":
             return {"outcome": "deleted", "reason": "already deleted"}
         pk = project_id()
+        why = target_ok(row["feature_name"], row["feature_id"], pk)
+        if why is not None:                                               # re-read live right before the irreversible call
+            return {"outcome": "target_mismatch", "reason": f"nothing was deleted: {why}"}
         plan = a4_plan(pk, row["feature_id"], row["feature_name"])
         ehash = _evidence(pid, _scan(pid))
         token = rt.scratch.pop("token_A4", None)
@@ -275,7 +296,7 @@ def build_finish_graph(rt: Runtime, checkpointer):
     g.add_conditional_edges("load", end_or("check_merged"), ["check_merged", END])
     g.add_conditional_edges("check_merged", end_or("scan_base"), ["scan_base", END])
     g.add_conditional_edges("scan_base", end_or("request_a4"), ["request_a4", END])
-    g.add_edge("request_a4", "await_a4")
+    g.add_conditional_edges("request_a4", end_or("await_a4"), ["await_a4", END])   # request_a4 can now refuse (`D-I10-01`)
     g.add_edge("await_a4", "check_a4")
     g.add_conditional_edges("check_a4", end_or("delete_flag"), ["delete_flag", END])
     g.add_edge("delete_flag", END)

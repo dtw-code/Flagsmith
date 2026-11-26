@@ -355,3 +355,37 @@ def test_sandbox_delete_only_touches_mapped_guardian_demo_flags(tmp_path):
     smap.features[409001]["name"] = "checkout_cta"                                                 # a real, non-throwaway name
     assert not be.call("feature_delete", {"project_pk": 55611, "id": 409001}).ok
     assert len(sent) == 1
+
+
+# ------------------------------------------------------------------------------------ D-I10-01: the delete must aim at the right flag
+def test_s12_a_vanished_flag_is_not_deleted_and_nobody_is_asked(tmp_path):
+    """The flag is already gone from the project: no A4 request is raised and no delete is attempted."""
+    rt, conn, source, store, repo, pid = raised(tmp_path)
+    rt.github.fake_merge(1)
+    store.deleted.add(db.get_proposal(conn, pid)["feature_id"])                    # someone removed it in the UI
+    res = finish(rt, pid, tmp_path, [DELETE])
+    assert res["outcome"] == "target_mismatch" and "lists no flag named checkout_cta" in res["reason"]
+    assert rt.channel.requests == [] and status(conn, pid) == "PR_MERGED"
+    assert not [a for a in actions(conn) if a["tool"] == "mgmt:feature_delete"]
+
+
+def test_s12_a_recreated_flag_under_a_new_id_is_never_deleted(tmp_path):
+    """Same name, different id: the recorded id belongs to a flag that no longer exists, so nothing is deleted."""
+    rt, conn, source, store, repo, pid = raised(tmp_path)
+    rt.github.fake_merge(1)
+    fid = db.get_proposal(conn, pid)["feature_id"]
+    for s in store.exps.values():
+        if s.feature["name"] == "checkout_cta":
+            s.feature["id"] = fid + 1                                              # deleted and recreated in the UI
+    res = finish(rt, pid, tmp_path, [DELETE])
+    assert res["outcome"] == "target_mismatch" and f"not the recorded {fid}" in res["reason"]
+    assert rt.channel.requests == [] and store.deleted == set()
+
+
+def test_s12_the_delete_names_the_configured_project_not_the_first_listed(tmp_path):
+    """`project_pk` comes from the configured project id, never from the order `list_projects_in_organization` happens to return."""
+    rt, conn, source, store, repo, pid = raised(tmp_path)
+    rt.github.fake_merge(1)
+    assert finish(rt, pid, tmp_path, [DELETE])["outcome"] == "deleted"
+    args = [a["args_redacted_json"] for a in actions(conn) if a["tool"] == "mgmt:feature_delete" and a["args_redacted_json"]]
+    assert json.loads(args[0])["project_pk"] == source.project_id == 55611

@@ -58,6 +58,7 @@ class FixtureResultsSource:
         self._projects = self._real("call_list_projects.json")
         self._envs = self._real("call_list_project_environments.json")
         self.env_keys = {e["api_key"]: e["id"] for e in self._envs["result"]}
+        self.project_id = self._projects["result"][0]["id"]      # the fixture world has one project; named, not re-derived (`D-I10-01`)
         self._inject: list[dict] = []
         self.overlay = None            # a FakeFlagStore: live flag/experiment state laid over the static fixtures
         self.calls: list[tuple[str, dict]] = []
