@@ -93,8 +93,13 @@ def test_there_is_no_way_to_merge_or_force_push():
 
 def test_real_mode_needs_a_repo_and_a_token(monkeypatch):
     from guardian import app
+    from guardian.setup.store import SecretStore
     monkeypatch.setenv("GITHUB_MODE", "real")
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    # Hide only this one secret, wherever it is stored. Deleting the environment variable is not enough once the
+    # person has really run `setup --only github`: the store also reads `.env` (`D-I10-06`).
+    real_get = SecretStore.get
+    monkeypatch.setattr(SecretStore, "get", lambda self, name: None if name == "GITHUB_TOKEN" else real_get(self, name))
     with pytest.raises(app.NotWired, match="GITHUB"):
         app.build_runtime()
 

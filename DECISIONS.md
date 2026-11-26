@@ -926,3 +926,51 @@ target repo's tests skips when the function under test is gone. `cleanup.compare
 correct - the function and every caller went together, so there was nothing left to assert - but the mechanism is
 wrong: coverage loss should be surfaced. Recommended fix is to report a fall in the passing count (blocking, or at
 least shown at A3). Not changed now, because it would block the diff produced at I9 and the call is the user's.
+
+`D-I10-01` **The A4 delete aims at the configured project and the recorded flag id, not at "the first one listed".**
+`finish_graph.project_id()` walked `list_organizations` → `list_projects_in_organization` and took `[0]`. That
+ordering is not guaranteed, so a second project in the organisation would point an irreversible `feature_delete` at
+the wrong `project_pk`. It now uses the configured project id (`rt.source.project_id`) and falls back to discovery
+only when the source does not name one. Separately, the flag in the plan is re-read live before the gate and again
+immediately before the call: it must exist in that project under the recorded `feature_id`. A flag already gone, or
+recreated with a new id, refuses as `target_mismatch` rather than asking a person to approve a delete that cannot be
+the right one. `request_a4`'s edge became conditional so that refusal is honoured - it had no way to refuse before.
+
+`D-I10-02` **The cleanup job's verification artefacts are recoverable, because losing them stranded an approved
+commit.** `baseline.json`, `after.json` and `residual.json` are files beside the worktree, not rows. I9's were gone
+by I10, so the A3 gate died with a `FileNotFoundError` although the branch, the commit and the 148-event audit chain
+were all intact - the one state a cleanup cannot afford to keep outside the database. `_artefacts` now recovers: the
+test numbers come from the `BASELINE_DONE` and `VERIFICATION_DONE` events that recorded them, and the residual
+mentions are **re-measured** from the committed tree rather than reconstructed, since the commit is the truth.
+Recovery is audited as `ARTEFACTS_RECOVERED` and rebuilds the same plan hash, so an approval still binds exactly what
+was shown; a test pins that. With neither disk nor audit trail the gate refuses (`artefacts_lost`) instead of quoting
+numbers nobody measured.
+
+`D-I10-03` **Only the coder's edits reach the commit; verification byproducts are put back first.** The approved A2
+commit step runs `git add -A`, so anything a baseline or verification run writes into the working copy rides into the
+commit - a tracked `.pyc`, recompiled by the test run, reached PR 1 that way. The person approves
+`cleanup.unified_diff` over the edited files, so a commit that contains more than that is a commit nobody approved.
+The `commit` node now restores every tracked change and deletes every untracked file that is not one of the paths in
+`file_edits`, audited as `BYPRODUCTS_DISCARDED`. The commit step itself is unchanged, so the A2 plan hash still
+matches the approved one - which is why the fix lives in the graph, which knows the edits, and not in the backend,
+which only knows the plan. PR 1 was left as it is: correcting it needs a force push, which this code deliberately
+cannot do.
+
+`D-I10-04` **`git status --porcelain` is not parsed anywhere.** The first version of `D-I10-03` read it and sliced
+`line[3:]`, which silently truncated the first path: `git.run` strips its output, taking the leading space of an
+unstaged change with it, so ` M app.py` became `M app.py` and the pathspec `pp.py`. Changed paths now come from
+`git diff --name-only HEAD` and `git ls-files --others --exclude-standard`, which return plain path lists.
+
+`D-I10-05` **The A4 target check must stay silent on a resume.** `D-I10-01` refuses when the project does not list
+the flag under the recorded id — but a crash between the delete call and its outcome leaves the flag legitimately
+gone, and `delete_flag`'s reconcile path is what reads that correctly (it records the effect without a second call).
+The new check spoke first and refused with `target_mismatch`, breaking crash resume; the slow tier caught it
+(`test_s12_crash_around_the_delete_resumes_without_a_second_delete[True]`). The check now runs only when step 301 has
+no STARTED or SUCCEEDED row, so it guards the first call and never the recovery.
+
+`D-I10-06` **Secrets are in `.env`, not the keyring — `PROGRESS.md` said otherwise.** Every runtime `SecretStore` is
+built as `SecretStore(path=ROOT / ".env")` with `use_keyring=False`; only `guardian setup --keyring` opts in. `.env`
+is git-ignored, so invariant 4 still holds, but the resume note claiming "credentials are in the user's keyring; this
+build never reads `.env`" was simply wrong and is corrected. It surfaced as a test that only passed while no
+`GITHUB_TOKEN` existed anywhere: `test_real_mode_needs_a_repo_and_a_token` deleted the environment variable, and the
+store answered from `.env` instead. The test now hides that one secret at the store, whatever holds it.

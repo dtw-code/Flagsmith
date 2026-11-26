@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I9 complete - a real verified diff, nothing pushed** · 2026-11-26
+Last updated: **I10 complete — PR 1 merged, flag deleted live. The loop is closed** · 2026-11-27
 
 ---
 
@@ -74,7 +74,7 @@ nothing** — the contended resource is process creation, which is the very thin
 (`D-I2-09`); and a tuning experiment is not verification, so do not pay for both.
 
 - The `python` on PATH is msys and **has no pip** — always use a venv's `python.exe` (`D-M1-02`).
-- `rg` is on PATH. **`gh` is not** — GitHub stays on a fine-grained token through I10 (`V10`).
+- `rg` is on PATH. **`gh` is not**, and is not needed: GitHub runs on a fine-grained token, configured at I10.
 - `dart`/`flutter` are present but unused: the demo app is Python + Streamlit (`V3`).
 - Git Bash rewrites a leading `/api/...` argument — use `MSYS_NO_PATHCONV=1` (2b B1).
 
@@ -92,68 +92,66 @@ nothing** — the contended resource is process creation, which is the very thin
 | **I7** | Proposal graph to the gate on live evidence, dry run | **Yes** | **DONE** - replay of 661 (`D-I7-01`) |
 | **I8** | Real end experiment and traffic shift in the sandbox | **Yes** | **DONE - 661 really ended live 17:24:42Z, probe 20/20 control. Rollback proven live; rollout only against a stub (`D-I8-12`)** |
 | **I9** | Cleanup on the real target repo, no push | **Yes** | **DONE** - real diff on a local branch of `dtw-code/Flagsmith_dummy`, verified green, A3 not given |
-| I10 | Real PR, `guardian finish`, flag deletion | **Yes** | **NEXT** |
-| I11 | Web channel, optional Slack channel | no | not started |
+| **I10** | Real PR, `guardian finish`, flag deletion | **Yes** | **DONE - PR 1 merged, flag `payment_failure_guard` really deleted 2026-11-27, confirmed absent** |
+| I11 | Web channel, optional Slack channel | no | **NEXT** |
 | I12 | Hardening, chaos, README, demo runbook | **Yes** (final) | not started |
 
 ## 5. Resume point — what to do next
 
-**I9 is done: a real, verified cleanup diff sits on a local branch of the user's own app and nothing was pushed.
-The next milestone is I10.** Read `checkpoints/I9.md`, then §1's read-this-much rule. A new session needs nothing
-beyond this file.
+**I10 is done. The whole loop has now run once on real infrastructure**: an experiment really ended and traffic really
+shifted (I8), a real cleanup diff was written and verified on the user's own app (I9), and at I10 that diff became
+[PR 1](https://github.com/dtw-code/Flagsmith_dummy/pull/1), which the user merged (`fe0df09`), after which the flag
+`payment_failure_guard` (305596) was really deleted from Flagsmith and confirmed absent. **The next milestone is I11**
+(web channel, optional Slack). Read `checkpoints/I10.md`, then this file's section 1 rule.
 
-The cleanup target is the user's Streamlit app `dtw-code/Flagsmith_dummy` at
-`C:/Users/KIIT/Desktop/AI_Proj/Flagsmith_dummy_app` (`D-I9-01`), which has its own `cleanup.yaml` and a
-12-test safety net. Branch `guardian/cleanup-payment-failure-guard-3f53ee`, commit `5811d45`, diff in
-`out/i9_cleanup_diff.patch`. The proposal is `PR_PENDING_APPROVAL`: **A3 is the person's and was deliberately not
-given.** Six real bugs were found by running on a real repo (`D-I9-09` to `D-I9-15`) and one gap is left for the
-person to rule on (`D-I9-16`: a cleanup can turn passing tests into skips and still read green).
+Nothing is left pending from I10. One decision is still the user's: **`D-I9-16`** — a cleanup can turn passing tests
+into skipped ones and still read as green (this run went 12 passing to 2 passing + 8 skipped). It is stated plainly in
+the PR body but blocks nothing.
 
-Two things from I8 that change how you work with live data:
-
-- **`stale_results` is solved.** Results only carry an `as_of` from the last recompute, and the instance has verified
-  routes to ask for one: `guardian refresh [ids]` (202 live; a 429 is a ~120 s per-experiment cooldown, not a
-  failure). Events were never missing - a warehouse connection holds 15,920 of them from the user's own testing app
-  (`D-I8-09`). `guardian sim --send` stays broken and is no longer needed (`D-I8-10`). **Refresh before any live
-  review:** evidence goes stale in 30 minutes and `apply_plan` re-checks before it writes.
-- **661 is spent.** It cannot be ended twice and the monitor now skips it. Any further live rollout or rollback demo
-  needs a NEW experiment created in the Flagsmith UI on a `guardian_demo_*` flag. 657 (the A/A noise check) is still
-  running and untouched.
+**The demo's flag is spent.** 661 was ended at I8 and its flag is now deleted, so no live experiment is left to
+demonstrate rollout, rollback or cleanup against. Any further live demo needs a NEW experiment created in the
+Flagsmith UI on a new `guardian_demo_*` flag, plus a `primary_metric_map` entry or it can never reach WINNER. 657 (the
+A/A noise check) is still running and untouched.
 
 ### State of the world, in one block
 
-- Profile **sandbox**, org 41666, project **55611**, environment **119158 Development** only.
-  Production 119157 is never written. Credentials are in the user's keyring; this build never reads
-  `.env` (rule 6), so live commands work from any terminal where setup has been run.
-- Gates: fast gate **468 passed / 1 skipped**; `guardian demo run all` **14/14, 60/60 checks**; slow tier
-  `apply_crash` + `proposal_crash` **40 passed** (run at I8 because P8 changed).
-- **One real write has been made to Flagsmith, at I8.** Experiment **661 is ended for good**
-  (`complete/`, `rollout_decision: control`, 17:24:42Z) and its flag serves control. Everything else
-  is still read-only. `guardian refresh` also POSTs the two recompute routes, which change nothing
-  that is served (`D-I8-09`).
+- Profile **sandbox**, org 41666, project **55611** (the only project in the org), environment **119158 Development**
+  only. Production 119157 is never written.
+- **Secrets live in `.env` at the repository root**, which is git-ignored; `use_keyring` is off in every runtime path
+  and only `guardian setup --keyring` opts in (`D-I10-06`). An earlier version of this file claimed the opposite.
+  Present: `FLAGSMITH_API_KEY`, `FLAGSMITH_CLIENT_ENV_KEY`, `OPENROUTER_API_KEY`, `APPROVAL_HMAC_SECRET`,
+  `GITHUB_TOKEN` (fine-grained, `dtw-code/Flagsmith_dummy` only, Contents + Pull requests write).
+- Gates at I10: fast gate **508 passed / 1 skipped**; `guardian demo run all` **14/14, 60/60 checks**; slow tier
+  ****132 passed** in 14:01**.
+- **Three kinds of real write have now been made to Flagsmith.** Experiment 661 ended for good at I8; `guardian
+  refresh` POSTs two recompute routes that change nothing served; and at I10 the flag `payment_failure_guard` was
+  **deleted**, taking its experiment history and evaluation data with it. Everything else is still read-only.
+- **The user's app repo** `dtw-code/Flagsmith_dummy` now has the cleanup on `main` (`fe0df09`). `origin/main` held
+  only `4a32458 "first commit"` before I10: the base was seeded by pushing `72ca86d`, and local `main`, which had
+  already been fast-forwarded onto the cleanup commit, was reset back to it — so the PR showed exactly the cleanup
+  commit. Branch `guardian/cleanup-payment-failure-guard-3f53ee` and its worktree still exist locally and on the
+  remote. That repo tracks `__pycache__`, which is why a `.pyc` appears in PR 1 (`D-I10-03`).
 - Live experiments now:
 
   | id | feature | state |
   | --- | --- | --- |
-  | 661 | payment_failure_guard | **completed** at I8 - rolled back to control, probe 20/20, proposal VERIFIED. Spent |
+  | 661 | payment_failure_guard | **completed** at I8, **flag deleted** at I10. Gone; the monitor skips it |
   | 657 | parity_check | running, A/A noise check, primary metric 643. Untouched |
   | 410 | payment_button_copy | status `created`, null results -> DATA_UNTRUSTED |
   | 494, 495, 496, 654 | - | DATA_UNTRUSTED until `guardian refresh` is run for them |
 
-  Any live experiment reads DATA_UNTRUSTED on `stale_results` until it is refreshed - that is
+  Any live experiment reads DATA_UNTRUSTED on `stale_results` until it is refreshed — that is
   correct behaviour, not a bug (`D-I5-04`, `D-I8-09`).
 
-### I10 - real PR, `guardian finish`, flag deletion
+### Four things the irreversible milestones taught, so I11+ does not re-learn them
 
-1. A3 approval pushes the branch and opens the PR. `github.repo` is `dtw-code/Flagsmith_dummy` and
-   `GITHUB_MODE=real` needs a `GITHUB_TOKEN`, which the person has never configured (setup's `github` step is
-   skipped) - that is the first thing to sort out, and `D-I9-07` makes the missing token a readable refusal.
-2. After the person merges, `guardian finish`: evaluation-data warning, typed `DELETE payment_failure_guard`,
-   deletion by the route verified in B1, confirmed with `list_project_features`.
-3. **Order of operations (rule 8): the flag is deleted LAST**, after the merge.
-4. The deadline path allows doing I10 against the sandbox repo with the demo app if the real one is awkward.
-5. The slow tier matters here (publish, finish, crash paths): run `-m slow -n 4 --dist loadfile` before the
-   checkpoint (~16 min).
+- **State a graph needs belongs in the database, not beside it.** I9's verification artefacts were files; by I10 they
+  were gone and an approved, verified commit could not be published at all (`D-I10-02`).
+- **An approved step must commit only what was approved.** `git add -A` let a test run's byproducts into the commit
+  (`D-I10-03`).
+- **A new safety check can break a recovery path.** The A4 target check refused exactly where crash resume needed to
+  reconcile; only the slow tier caught it (`D-I10-05`).
+- **A test that passes because the machine lacks a credential is not a passing test** (`D-I10-06`).
 
 ### What I4 and I5 settled, so I6 does not re-open it
 

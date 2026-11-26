@@ -87,6 +87,12 @@ def build_finish_graph(rt: Runtime, checkpointer):
         res = gw.read("list_project_features", {"project_pk": pk, "search": flag})
         return [f for f in res.get("results", []) if f["name"] == flag]
 
+    def attempted(pid: str) -> bool:
+        """Step 301 already ran or started. A crash can leave the flag legitimately gone, and the reconcile path below
+        is what reads that correctly, so the target check must not speak for it (`D-I10-05`)."""
+        return bool(conn.execute("SELECT 1 FROM action_log WHERE idempotency_key=? AND status IN ('STARTED','SUCCEEDED')",
+                                 (f"{pid}:{A4_STEPS[0]}",)).fetchone())
+
     def target_ok(flag: str, feature_id: int, pk: int) -> str | None:
         """The flag the plan names must really be that project's flag under that id. Returns why not, or None."""
         found = listed(flag, pk)
@@ -175,7 +181,7 @@ def build_finish_graph(rt: Runtime, checkpointer):
         pid, run_id = state["proposal_id"], state["run_id"]
         row, pr, scan = prow(pid), prr(pid), _scan(pid)
         pk = project_id()
-        why = target_ok(row["feature_name"], row["feature_id"], pk)
+        why = None if attempted(pid) else target_ok(row["feature_name"], row["feature_id"], pk)
         if why is not None:
             return {"outcome": "target_mismatch", "reason": f"not asking to delete anything: {why}"}
         plan = a4_plan(pk, row["feature_id"], row["feature_name"])
@@ -251,7 +257,7 @@ def build_finish_graph(rt: Runtime, checkpointer):
         if row["status"] == "FLAG_DELETED":
             return {"outcome": "deleted", "reason": "already deleted"}
         pk = project_id()
-        why = target_ok(row["feature_name"], row["feature_id"], pk)
+        why = None if attempted(pid) else target_ok(row["feature_name"], row["feature_id"], pk)
         if why is not None:                                               # re-read live right before the irreversible call
             return {"outcome": "target_mismatch", "reason": f"nothing was deleted: {why}"}
         plan = a4_plan(pk, row["feature_id"], row["feature_name"])
