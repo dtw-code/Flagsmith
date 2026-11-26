@@ -8,7 +8,7 @@ from mini1.gateway import (Gateway, GatewayError, NotAllowed, REQUIRED_TOOLS, To
                            build_allowed_tools, is_write_style)
 from mini1.transport import FixtureTransport
 
-FIX = Path(__file__).resolve().parent.parent / "fixtures"
+FIX = Path(__file__).resolve().parent.parent.parent / "fixtures" / "real"
 KEY = "SECRET-API-KEY-123"
 
 

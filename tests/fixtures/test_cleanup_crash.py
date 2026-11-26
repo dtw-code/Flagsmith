@@ -15,7 +15,7 @@ from guardian.review import run_review
 from guardian.store import audit, db
 from tests.live_helpers import make_cleanup
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 POINTS = ["find_references:after", "request_a2:after", "await_a2:before", "check_a2:after", "create_worktree:before", "create_worktree:after",
           "baseline:after", "generate_edits:before", "generate_edits:after", "verify:after", "commit:before", "commit:after",
           "request_a3:after", "await_a3:before", "check_a3:before", "check_a3:after", "push_branch:before", "push_branch:after",

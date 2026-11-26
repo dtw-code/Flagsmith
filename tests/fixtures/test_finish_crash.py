@@ -13,7 +13,7 @@ from guardian.review import run_cleanup, run_review
 from guardian.store import audit, db
 from tests.live_helpers import make_cleanup
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 POINTS = ["check_merged:after", "scan_base:after", "request_a4:after", "await_a4:before", "check_a4:after", "delete_flag:before", "delete_flag:after"]
 DECISIONS = [{"decision": "approve", "typed_phrase": "DELETE checkout_cta"}] * 2
 

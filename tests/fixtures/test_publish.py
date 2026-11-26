@@ -11,9 +11,9 @@ from guardian.channels.scripted import ScriptedChannel
 from guardian.review import run_cleanup, run_finish
 from guardian.store import audit, db
 from tests.helpers import Crash, actions
-from tests.test_cleanup import APPROVE, clean, job, status, types, verified_world
+from tests.fixtures.test_cleanup import APPROVE, clean, job, status, types, verified_world
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 DELETE = {"decision": "approve", "typed_phrase": "DELETE checkout_cta"}
 
 
@@ -335,7 +335,7 @@ def test_s14_audit_shows_evidence_to_verdict_approvals_actions_verification_pr_a
 
 # ------------------------------------------------------------------------------------ sandbox: delete the REAL throwaway flag
 def test_sandbox_delete_only_touches_mapped_guardian_demo_flags(tmp_path):
-    from tests.test_sandbox import StubServer, seeded
+    from tests.fixtures.test_sandbox import StubServer, seeded
     rt, conn, source, store, stub, smap = seeded(tmp_path)
     sent = []
 

@@ -296,3 +296,31 @@ enforces is untouched:** still exactly two files may call `mint(`, still exactly
 no wildcard, no removed assertion, no skip. It was the only test the restructure required a change
 to; the other 297 fast-gate tests passed unmodified, which is the evidence for I1's "no behaviour
 change".
+
+**D-I1-12 - The `mapping.py` / `stats.py` boundary moves to I3, not I1.** `D-I1-01` (the user's Q1
+answer) settled *how* X2 is satisfied: `stats.py` takes the evidence snapshot, the two fake backends
+are exempt. `D-I0-04` had pencilled the work into I1. Doing it in I1 means writing a mapping layer
+with **no caller**: its only consumer is `McpResultsSource`, which is built in I3, so the shape of
+the evidence snapshot would be guessed now and rewritten in I3 - two risky edits to the decision
+engine instead of one, and the first of them unverifiable because nothing reads it. The plan's own
+I1 definition does not ask for it either; it asks for one repo, one package, one lock file, the
+tests marked, and both suites green. **Resolution:** `mapping.py` and the `stats.py` signature
+change land in I3 together with the live read path and the X2 grep test, under `D-I1-01`'s rules
+unchanged. Nothing about the user's decision is altered - only when it is executed. I1 keeps
+`stats.py` byte-for-byte, which is also what makes its 52 tests meaningful as a no-behaviour-change
+check.
+
+**D-I1-13 - The tests moved into `tests/{unit,fixtures,sandbox,live}/`, and the slow files live
+under `fixtures/`.** Plan section 5 asks for those four directories and I1 asks for the tests to be
+moved into them. There is no `slow/` directory in the plan, and the slow files are fixture-world
+tests that need no credentials - they are slow, not differently-scoped - so they sit in
+`tests/fixtures/` and carry the `slow` mark. `sandbox/` and `live/` are created empty, with the
+first real occupants arriving at I4 and I6. The move re-ran the same trap as the restructure: 11 of
+the moved files computed `ROOT` as `__file__.parent.parent` and needed a third `.parent`, and
+`test_publish.py` imports fixtures from `tests.test_cleanup` and `tests.test_sandbox`, which had to
+become `tests.fixtures.*`. Mini-Graph 1's two test files came out of `_import/` as
+`tests/unit/test_mini1_gateway.py` and `tests/fixtures/test_mini1_discovery.py`, re-pointed at the
+redacted `fixtures/real/`; they pass there, which incidentally proves the I0 redaction did not
+disturb the read path. Their `master_key` fixture was ported **without** Mini-Graph 1's
+`load_dotenv('.env')` call, because rule 6 forbids this build reading `.env`; it now reads the
+environment only and skips when the variable is unset (the 2 skips in the fast gate).

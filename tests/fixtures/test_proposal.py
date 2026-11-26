@@ -271,7 +271,7 @@ def test_experiment_unreadable_at_revalidation_leaves_the_proposal_pending(tmp_p
 
 # ------------------------------------------------------------------------------------ conventions
 def test_only_the_decision_path_mints_tokens():
-    root = Path(__file__).resolve().parent.parent / "guardian"
+    root = Path(__file__).resolve().parent.parent.parent / "guardian"
     hits = {p.name for p in root.rglob("*.py") if re.search(r"\bmint\(", p.read_text(encoding="utf-8"))}
     # I1 renamed proposal_graph.py -> graphs/proposal.py. The RULE is unchanged: only
     # approvals.py and the proposal graph may call mint(). See D-I1-11.

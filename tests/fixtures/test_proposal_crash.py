@@ -13,7 +13,7 @@ from guardian.graphs.proposal import NODES
 from guardian.store import audit, db
 from tests.helpers import actions, make_runtime
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 POINTS = [f"{n}:{w}" for n in NODES for w in ("before", "after")]
 
 

@@ -14,7 +14,7 @@ from guardian.store import audit, db
 from tests.helpers import actions
 from tests.live_helpers import make_live
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 POINTS = [f"{n}:{w}" for n in NODES_LIVE for w in ("before", "after")]
 
 

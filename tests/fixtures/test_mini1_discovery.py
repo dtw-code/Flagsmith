@@ -10,7 +10,7 @@ from mini1.runtime import Holder, RunConfig
 from mini1.transport import FixtureTransport
 from mini1.gateway import ToolResult
 
-FIX = Path(__file__).resolve().parent.parent / "fixtures"
+FIX = Path(__file__).resolve().parent.parent.parent / "fixtures" / "real"
 
 
 class Variant(FixtureTransport):

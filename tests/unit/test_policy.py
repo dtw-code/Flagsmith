@@ -4,7 +4,7 @@ from pathlib import Path
 
 from guardian import policy as pol
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def base():

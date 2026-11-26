@@ -4,6 +4,28 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+# Mini-Graph 1 still lives under _import/ during I1-I2; its modules move into
+# guardian/ in I3, after which this line and _import/ both go (acceptance test X3).
+sys.path.insert(0, str(ROOT / "_import"))
+
+
+import os
+
+import pytest
+
+
+@pytest.fixture
+def master_key():
+    """The real Flagsmith master key, from the ENVIRONMENT only.
+
+    Ported from Mini-Graph 1's conftest, minus its `load_dotenv(.env)` call: the operating
+    contract (plan rule 6) says this build never reads `.env` or the keyring. Set the variable
+    in your own shell to run the canary; otherwise the tests that use it skip.
+    """
+    k = os.environ.get("FLAGSMITH_API_KEY")
+    if not k:
+        pytest.skip("FLAGSMITH_API_KEY not set (expected: this build does not read .env)")
+    return k
 
 
 def load_generator():
@@ -27,6 +49,8 @@ MARKS = {
     "unit": {
         "test_stats.py", "test_policy.py", "test_approvals.py", "test_store.py",
         "test_gateway.py", "test_sources.py", "test_b1.py",
+        # Mini-Graph 1, running against _import/ during I1-I2 (plan I1)
+        "test_mini1_gateway.py",
     },
     "fixtures": {
         "test_fixtures.py", "test_monitor.py", "test_proposal.py", "test_apply.py",
@@ -34,6 +58,7 @@ MARKS = {
         # so this needs no credentials and is not the `sandbox` mark
         "test_sandbox.py",
         "test_scenarios.py",
+        "test_mini1_discovery.py",
     },
     "slow": {
         "test_cleanup.py", "test_publish.py",

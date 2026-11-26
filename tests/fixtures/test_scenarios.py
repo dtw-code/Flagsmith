@@ -10,7 +10,7 @@ from guardian.graphs.monitor import run_monitor
 from guardian.review import run_review
 from guardian.store import db
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def test_every_scenario_is_listed_and_resolves_by_id_and_by_name():
@@ -21,7 +21,38 @@ def test_every_scenario_is_listed_and_resolves_by_id_and_by_name():
     assert scenarios.run(["list"]) == 0 and scenarios.run(["nope"]) == 2
 
 
-@pytest.mark.parametrize("sid", ["S1", "S4", "S5", "S6", "S7", "S9"])
+# The scenarios cheap enough to run in-process here. The rest need real subprocesses or git
+# worktrees and are covered only by `guardian demo run all` - see PYTEST_ONLY/RUNNER_ONLY below.
+PYTEST_ONLY = ["S1", "S4", "S5", "S6", "S7", "S9"]
+RUNNER_ONLY = {
+    "S2": "two winners: drives the full proposal graph twice",
+    "S3": "lower-better win: full proposal graph",
+    "S8": "rejections at A1/A2/A3: needs the cleanup worktree",
+    "S10": "cleanup then PR: real git worktree plus the demo app's own test run",
+    "S11": "red tests: same, with a deliberately failing build",
+    "S12": "flag deletion: full chain through finish",
+    "S13": "crash safety: kill -9 through the real command line",
+    "S14": "audit: the whole story end to end",
+}
+
+
+def test_the_pytest_subset_and_the_runner_only_set_together_cover_every_scenario():
+    """D-I1-05. This file is NOT the S1-S14 lock, although its name suggests it.
+
+    It parametrises six scenarios; the other eight run only under `guardian demo run all`.
+    That gap was invisible until I1, so this test makes it explicit: adding a scenario to
+    scenarios.SCENARIOS fails here until someone says which gate covers it.
+    """
+    covered = set(PYTEST_ONLY) | set(RUNNER_ONLY)
+    registered = set(scenarios.SCENARIOS)
+    assert covered == registered, (
+        "every scenario must be named in PYTEST_ONLY or RUNNER_ONLY. "
+        f"unlisted: {sorted(registered - covered)}; stale: {sorted(covered - registered)}"
+    )
+    assert not (set(PYTEST_ONLY) & set(RUNNER_ONLY)), "a scenario cannot be in both sets"
+
+
+@pytest.mark.parametrize("sid", PYTEST_ONLY)
 def test_fast_scenarios_pass(sid, tmp_path, monkeypatch):
     monkeypatch.setattr(scenarios, "ROOT", tmp_path)                  # keep the worlds out of the project folder
     monkeypatch.setattr(scenarios, "DEMO_ROOT", "worlds")
