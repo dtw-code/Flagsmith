@@ -158,14 +158,20 @@ Phase 2b — run **per file**, because a whole-suite run exceeded 10 minutes. **
 | `test_apply` | 21 | 10.1 s | B |
 | `test_proposal` | 29 | 12.3 s | B |
 | `test_sandbox` | 10 | 3.7 s | B |
+| `test_scenarios` | 12 | 28.2 s | C* |
 | `test_finish_crash` | 7 | 56.9 s | C |
-| `test_cleanup` | 32 | **135.8 s** | C |
-| `test_publish` | see I0 addendum | >110 s | C |
-| `test_apply_crash` | see I0 addendum | >110 s | C |
-| `test_cleanup_crash` | see I0 addendum | >110 s | C |
-| `test_scenarios` | see I0 addendum | not measured in the first pass | C |
+| `test_apply_crash` | 22 | 121.9 s | C |
+| `test_cleanup` | 32 | 135.8 s | C |
+| `test_publish` | 25 | 229.5 s | C |
+| `test_cleanup_crash` | 22 | **375.7 s** | C |
 
-**Tier A+B total: 286 tests in ~45 s.** That is the affordable per-commit lock (D-I0-07).
+**Whole suite: 406 tests, 0 failures, ~16.5 min.** Tier A+B is 286 tests in ~45 s — the affordable
+per-commit lock (`D-I0-07`, `D-I1-03`). Tier C is 120 tests in ~948 s.
+
+\* `test_scenarios` is cheap only because it does **not** run S1–S14: it asserts all 14 are
+registered but parametrises six (S1, S4, S5, S6, S7, S9). The other eight run only under
+`guardian demo run all`, which no pytest file calls — so the per-milestone gate must invoke the
+runner explicitly (`D-I1-05`).
 
 **Diagnosis of the slowness: nothing is broken.** `test_cleanup` passes 32/32; it costs 136 s
 because each test creates a real git worktree and runs the demo app's own `pytest` as a baseline

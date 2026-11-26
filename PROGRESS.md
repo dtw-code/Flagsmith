@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I0 complete** · 2026-11-26 · commit `a24addd`
+Last updated: **I0 complete, Q1–Q4 answered** · 2026-11-26
 
 ---
 
@@ -55,8 +55,8 @@ one from the single merged lock file.
 
 | I | Goal | Checkpoint | State |
 | --- | --- | --- | --- |
-| **I0** | Inventory and freeze both repos | **Yes** | **DONE** `a24addd` — awaiting answers to Q1–Q4 |
-| I1 | One repo, one package, both suites green, no behaviour change | no | **NEXT** — blocked on Q3 |
+| **I0** | Inventory and freeze both repos | **Yes** | **DONE** — Q1–Q4 answered (`D-I1-01..04`); awaiting an explicit "continue" |
+| I1 | One repo, one package, both suites green, no behaviour change | no | **NEXT** — unblocked |
 | I2 | Setup wizard, credential broker, merged `doctor` | **Yes** | not started |
 | I3 | Live read path and `guardian report` | **Yes** | not started |
 | I4 | Live spikes on a real seeded experiment | **Yes** | not started |
@@ -71,11 +71,18 @@ one from the single merged lock file.
 
 ## 5. Resume point — what to do next
 
-**I0 is at a human checkpoint and is not yet released.** Before any I1 work:
+**I0 is complete and Q1–Q4 are answered (`D-I1-01..04`). Nothing blocks I1 except the explicit
+"continue"** that the plan requires at a human checkpoint. Plan §11 Q1–Q7 stay open until the I2
+checkpoint, where `guardian setup` needs them.
 
-1. The user must answer `checkpoints/I0.md` Q1–Q4. **Q3 blocks I1**, because I1's first act is to
-   stand up the test gate, and Q3 decides what that gate runs.
-2. Record each answer as a new `D-I1-nn` entry in `DECISIONS.md`.
+The four answers, because I1 depends on all of them:
+
+| | Decision |
+| --- | --- |
+| **X2** | Satisfy it at `stats.py`'s boundary (it takes the evidence snapshot); `flagstore.py` and `sandbox.py` are **exempt**, and the exclusion list is asserted in the test (`D-I1-01`) |
+| **Tier C** | Deferred — I9 (cleanup, git, coder, flagscan), I10 (github, finish), I12 (chaos). I1 moves tier A+B only (`D-I1-02`) |
+| **Lock** | `pytest -m "unit or fixtures"` per commit; slow tier **plus `guardian demo run all`** per milestone (`D-I1-03`) |
+| **meta.json** | Import with `fs_test_FAKE_0000`; I2 canary scans for the real value (`D-I1-04`) |
 
 **Then I1, in this order:**
 
@@ -90,8 +97,11 @@ one from the single merged lock file.
    end of I3** (plan §4) — it is an acceptance test (X3).
 4. Introduce `guardian/mapping.py` and move raw-key reads behind it (`D-I0-04`, subject to Q1).
 5. Re-point the Mini-Graph 1 tests, add the pytest marks (`unit`, `fixtures`, `sandbox`, `live`,
-   plus `slow` per `D-I0-07`).
-6. **DoD:** `pytest -m "unit or fixtures"` green; S1–S14 pass; the regression lock starts here.
+   plus `slow` per `D-I1-03`).
+6. Add the test that keeps `D-I1-05` honest: assert the parametrised scenario list equals the
+   registered one, or name the excluded scenarios and why.
+7. **DoD:** `pytest -m "unit or fixtures"` green; `guardian demo run all` green for S1–S14; the
+   regression lock starts here.
 
 ## 6. Facts that cost real time to establish — do not re-measure
 
@@ -105,9 +115,13 @@ one from the single merged lock file.
   | --- | --- | --- | --- |
   | A — stats 52, policy 17, approvals 12, store 20, gateway 40, sources 16, b1 9 | 7 | 166 | ~7 s |
   | B — fixtures 23, monitor 37, apply 21, proposal 29, sandbox 10 | 5 | 120 | ~38 s |
-  | C — cleanup 32 (136 s), publish 25 (229 s), apply_crash 22 (122 s), finish_crash 7 (57 s), cleanup_crash ?, scenarios ? | 6 | 100+ | >10 min |
+  | C — cleanup_crash 22 (376 s), publish 25 (229 s), cleanup 32 (136 s), apply_crash 22 (122 s), finish_crash 7 (57 s), scenarios 12 (28 s) | 6 | 120 | ~948 s |
 
-  **A whole-suite run exceeds 10 minutes — run per file or per mark, never bare `pytest`.**
+  **Whole suite: 406 tests, 0 failures, ~16.5 min. Run per mark, never bare `pytest`.**
+- **`test_scenarios` does not cover S1–S14** despite its name and its 28 s. It asserts all 14 are
+  registered but parametrises six (S1, S4, S5, S6, S7, S9); the other eight run only under
+  `guardian demo run all`, which no pytest file calls (`D-I1-05`). The milestone gate must call the
+  runner itself.
 - **Phase 2b's layout is flat**, not the plan's §5 nested layout. There is no `mapping.py`,
   `models.py`, `llm.py` or `graphs/` package to copy (`V1`).
 - **Raw Flagsmith field names are in 14 Phase 2b modules** (~76 uses), `stats.py` among them with

@@ -82,6 +82,57 @@ numbers in INTEGRATION_MAP §4 are therefore a true "before" baseline.
 
 ---
 
+## D-I1: answers given by the user at the I0 checkpoint (2026-11-26)
+
+These four were asked as Q1-Q4 in `checkpoints/I0.md` and answered by the user. They are binding
+from I1 on; where one relaxes a rule of the Integrated Build Plan, that is noted.
+
+**D-I1-01 - X2 is satisfied at the boundary; the fake backends are exempt.** (answers Q1,
+confirms `D-I0-04`) `stats.py` is changed to take the evidence snapshot instead of reading raw
+Flagsmith keys itself: a signature change at its boundary, with its verdict logic untouched and its
+52 tests kept green. `adapters/flagstore.py` (21 raw keys) and `adapters/sandbox.py` (8) are
+**exempt** from X2, because they deliberately imitate real Flagsmith payloads - they model the
+server, not our evidence - so routing them through `mapping.py` would add a translation layer with
+no safety gain. The X2 grep test therefore excludes `mapping.py`, `fixtures/`, `adapters/flagstore.py`
+and `adapters/sandbox.py`, and that exclusion list is asserted in the test so it cannot grow quietly.
+*Plan deviation: §9 X2 is narrowed from "no raw field name outside `mapping.py`" to "...outside
+`mapping.py` and the two fake backends".*
+
+**D-I1-02 - Tier C is imported at the milestone that needs it.** (answers Q2, confirms `D-I0-08`)
+`cleanup.py`, `cleanup_graph.py`, `flagscan.py`, `coder.py` and `adapters/git.py` arrive in **I9**;
+`adapters/github.py` and `finish_graph.py` in **I10**; `chaos.py` in **I12**. They stay in the
+frozen sub-project until then. I1 therefore restructures the ~4,900 lines of tier A+B. Nothing is
+deleted, and `INTEGRATION_MAP.md` §2.2 keeps the verb `defer` against each one.
+*Plan deviation: §4's reuse map implies one move; it becomes four, by milestone.*
+
+**D-I1-03 - The regression lock is two gates, not one.** (answers Q3, confirms `D-I0-07`)
+
+- **Per commit:** `pytest -m "unit or fixtures"` - tier A+B, 286 tests, ~45 s, plus the
+  Mini-Graph 1 offline tests once re-pointed in I1. Red blocks the commit.
+- **Per milestone, before the checkpoint:** add the slow git/subprocess tier **and** `guardian demo
+  run all` for S1-S14 in full. Red blocks the milestone.
+
+*Plan deviation: rule 7 asks for S1-S14 green after every commit; measured at I0 that tier costs
+~16 min, so it moves to the milestone gate. The intent - no silent regression reaches a checkpoint -
+is preserved.*
+
+**D-I1-04 - `fixtures/meta.json` is imported with a fake key.** (answers Q4, confirms `D-I0-02`)
+The real environment client api_key is replaced with `fs_test_FAKE_0000` on import. The I2
+secret-canary test scans the SQLite store, the checkpoint DB, logs, `out/`, fixtures, git objects
+and PR bodies for the real value, and any hit fails the build. The real key reaches the system only
+through `guardian setup`, which the user runs in their own terminal.
+
+**D-I1-05 - `test_scenarios.py` does not actually cover S1-S14, so the milestone gate must run the
+runner.** Found while closing I0: `tests/test_scenarios.py` asserts all 14 scenarios are
+*registered*, but parametrises only **6** of them (S1, S4, S5, S6, S7, S9) as "fast scenarios" -
+which is why it finishes in 28 s. S2, S3, S8, S10, S11, S12, S13 and S14 are exercised only by
+`guardian demo run all`, which no pytest file invokes. Consequence: the per-milestone gate in
+`D-I1-03` must call `guardian demo run all` explicitly; running the pytest suite alone would leave
+8 of the 14 lock scenarios unchecked. A test that asserts the parametrised list equals the
+registered list (or explicitly names the excluded ones and why) is added in I1.
+
+---
+
 ## D-M1: Mini-Graph 1 (verbatim, renumbered D-M1-01..07)
 
 1. **Transport/client:** official `mcp` SDK 2.3.0, Streamable HTTP (`streamable_http_client` + `create_mcp_http_client(headers=...)`). Run in a private asyncio thread behind a sync gateway.
