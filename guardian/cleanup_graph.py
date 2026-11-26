@@ -34,6 +34,11 @@ from .store import audit, db
 NODES = ("load_job", "find_references", "request_a2", "await_a2", "check_a2", "create_worktree", "baseline", "generate_edits",
          "verify", "commit", "request_a3", "await_a3", "check_a3", "push_branch", "open_pr", "verify_pr")
 MAX_ATTEMPTS = 3
+
+
+class ArtefactsLost(Exception):
+    """A cleanup job's verification artefacts are gone and the audit trail cannot supply them."""
+
 # The gateway makes a step idempotent by "proposal_id:step_no", and the rollout (A1) already used steps 1..n. Each gate therefore gets
 # its own step numbers, so a later gate can never be mistaken for a step that already ran.
 A2_STEPS = (101, 102)
@@ -449,6 +454,32 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         return {}
 
     # ------------------------------------------------------------------------------------------ C7: local commit (A2 step 2)
+    def _only_the_edits(job: dict, pid: str, run_id: str) -> list[str]:
+        """A baseline or verification run writes into the working copy - `__pycache__`, caches, coverage files - and the
+        approved commit step stages everything in it. Those byproducts would then ride into the commit and reach the
+        pull request, which is how a tracked .pyc got into PR 1 (`D-I10-03`). The person approved the coder's edits and
+        nothing else, so every other change in the working copy is put back first: tracked files are restored, untracked
+        ones removed. The commit step itself is unchanged, so the A2 plan hash still matches the approved one."""
+        wanted = {r[0] for r in conn.execute("SELECT path FROM file_edits WHERE job_id=?", (job["job_id"],))}
+        wt = job["worktree_path"]
+        # Plain path lists, never `status --porcelain`: its two status columns are followed by the path, and the leading
+        # space of an unstaged change is lost to the strip in `git.run`, which silently truncated the first path.
+        restored = sorted(p for p in git.run(["diff", "--name-only", "HEAD"], wt).splitlines() if p and p not in wanted)
+        untracked = sorted(p for p in git.run(["ls-files", "--others", "--exclude-standard"], wt).splitlines()
+                           if p and p not in wanted)
+        for path in restored:
+            git.run(["checkout", "HEAD", "--", path], wt)
+        removed = []
+        for path in untracked:
+            f = Path(wt, path)
+            if f.is_file():
+                f.unlink()
+                removed.append(path)
+        if restored or removed:
+            audit.append(conn, "BYPRODUCTS_DISCARDED", "system", run_id=run_id, proposal_id=pid, node="commit",
+                         payload={"restored": restored, "removed": removed, "committed_paths": sorted(wanted)})
+        return restored + removed
+
     def commit(state: CleanupState) -> dict:
         pid, run_id = state["proposal_id"], state["run_id"]
         row, job = prow(pid), jrow(pid)
@@ -456,6 +487,10 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         token = token_for(pid, "A2", plan, refs_hash(job["job_id"]))
         if token is None:
             return {"outcome": "approval_expired", "reason": "the A2 approval is older than approval_ttl_minutes; the verified working copy is kept"}
+        try:
+            _only_the_edits(job, pid, run_id)
+        except git.GitError as e:
+            return fail(pid, run_id, "commit", "commit_failed", f"could not clear verification byproducts: {e}"[:300])
         try:
             res = _write(pid, run_id, plan, A2_STEPS[1], token, job)
         except (Refused, GatewayError) as e:
@@ -466,14 +501,54 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         return {}
 
     # ------------------------------------------------------------------------------------------ C8: gate A3 (PR approval shows the diff)
+    def _artefacts(pid: str, job: dict) -> tuple[dict, dict, list[dict]]:
+        """The verification numbers and residual mentions the PR body quotes. They are files beside the worktree, so a
+        cleared `cleanup_dir` used to wedge an approved job at this gate with a FileNotFoundError even though the branch,
+        the commit and the audit trail were all intact (`D-I10-02`). Recover instead: the numbers come from the
+        hash-chained audit events that recorded them, and the residual mentions are re-measured from the committed tree.
+        Refuses when neither disk nor the audit trail has them, rather than quoting numbers nobody measured."""
+        d = jdir(job)
+
+        def disk(name: str):
+            f = d / name
+            return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
+
+        def event(kind: str):
+            r = conn.execute("SELECT payload_json FROM audit_events WHERE proposal_id=? AND event_type=? "
+                             "ORDER BY event_id DESC LIMIT 1", (pid, kind)).fetchone()
+            return json.loads(r[0]) if r else None
+
+        base, after, residual = disk("baseline.json"), disk("after.json"), disk("residual.json")
+        recovered = []
+        if base is None:
+            e = event("BASELINE_DONE")
+            if e is None:
+                raise ArtefactsLost("the baseline numbers are on neither disk nor the audit trail")
+            base = {"lint": {"rc": e["lint"]}, "build": {"rc": e["build"]},
+                    "test": {"rc": e["test"], "passed": e["tests_passed"], "failed": e["tests_failed"]}}
+            recovered.append("baseline")
+        if after is None:
+            e = event("VERIFICATION_DONE")
+            if e is None:
+                raise ArtefactsLost("the verification numbers are on neither disk nor the audit trail")
+            after = {"test": {"passed": e["tests_passed"], "failed": e["tests_failed"]}}
+            recovered.append("after")
+        if residual is None:                                    # re-measured, not reconstructed: the commit is the truth
+            cfg = cfg_for(job["worktree_path"])
+            files = cl.filter_tree(git.read_tree_at(job["worktree_path"], "HEAD"), cfg)
+            residual = [r for r in cl.find_references(files, prow(pid)["feature_name"]) if r["kind"] != "code"]
+            recovered.append("residual")
+        if recovered:
+            _audit_once(conn, "ARTEFACTS_RECOVERED", pid, ",".join(recovered), "system",
+                        {"recovered": recovered, "cleanup_dir": str(d), "residual_mentions": len(residual)}, node="request_a3")
+        return base, after, residual
+
     def _pr(pid: str):
         row, job = prow(pid), jrow(pid)
         wt = job["worktree_path"]
         head = git.head_sha(wt)
         diff = git.diff(wt, job["base_sha"]) + "\n"
-        residual = json.loads((jdir(job) / "residual.json").read_text(encoding="utf-8")) if (jdir(job) / "residual.json").exists() else []
-        after = json.loads((jdir(job) / "after.json").read_text(encoding="utf-8"))
-        base = json.loads((jdir(job) / "baseline.json").read_text(encoding="utf-8"))
+        base, after, residual = _artefacts(pid, job)
         title = f"Remove flag {row['feature_name']} (rolled out: {job['retained_variation']})"
         res_lines = [f"- {r['path']}:{r['line']}" for r in residual] or ["- none"]
         body = "\n".join([
@@ -495,7 +570,10 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
             return {"outcome": "github_not_configured", "reason": "set GITHUB_REPO and GITHUB_TOKEN (or GITHUB_MODE=fake) before asking for a PR approval"}
         if prow(pid)["status"] == "CLEANUP_RUNNING":
             db.transition(conn, pid, "PR_PENDING_APPROVAL", actor="system", node="request_a3", run_id=run_id, payload={"job_id": f"job_{pid}"})
-        row, job, head, diff, residual, after, base, title, plan = _pr(pid)
+        try:
+            row, job, head, diff, residual, after, base, title, plan = _pr(pid)
+        except ArtefactsLost as e:
+            return {"outcome": "artefacts_lost", "reason": f"cannot show what was verified, so nobody is asked to approve a push: {e}"}
         dhash = cl.diff_hash(diff)
         lines = [f"Cleanup of {row['feature_name']} is committed locally on branch {job['branch']} (head {head[:10]}). Nothing has been pushed.",
                  f"Lint, build and tests pass against the baseline: {after['test'].get('passed')} tests passed "

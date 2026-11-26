@@ -55,6 +55,8 @@ completed_steps:
 - summary
 - llm
 - summary
+- github
+- summary
 skipped_steps:
 - flagsmith_key
 - targets
@@ -76,3 +78,4 @@ skipped_steps:
 - client_key
 - targets
 - client_key
+- target_repo

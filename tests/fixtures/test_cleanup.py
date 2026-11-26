@@ -357,3 +357,57 @@ def test_a_failed_cleanup_can_be_retried_and_a_failed_rollout_cannot(tmp_path):
     assert status(conn, pid) != "CLEANUP_FAILED", "the retry got past the stage that failed"
     with pytest.raises(InvalidTransition):
         db.transition(conn, pid, "CLEANUP_FAILED", actor="t", node="t")      # not from here
+
+
+# ------------------------------------------------------------------------------------ I10: what reaches the commit, and surviving lost artefacts
+class DirtyCoder(ScriptedCoder):
+    """Stands in for a verification run that writes into the working copy: the canned edits, plus byproducts."""
+
+    def __init__(self, worktree):
+        super().__init__()
+        self.wt = Path(worktree)
+
+    def edits(self, job, files, feedback):
+        out = super().edits(job, files, feedback)
+        (self.wt / "junk.log").write_text("left behind by a test run\n", encoding="utf-8")
+        with (self.wt / "pytest.ini").open("a", encoding="utf-8") as f:
+            f.write("# touched by a test run\n")
+        return out
+
+
+def test_the_commit_holds_the_approved_edits_only_not_test_byproducts(tmp_path):
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.coder = DirtyCoder(Path(rt.worktree_root) / f"job_{pid}")
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    assert clean(rt, pid, tmp_path)["outcome"] == "pr_raised"
+    j = job(conn, pid)
+    wt = Path(j["worktree_path"])
+    edited = sorted(r[0] for r in conn.execute("SELECT path FROM file_edits WHERE job_id=?", (j["job_id"],)))
+    in_commit = sorted(git.run(["diff", "--name-only", j["base_sha"], "HEAD"], wt).splitlines())
+    assert in_commit == edited, in_commit
+    assert "junk.log" not in in_commit and "pytest.ini" not in in_commit
+    assert not (wt / "junk.log").exists()                                    # removed, not merely left unstaged
+    assert "# touched by a test run" not in (wt / "pytest.ini").read_text(encoding="utf-8")
+    dropped = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "BYPRODUCTS_DISCARDED"][0]
+    assert dropped["removed"] == ["junk.log"] and dropped["restored"] == ["pytest.ini"]
+    assert git.is_clean(wt)
+
+
+def test_a_lost_cleanup_dir_does_not_wedge_an_approved_job_at_a3(tmp_path):
+    """The artefacts are files, not rows: losing them must not strand a verified commit. The recovered numbers have to
+    rebuild the SAME plan, or the A3 approval would no longer bind what was shown."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([APPROVE])                                  # A2 only: A3 is asked and aborts
+    assert clean(rt, pid, tmp_path)["outcome"] == "aborted"
+    assert status(conn, pid) == "PR_PENDING_APPROVAL"
+    asked = rt.channel.requests[-1]
+    d = Path(rt.cleanup_dir) / job(conn, pid)["job_id"]
+    for f in d.iterdir():
+        f.unlink()
+    rt.channel = ScriptedChannel([APPROVE])
+    assert clean(rt, pid, tmp_path)["outcome"] == "pr_raised"
+    assert status(conn, pid) == "PR_RAISED"
+    again = rt.channel.requests[-1] if rt.channel.requests else asked
+    assert again["plan_hashes"] == asked["plan_hashes"] and again["evidence_hash"] == asked["evidence_hash"]
+    rec = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "ARTEFACTS_RECOVERED"]
+    assert rec and sorted(rec[0]["recovered"]) == ["after", "baseline", "residual"]
