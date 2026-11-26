@@ -21,6 +21,13 @@ Last updated: **I1 complete** · 2026-11-26
 Do **not** re-read the two sub-project folders wholesale. `INTEGRATION_MAP.md` already records
 every file, its verb and its target.
 
+## 1b. How much to write (user instruction, 2026-11-26)
+
+Docs only as far as the next milestone needs to resume. `checkpoints/Ix.md` short — built, gate
+numbers, blockers, open questions. `DECISIONS.md` — the ruling plus its reason in a sentence or
+two. No deviation tables, no prose retelling what the diff shows. This file stays; it is the
+resume point. At a human checkpoint still say plainly what is not done or not verified.
+
 ## 2. Where things are
 
 ```

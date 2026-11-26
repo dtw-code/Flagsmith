@@ -356,3 +356,9 @@ exercised end to end by `demo run all`, where S10-S13 (cleanup, red tests, flag 
 crash safety) all passed **after** the restructure. The last full slow-tier green was 126 passed at
 `-n 4 --dist loadfile` before the restructure. That gap is recorded in `checkpoints/I1.md` rather
 than papered over, and the tier runs at the I2 checkpoint, which is the next one.
+
+**D-I1-15 - Docs stay terse.** User instruction: too much budget was going into the I0/I1 write-ups
+instead of code. Write only what the next milestone needs to resume - short checkpoint files,
+one-or-two-sentence decisions, no deviation tables or prose retelling of the diff. Plan rules 9 and
+10 still hold; this narrows how much goes in them. Anything not done or not verified is still stated
+plainly at a human checkpoint.
