@@ -12,7 +12,7 @@ from . import doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOCK_FILE = ".guardian/fixture_clock.json"
-USAGE = ("usage: guardian sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live|--replay] | inbox [--live|--replay] | review <proposal_id> [--live|--replay] | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
+USAGE = ("usage: guardian sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | refresh [<experiment id>...] [--environment N] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live|--replay] | inbox [--live|--replay] | review <proposal_id> [--live|--replay] | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
          "flags stale [--repo PATH] | audit show --proposal <id> | --experiment <id> | audit verify | fixtures advance|reset")
 
 
@@ -273,6 +273,57 @@ def _watch(a: list[str]) -> int:
     return 0
 
 
+def _refresh(a: list[str]) -> int:
+    """Ask Flagsmith to recompute an experiment's results from the warehouse, so a verdict is not DATA_UNTRUSTED
+    on `stale_results` while events are in fact arriving (I8). Changes nothing that is served."""
+    from .gateway.mcp_client import McpTransport, TransportError
+    from .policy import load as load_policy
+    from .refresh import RefreshRefused, request_recompute
+    from .setup.broker import Broker, MissingSecret, is_interactive
+    from .setup.config import load as load_config
+    from .setup.store import SecretStore
+    from .sources.mcp import McpResultsSource
+    from .store import db as dbmod
+
+    cfg, policy = load_config(root=ROOT), load_policy(ROOT / "policy.yaml")
+    env_id = int(_arg(a, "--environment") or 0) or (cfg.flagsmith.sandbox_environment.id or 0)
+    wanted = [int(x) for x in a[1:] if x.isdigit()]
+    broker = Broker(store=SecretStore(path=ROOT / ".env"), interactive=is_interactive())
+    try:
+        key = broker.require("FLAGSMITH_API_KEY", "request a results recompute")
+    except MissingSecret as e:
+        print(e)
+        return 2
+    try:
+        transport = McpTransport(os.environ.get("FLAGSMITH_MCP_URL", "") or cfg.flagsmith.mcp_url, key)
+    except TransportError as e:
+        print(f"could not reach the MCP server: {e}  (a timeout is not a finding - re-run)")
+        return 1
+    try:
+        src = McpResultsSource(transport=transport, project_id=cfg.flagsmith.project_id)
+        env = next((e for e in src.environments() if e.id == env_id), None)
+        if env is None or not env.api_key:
+            print(f"environment {env_id} was not found in project {cfg.flagsmith.project_id}")
+            return 1
+        ids = wanted or [int(s.experiment_id) for s in src.discover_experiments(environment_id=env_id)]
+        if not ids:
+            print("no experiments to refresh")
+            return 1
+        try:
+            rep = request_recompute(api_base=cfg.flagsmith.api_url, api_key=key, environment_key=env.api_key,
+                                    environment_id=env_id, experiment_ids=ids,
+                                    allowed_environments=tuple(policy.allowed_environments),
+                                    conn=dbmod.open_db(os.environ.get("GUARDIAN_DB_PATH") or ".guardian/live.db"),
+                                    kill_switch=Path(policy.kill_switch_file))
+        except RefreshRefused as e:
+            print(f"refused: {e}")
+            return 2
+    finally:
+        transport.close()
+    print(rep.render())
+    return 0 if rep.ok else 1
+
+
 def _review(a: list[str]) -> int:
     from . import app
     from .review import run_review
@@ -456,6 +507,8 @@ def main(argv: list[str] | None = None) -> int:
         return _watch(a)
     if cmd == "setup":
         return _setup(a)
+    if cmd == "refresh":
+        return _refresh(a)
     if cmd == "report":
         return _report(a)
     if cmd == "sim":

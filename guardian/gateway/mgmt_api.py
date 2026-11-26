@@ -16,6 +16,11 @@ ROUTES = {
     # contain: body needs ALL of enabled, feature_state_value, multivariate_feature_state_values (400 otherwise)
     "experiment_rollout":  ("PATCH",  "/environments/{environment_api_key}/experiments/{experiment_id}/rollout/", True),
     "feature_delete":      ("DELETE", "/projects/{project_pk}/features/{id}/", True),
+    # Recompute the experiment's results/exposures from the warehouse. Answered 202 live (I8). These change nothing
+    # that is served, so they are NOT in the gateway's WRITE_REGISTRY and can never be a plan step; `guardian refresh`
+    # calls them directly (`D-I8-09`).
+    "results_refresh":     ("POST",   "/environments/{environment_api_key}/experiments/{experiment_id}/results/refresh/", True),
+    "exposures_refresh":   ("POST",   "/environments/{environment_api_key}/experiments/{experiment_id}/exposures/refresh/", True),
 }
 
 # Only these may ever be called by the gateway's management adapter.

@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I8 built, BLOCKED on event storage** · 2026-11-26
+Last updated: **I8 unblocked; one irreversible step is the person's** · 2026-11-26
 
 ---
 
@@ -90,7 +90,7 @@ nothing** — the contended resource is process creation, which is the very thin
 | **I5** | Verdicts on live data, thresholds approved | **Yes** | **DONE** - thresholds approved, `verdicts --live` built |
 | I6 | Monitor graph live, read-only soak | no | **DONE** - 7-cycle soak clean, `watch --live` |
 | I7 | Proposal graph to the gate on live evidence, dry run | **Yes** | **BUILT, awaiting your checkpoint** (replay of 661, `D-I7-01`) |
-| I8 | Real end experiment and traffic shift in the sandbox | **Yes** | **BUILT + verified against a stub; NO live write made** - blocked on event storage (`D-I8-08`) |
+| I8 | Real end experiment and traffic shift in the sandbox | **Yes** | **BUILT + verified against a stub. Live proposal `prop_1355fb3f53ee` is waiting; the irreversible `END 661` is the person's** |
 | I9 | Cleanup on the real target repo, no push | **Yes** | not started |
 | I10 | Real PR, `guardian finish`, flag deletion | **Yes** | not started |
 | I11 | Web channel, optional Slack channel | no | not started |
@@ -98,12 +98,15 @@ nothing** — the contended resource is process creation, which is the very thin
 
 ## 5. Resume point — what to do next
 
-**I8's code is built, tested and committed; no live write has been made. Read `checkpoints/I8.md` first.**
+**I8's code is built, tested and committed. No live write has been made: the typed `END 661` is the person's.
+Read `checkpoints/I8.md` first.**
 
-The one blocker: event storage is off on Development, so every live experiment reads DATA_UNTRUSTED on
-`stale_results` and `revalidate_before_apply` voids any live apply before it writes (`D-I8-08`). Either the person
-enables event storage and re-runs `guardian sim --send`, or I8 stops where it is and I9 begins. The live write path
-itself is proven against a stub server and the instance's own OpenAPI document. Ignore the I6-era text below. I6: `guardian watch --live` is read-only and ends with a soak check; event storage is OFF on Development (`D-I6-03`), so every live experiment reads DATA_UNTRUSTED and no live proposal exists yet - see `checkpoints/I6.md`. Say "continue to I7" and ignore the I6 section below. A new session needs
+`stale_results` is solved: results only carry an `as_of` from the last recompute, and the instance has verified
+routes to ask for one. `guardian refresh [ids]` does it (202 live; 429 is a ~120 s per-experiment cooldown, not a
+failure). Events were never missing - a warehouse connection holds 15,920 of them from the person's own testing app
+(`D-I8-09`, `D-I8-10`). **661 reads live SEVERE_HARM and a rollback proposal `prop_1355fb3f53ee` is waiting.**
+Refresh before any live review: evidence goes stale in 30 minutes and `apply_plan` re-checks before writing.
+Ignore the I6-era text below. I6: `guardian watch --live` is read-only and ends with a soak check; event storage is OFF on Development (`D-I6-03`), so every live experiment reads DATA_UNTRUSTED and no live proposal exists yet - see `checkpoints/I6.md`. Say "continue to I7" and ignore the I6 section below. A new session needs
 nothing beyond this file: no extra context, no pasted output, no re-reading the sub-projects. Say
 "continue to I6" and follow §1's read-this-much rule.
 

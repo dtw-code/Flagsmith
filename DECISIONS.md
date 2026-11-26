@@ -762,3 +762,20 @@ DATA_UNTRUSTED on `stale_results`: event storage is off on Development (`D-I6-03
 `revalidate_before_apply: true` a live apply therefore ends `voided_before_apply` and writes nothing - the machinery
 working as designed. Raising `max_results_age_minutes` would weaken a real safety property (`D-I5-04`), so the only
 honest unblock is the person enabling event storage and re-running `guardian sim --send`.
+
+`D-I8-09` **`guardian refresh` - the real answer to `stale_results`.** Results only carry an `as_of` from the last
+recompute, and the instance has verified routes to request one (202 live). So the fix was never to weaken
+`max_results_age_minutes` (`D-I5-04`) but to ask for the recompute. It changes nothing any identity is served and no
+experiment or flag configuration, so it needs no approval token, is allowed in `dry_run`, and is deliberately **not**
+in the gateway's `WRITE_REGISTRY` - asserted, so it can never be smuggled into an approved plan. It is still audited,
+logged, environment-guarded and stopped by the kill switch, and the body is always `{}`: the route declares a required
+`Experiment` body and a populated one could overwrite the experiment. 429 is a cooldown, not a failure.
+The monitor never calls it, so a soak stays read-only; `soak.check` allows the two refresh tools by name and is now
+scoped to its own run, since the live database outlives one soak.
+
+`D-I8-10` **`guardian sim --send` stays broken and is no longer needed.** `POST /api/v1/events/` answers
+`404 "This environment does not store events in Flagsmith"` because this environment's events live in a warehouse
+connection; the person's own testing app feeds it through the SDK (`enable_events=True`, `track_event`), 15,920 events
+and counting. Re-pointing the simulator at the SDK's ingestion path would be new unverified work for no benefit now
+that real traffic exists. `guardian sim --probe` and `--list-metrics` are unaffected. Revisit only if the demo ever
+needs synthetic traffic again.

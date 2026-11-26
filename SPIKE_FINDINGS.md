@@ -287,3 +287,37 @@ B1's earlier note that overrides are "not listable through MCP" was about **iden
   for this key). Identity evaluation still counts as the exposure. Fix lives in the Flagsmith UI, not here.
 - Experiment 661's arm has variation key `Variant_1` and string value `high_failure`; `guardian sim` prints
   the string value, the verdict table the key. Same arm. `--rate` takes the string value.
+
+## I8 - the recompute route, and the first live 429
+
+**Results do not refresh by themselves; there is a verified route to ask.** This is what `stale_results` was really
+about. Both answered live on Development:
+
+- `POST /api/v1/environments/{environment_api_key}/experiments/{experiment_id}/results/refresh/` -> **202**, empty body
+- `POST /api/v1/environments/{environment_api_key}/experiments/{experiment_id}/exposures/refresh/` -> **202**
+
+Auth `Authorization: Api-Key <master key>`. Send **`{}`**: the OpenAPI document declares a required `Experiment`
+request body, and a populated one could overwrite the experiment's own configuration. An empty body is accepted.
+Effect measured on 661: `as_of` moved `2026-11-26T13:59:00Z` -> `17:02:34Z` within seconds, and metric 381's counts
+rose from 236/254 to 242/260, so the recompute really does pick up newly arrived events.
+
+**First 429 ever observed in this project** (PROGRESS asked for its shape):
+
+```
+429 {"detail":"A refresh was requested recently. Try again later. Expected available in 102 seconds."}
+```
+
+Per experiment, roughly a 120 s cooldown, and the remaining seconds are in the message. It means a recompute is
+already under way, which is what the caller wanted, so `guardian refresh` treats it as a note and still exits 0.
+
+**Events reach Flagsmith through a warehouse connection, not `POST /api/v1/events/`.** Read-only:
+
+- `GET /api/v1/environments/{environment_api_key}/warehouse-connections/` -> connection **11165**,
+  `warehouse_type: "flagsmith"`, `status: "connected"`, `total_events_received: 15920`, `unique_events_count: 6`.
+- `GET .../warehouse-connections/{connection_id}/events/` -> the distinct event names in the warehouse:
+  `$flag_exposure`, `payment_failure`, `retry_clicked`, `payment_success`, `parity_payment_success`, `refund_requested`.
+
+So `payment_failure` (661's metric) is arriving, from the person's own testing app through the SDK
+(`Flagsmith(enable_events=True)`, `track_event`). `POST /api/v1/events/` still answers
+`404 "This environment does not store events in Flagsmith."`, so **`guardian sim --send` remains the one broken
+path** (`D-I8-10`) - and it is no longer needed, because the app supplies real traffic.

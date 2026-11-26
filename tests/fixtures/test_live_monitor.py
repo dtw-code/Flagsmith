@@ -100,3 +100,24 @@ def test_an_unknown_mode_is_refused(monkeypatch, tmp_path):
     monkeypatch.setenv("GUARDIAN_DB_PATH", str(tmp_path / "x.db"))
     with pytest.raises(app.NotWired, match="dry_run or live"):
         app.build_runtime()
+
+
+def test_a_results_refresh_does_not_make_a_soak_a_writing_run(tmp_path):
+    """`guardian refresh` logs into the same live database. It recomputes analytics and changes nothing served
+    (`D-I8-09`), so it must be a note, while a real write still fails the check."""
+    rt, conn, _ = _runtime(tmp_path, cycles=1)
+    state = run_monitor(rt)
+    db.log_action(conn, proposal_id=None, step_no=None, actor="system", tool="mgmt:results_refresh", target="661",
+                  args_redacted={}, idempotency_key="refresh:1", status="SUCCEEDED", dry_run=False)
+    rep = soak.check(conn, state["run_id"])
+    assert rep.ok, rep.render()
+    assert any("recompute only" in n for n in rep.notes)
+
+
+def test_the_soak_check_only_judges_its_own_run(tmp_path):
+    """The live database outlives one soak: an earlier command's write is not this run's doing."""
+    rt, conn, _ = _runtime(tmp_path, cycles=1)
+    db.log_action(conn, proposal_id=None, step_no=None, actor="system", tool="experiment_complete", target=None,
+                  args_redacted={}, idempotency_key="old", status="SUCCEEDED", dry_run=False)
+    state = run_monitor(rt)
+    assert soak.check(conn, state["run_id"]).ok

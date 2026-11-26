@@ -12,6 +12,10 @@ from .gateway import toolpolicy
 from .store import audit, db
 
 
+# Calls that reach Flagsmith but change nothing that is served, so they do not make a soak a writing run.
+NON_STATE_CHANGING = ("mgmt:results_refresh", "mgmt:exposures_refresh")
+
+
 @dataclass
 class SoakReport:
     cycles: int = 0
@@ -36,8 +40,16 @@ def check(conn, run_id: str, *, tools: dict[str, dict] | None = None) -> SoakRep
     r = SoakReport()
     r.cycles = conn.execute("SELECT COUNT(*) FROM audit_events WHERE run_id=? AND event_type='CYCLE_DONE'", (run_id,)).fetchone()[0]
 
-    # 1. nothing but reads ever reached the action log, and nothing is marked as a real (non-dry) write
-    for row in conn.execute("SELECT tool, status, dry_run, error FROM action_log"):
+    # 1. nothing but reads reached the action log DURING THIS RUN, and nothing is marked as a real (non-dry) write.
+    # Scoped by the run's start: the live database outlives one soak, and an earlier command's rows are not this
+    # run's doing. `guardian refresh` is allowed by name because it recomputes analytics and changes nothing that
+    # is served (`D-I8-09`); any other non-read tool is a real write and fails the soak.
+    started = conn.execute("SELECT started_at FROM runs WHERE run_id=?", (run_id,)).fetchone()
+    since = started["started_at"] if started else ""
+    for row in conn.execute("SELECT tool, status, dry_run, error FROM action_log WHERE ts >= ?", (since,)):
+        if row["tool"] in NON_STATE_CHANGING:
+            r.notes.append(f"{row['tool']} was requested during the soak (recompute only, nothing served changed)")
+            continue
         if toolpolicy.may_read(row["tool"], tools.get(row["tool"]))[0]:
             r.reads += 1
             if row["status"] == "FAILED":

@@ -51,7 +51,7 @@ MARKS = {
         "test_mapping_locality.py",
         "test_drift.py",
         "test_sim.py",
-        "test_policy_live.py",
+        "test_policy_live.py", "test_refresh.py",
     },
     "fixtures": {
         "test_fixtures.py", "test_monitor.py", "test_proposal.py", "test_apply.py",
