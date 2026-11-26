@@ -66,6 +66,13 @@ def store_at(tmp_path: Path) -> SecretStore:
     return SecretStore(path=tmp_path / ".env")
 
 
+def keyed_store(tmp_path: Path) -> SecretStore:
+    """A store that already holds a valid key, as it would after step 2."""
+    s = store_at(tmp_path)
+    s.set("FLAGSMITH_API_KEY", FAKE_MASTER)
+    return s
+
+
 ORGS = {"results": [{"id": 41666, "name": "Acme"}]}
 PROJECTS = {"result": [{"id": 55611, "name": "Test project"}]}
 ENVS = {"result": [{"id": 119158, "name": "Development", "api_key": FAKE_CLIENT},
@@ -73,7 +80,16 @@ ENVS = {"result": [{"id": 119158, "name": "Development", "api_key": FAKE_CLIENT}
 
 
 def good_mcp(tool: str, args: dict, key: str | None = None):
-    if key is not None and key != FAKE_MASTER:
+    """Mirrors `probes.mcp_caller`: it takes the credential and RAISES without one.
+
+    The first version treated a missing key as fine, so every step-3 test passed while the real
+    wizard failed with "no Flagsmith key given" and could never list an organisation. A fake that
+    is more forgiving than the real caller hides exactly the bug it is meant to catch - the same
+    lesson as D-I2-08.
+    """
+    if not key:
+        raise RuntimeError("no Flagsmith key given")
+    if key != FAKE_MASTER:
         raise RuntimeError("HTTP error 401: Unauthorized - {'detail': 'Valid Master API Key not found.'}")
     return {"list_organizations": ORGS, "list_projects_in_organization": PROJECTS,
             "list_project_environments": ENVS}[tool]
@@ -186,16 +202,16 @@ def test_w4_a_production_environment_needs_the_typed_phrase(tmp_path):
     ch = ScriptedSetupChannel(choices=["Development (119158)"],
                            confirms=[True],                 # yes, allow writes to Production...
                            texts=["PROD Production"])       # ...and type the phrase correctly
-    w = Wizard(ch, store_at(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
+    w = Wizard(ch, keyed_store(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
     r = w.step3_targets()
-    assert r.status == OK
+    assert r.status == OK, r.detail
     assert [e.name for e in w.cfg.flagsmith.target_environments] == ["Production"]
 
 
 def test_w4_a_wrong_phrase_leaves_production_unwritable(tmp_path):
     ch = ScriptedSetupChannel(choices=["Development (119158)"],
                            confirms=[True], texts=["prod production"])      # wrong case
-    w = Wizard(ch, store_at(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
+    w = Wizard(ch, keyed_store(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
     w.step3_targets()
     assert w.cfg.flagsmith.target_environments == []
     assert w.cfg.production_targets() == []
@@ -204,7 +220,7 @@ def test_w4_a_wrong_phrase_leaves_production_unwritable(tmp_path):
 def test_production_is_unticked_by_default(tmp_path):
     """Default answers decline, so a person must opt IN to production, never out."""
     ch = ScriptedSetupChannel(choices=["Development (119158)"])
-    w = Wizard(ch, store_at(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
+    w = Wizard(ch, keyed_store(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
     w.step3_targets()
     assert w.cfg.flagsmith.target_environments == []
     assert w.cfg.writable_environment_ids() == [119158]
@@ -457,8 +473,8 @@ def test_the_real_channel_declines_on_a_bare_enter(monkeypatch):
 def test_production_is_declined_when_the_person_just_presses_enter(tmp_path):
     """End to end through the wizard, with the fake now mirroring the real default."""
     ch = ScriptedSetupChannel(choices=["Development (119158)"])      # no confirms queued at all
-    w = Wizard(ch, store_at(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
-    w.step3_targets()
+    w = Wizard(ch, keyed_store(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
+    assert w.step3_targets().status == OK
     assert w.cfg.flagsmith.target_environments == []
     assert w.cfg.writable_environment_ids() == [119158]
 
@@ -516,3 +532,37 @@ def test_harden_actually_restricts_the_file_on_this_platform(tmp_path):
 
 def test_a_missing_env_file_is_not_reported_as_world_readable(tmp_path):
     assert SecretStore(path=tmp_path / "nope.env").is_world_readable() is False
+
+
+# =========================================================================== keyed MCP calls
+def test_step3_carries_the_key_so_targets_can_actually_be_listed(tmp_path):
+    """D-I2-11. Step 3 used to call the MCP caller with no credential, so in real use it failed
+    with "no Flagsmith key given" and no project or environment could ever be picked."""
+    s = store_at(tmp_path)
+    ch = ScriptedSetupChannel(secrets=[FAKE_MASTER], texts=["https://mcp.flagsmith.com"],
+                              choices=["Development (119158)"])
+    w = Wizard(ch, s, Probes(mcp_call=good_mcp), root=tmp_path)
+    assert w.step2_flagsmith_key().status == OK
+    r = w.step3_targets()
+    assert r.status == OK, f"step 3 must use the stored key: {r.detail}"
+    assert w.cfg.flagsmith.organisation_id == 41666
+    assert w.cfg.flagsmith.project_id == 55611
+    assert w.cfg.flagsmith.sandbox_environment.id == 119158
+
+
+def test_step3_works_from_a_previously_stored_key(tmp_path):
+    """`guardian setup --only flagsmith` reruns step 2, but a bare `--only metrics` must still
+    find the key that an earlier run stored."""
+    s = store_at(tmp_path)
+    s.set("FLAGSMITH_API_KEY", FAKE_MASTER)
+    ch = ScriptedSetupChannel(choices=["Development (119158)"])
+    w = Wizard(ch, s, Probes(mcp_call=good_mcp), root=tmp_path)
+    assert w.step3_targets().status == OK
+    assert w.cfg.flagsmith.project_id == 55611
+
+
+def test_step3_skips_cleanly_when_no_key_exists_anywhere(tmp_path):
+    ch = ScriptedSetupChannel()
+    w = Wizard(ch, store_at(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
+    r = w.step3_targets()
+    assert r.status == SKIPPED and "no Flagsmith key" in r.detail

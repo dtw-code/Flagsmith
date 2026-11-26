@@ -460,3 +460,20 @@ Neither was reachable from the fixture tests, which is the point of the checkpoi
    missing. `demo` requires none, so the I2 DoD still holds: the scenario runner brings its own
    throwaway approval secret and ignores `.env` (`D-2B-53`), and a missing approval secret is still
    WARNed about separately.
+
+**D-I2-11 - Step 3 never passed the key, so no target could ever be picked.** Found in the user's
+real `--only flagsmith` run: `targets: ProbeError: no Flagsmith key given`. Steps 3 and 9 called
+`self.p.mcp_call(tool, args)` with two arguments, but the real caller (`probes.mcp_caller`) takes
+the credential as a third and raises without it. Only step 2 passed it, so organisation, project
+and environment selection were unreachable in real use - `guardian.yaml` kept `organisation_id:
+null` and `target_environments: []`, and step 9 could not list experiments either.
+Fixed with one keyed helper, `Wizard._mcp`, used by every MCP call after step 2; it takes the key
+from the step-2 value or, for a later `--only` run, from the store.
+
+**The same root cause as `D-I2-08`, and worth naming as a pattern: the fake was more forgiving than
+the real caller.** `good_mcp` had `key: str | None = None` and only rejected a *wrong* key, so
+every step-3 test passed against a missing one. It now raises without a key, exactly as
+`probes.mcp_caller` does - which immediately turned three W4 tests red, because they had been
+calling step 3 with no key at all and silently proving nothing. Rule for the rest of the build:
+**a test double must fail wherever the real thing fails**, and the cheapest way to get that is to
+mirror its signature, including which arguments are mandatory.

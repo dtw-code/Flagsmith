@@ -80,6 +80,7 @@ class Wizard:
         self.cfg = config or Config()
         self.results: list[StepResult] = []
         self._env_payload: list[dict] = []
+        self._key: str | None = None
 
     # ------------------------------------------------------------------ plumbing
     def _say(self, text: str) -> None:
@@ -95,6 +96,21 @@ class Wizard:
         (self.cfg.completed_steps if status == OK else self.cfg.skipped_steps).append(name)
         self._say(f"[{status}] {name}: {detail}" if detail else f"[{status}] {name}")
         return r
+
+    def _mcp(self, tool: str, args: dict) -> Any:
+        """Every MCP call after step 2 goes through here, WITH the stored key.
+
+        Steps 3 and 9 used to call `self.p.mcp_call(tool, args)` directly. The real caller
+        (`probes.mcp_caller`) takes the credential as a third argument and raises without it, so
+        step 3 failed with "no Flagsmith key given" the first time a person ran it and no
+        organisation, project or environment could ever be picked.
+        """
+        if self.p.mcp_call is None:
+            raise RuntimeError("no MCP caller wired")
+        key = self._key or self.store.get("FLAGSMITH_API_KEY")
+        if _takes_key(self.p.mcp_call):
+            return self.p.mcp_call(tool, args, key)
+        return self.p.mcp_call(tool, args)
 
     def _ask_secret(self, name: str, why: str) -> str | None:
         self._say(why)
@@ -124,8 +140,8 @@ class Wizard:
                 return self._record("flagsmith_key", SKIPPED, "no key given")
             if self.p.mcp_call is None:
                 return self._record("flagsmith_key", FAILED, "no MCP caller wired")
-            ok, detail = V.flagsmith_key(lambda t, a: self.p.mcp_call(t, a, key) if _takes_key(self.p.mcp_call)
-                                         else self.p.mcp_call(t, a))
+            self._key = key
+            ok, detail = V.flagsmith_key(lambda tool, args: self._mcp(tool, args))
             if ok:
                 where = self.store.set("FLAGSMITH_API_KEY", key)
                 return self._record("flagsmith_key", OK, f"{detail}; stored in {where} ({tail(key)})")
@@ -134,17 +150,17 @@ class Wizard:
 
     def step3_targets(self, *, pick: Callable[[str, list[dict]], dict] | None = None) -> StepResult:
         """Organisation, project, sandbox environment, target environments - all picked from live lists."""
-        if self.p.mcp_call is None:
+        if self.p.mcp_call is None or not (self._key or self.store.get("FLAGSMITH_API_KEY")):
             return self._record("targets", SKIPPED, "no Flagsmith key, so nothing can be listed")
         choose = pick or self._pick
         try:
-            orgs = V._results(self.p.mcp_call("list_organizations", {}))
+            orgs = V._results(self._mcp("list_organizations", {}))
             org = choose("organisation", orgs)
             self.cfg.flagsmith.organisation_id = org.get("id")
-            projects = V._results(self.p.mcp_call("list_projects_in_organization", {"id": org.get("id")}))
+            projects = V._results(self._mcp("list_projects_in_organization", {"id": org.get("id")}))
             proj = choose("project", projects)
             self.cfg.flagsmith.project_id = proj.get("id")
-            envs = V._results(self.p.mcp_call("list_project_environments", {"id": proj.get("id")}))
+            envs = V._results(self._mcp("list_project_environments", {"id": proj.get("id")}))
             self._env_payload = envs
         except Exception as e:
             return self._record("targets", FAILED, f"{type(e).__name__}: {e}")
@@ -299,14 +315,14 @@ class Wizard:
         if not env_key:
             return self._record("metrics", SKIPPED, "no environment client key in the listing")
         try:
-            exps = V._results(self.p.mcp_call("list_experiments", {"environment_api_key": env_key}))
+            exps = V._results(self._mcp("list_experiments", {"environment_api_key": env_key}))
         except Exception as e:
             return self._record("metrics", FAILED, f"{type(e).__name__}: {e}")
         draft: dict[str, Any] = {"primary_metric_map": {}, "metrics": {}}
         for exp in exps:
             eid = exp.get("id")
             try:
-                detail = self.p.mcp_call("get_experiment", {"environment_api_key": env_key, "experiment_id": eid})
+                detail = self._mcp("get_experiment", {"environment_api_key": env_key, "experiment_id": eid})
             except Exception:
                 continue
             names = [m.get("metric_name") or str(m.get("metric")) for m in (detail or {}).get("metrics", [])]
