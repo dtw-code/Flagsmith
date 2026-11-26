@@ -15,7 +15,7 @@ from .gateway import Gateway
 from .graphs.monitor import Runtime
 from .policy import load
 from .gateway.redact import Redactor
-from .setup.broker import Broker, is_interactive
+from .setup.broker import Broker, MissingSecret, is_interactive
 from .setup.config import load as load_config
 from .setup.store import SecretStore
 from .sources import FixtureClock, FixtureResultsSource
@@ -61,9 +61,12 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
     github_mode = os.environ.get("GITHUB_MODE", "fake")
     if github_mode == "real":                                       # a real repository: needs GITHUB_REPO and a fine-grained GITHUB_TOKEN
         try:
-            github = RealGithub(os.environ.get("GITHUB_REPO", ""),
+            # `broker.require` is an argument here, so a missing token used to escape as MissingSecret before
+            # RealGithub could check anything, and the CLI showed a traceback instead of the actionable message.
+            # The test for this only ever passed on a machine that happened to have a token (`D-I9-07`).
+            github = RealGithub(os.environ.get("GITHUB_REPO") or cfg.github.repo,
                                 broker.require("GITHUB_TOKEN", "push a branch and open a pull request"))
-        except GithubError as e:
+        except (GithubError, MissingSecret) as e:
             raise NotWired(str(e)) from e
         remote_url = os.environ.get("GITHUB_REMOTE_URL", github.remote_url)
         github.remote_url = remote_url

@@ -830,3 +830,13 @@ at I12; it is a documentation bug, not a safety one.
 `D-I9-06` **`flags stale` now takes `--live`/`--replay`** like the other commands. It read the fixture database, so it
 silently reported nothing for live proposals. Against the real repo it correctly reports
 `STALE payment_failure_guard prop_1355fb3f53ee VERIFIED local_hits=4`.
+
+`D-I9-07` **A pre-existing test failure found by running the full slow tier: `test_real_mode_needs_a_repo_and_a_token`.**
+It expected `NotWired` but got `MissingSecret`, because `build_runtime` passes `broker.require("GITHUB_TOKEN", ...)`
+as an *argument* to `RealGithub(...)`: with no token anywhere, the broker raises before `RealGithub` can validate the
+repo, and the exception type escapes unconverted. The test therefore only ever passed on a machine that happened to
+have a GitHub token in its environment, keyring or `.env` - this machine has none, since setup's `github` step was
+skipped. Proved pre-existing by running it at `ea241df` (pre-I9), where it fails identically, so it is **not** an I9
+regression. Fixed in the code rather than the test: that site now catches `MissingSecret` as well and raises
+`NotWired`, so the CLI shows the broker's actionable "run `guardian setup --only github`" instead of a traceback.
+The same site now also falls back to `guardian.yaml`'s `github.repo`, which I10 needs.
