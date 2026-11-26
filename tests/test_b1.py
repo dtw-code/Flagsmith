@@ -1,4 +1,5 @@
-from guardian import doctor, toolpolicy as tp
+from guardian import doctor
+from guardian.gateway import toolpolicy as tp
 
 TOOLS = doctor.load_tools()
 
@@ -32,7 +33,7 @@ def test_update_experiment_not_writable():
     assert "update_experiment" not in tp.WRITE_ALLOWLIST
 
 def test_mgmt_routes_build():
-    from guardian import mgmt_routes as m
+    from guardian.gateway import mgmt_api as m
     assert m.build("experiment_complete", environment_api_key="K", experiment_id=5) == ("POST", "/api/v1/environments/K/experiments/5/complete/")
     assert m.build("feature_delete", project_pk=1, id=2)[0] == "DELETE"
 

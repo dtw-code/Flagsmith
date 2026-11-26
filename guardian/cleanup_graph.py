@@ -27,8 +27,8 @@ from . import approvals, cleanup as cl
 from .adapters import git
 from .coder import NoScript
 from .gateway import GatewayError, NeedsReconcile, Refused
-from .monitor_graph import Runtime
-from .proposal_graph import _audit_once, _crash_hook, issue_token, messages_alert, messages_info
+from .graphs.monitor import Runtime
+from .graphs.proposal import _audit_once, _crash_hook, issue_token, messages_alert, messages_info
 from .store import audit, db
 
 NODES = ("load_job", "find_references", "request_a2", "await_a2", "check_a2", "create_worktree", "baseline", "generate_edits",

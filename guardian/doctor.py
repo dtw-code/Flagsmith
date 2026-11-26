@@ -2,7 +2,8 @@
 from __future__ import annotations
 import json, os, shutil, sqlite3, sys
 from pathlib import Path
-from . import shapes, toolpolicy as tp
+from . import shapes
+from .gateway import toolpolicy as tp
 
 ROOT = Path(__file__).resolve().parent.parent
 REAL = ROOT / "fixtures" / "real"

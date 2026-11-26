@@ -1,7 +1,7 @@
 """Live mode over the FAKE flag store (B6): the fixture source is overlaid with the store, writes go to its backends."""
 from guardian.adapters.flagstore import FakeFlagStore, FakeProber
 from guardian.channels.base import RecordingChannel
-from guardian.monitor_graph import Runtime
+from guardian.graphs.monitor import Runtime
 from tests.helpers import make_gateway
 
 

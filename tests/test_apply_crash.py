@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from guardian.monitor_graph import run_monitor
-from guardian.proposal_graph import NODES_LIVE
+from guardian.graphs.monitor import run_monitor
+from guardian.graphs.proposal import NODES_LIVE
 from guardian.store import audit, db
 from tests.helpers import actions
 from tests.live_helpers import make_live

@@ -9,7 +9,7 @@ import pytest
 
 from guardian import approvals, plans as planlib
 from guardian.channels.scripted import ScriptedChannel
-from guardian.monitor_graph import run_monitor
+from guardian.graphs.monitor import run_monitor
 from guardian.review import run_review
 from guardian.store import audit, db
 from tests.helpers import SECRET, actions, db_bytes, make_runtime
@@ -273,8 +273,10 @@ def test_experiment_unreadable_at_revalidation_leaves_the_proposal_pending(tmp_p
 def test_only_the_decision_path_mints_tokens():
     root = Path(__file__).resolve().parent.parent / "guardian"
     hits = {p.name for p in root.rglob("*.py") if re.search(r"\bmint\(", p.read_text(encoding="utf-8"))}
-    assert hits == {"approvals.py", "proposal_graph.py"}
-    src = (root / "proposal_graph.py").read_text(encoding="utf-8")
+    # I1 renamed proposal_graph.py -> graphs/proposal.py. The RULE is unchanged: only
+    # approvals.py and the proposal graph may call mint(). See D-I1-11.
+    assert hits == {"approvals.py", "proposal.py"}
+    src = (root / "graphs" / "proposal.py").read_text(encoding="utf-8")
     assert src.count("approvals.mint(") == 1 and src.count("_issue_token(") == 4      # definition + check_decision + two resume paths (dry-run preview, apply)
 
 

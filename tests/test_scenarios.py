@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from guardian import chaos, cli, scenarios
-from guardian.monitor_graph import run_monitor
+from guardian.graphs.monitor import run_monitor
 from guardian.review import run_review
 from guardian.store import db
 

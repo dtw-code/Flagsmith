@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from guardian.channels.scripted import ScriptedChannel
-from guardian.monitor_graph import run_monitor
+from guardian.graphs.monitor import run_monitor
 from guardian.review import run_review
 from guardian.store import audit, db
 from tests.helpers import Crash, actions

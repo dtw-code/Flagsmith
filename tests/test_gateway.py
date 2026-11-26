@@ -4,7 +4,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from guardian import approvals, mgmt_routes, toolpolicy
+from guardian import approvals
+from guardian.gateway import mgmt_api as mgmt_routes, toolpolicy
 from guardian.adapters.fakes import RecordingBackend
 from guardian.gateway import WRITE_REGISTRY, Gateway, GatewayError, NeedsReconcile, Refused
 from guardian.sources import ToolResult, err

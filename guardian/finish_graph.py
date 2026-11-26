@@ -22,8 +22,8 @@ from . import approvals, cleanup as cl
 from .adapters import git
 from .adapters.github import GithubError
 from .gateway import GatewayError, NeedsReconcile, Refused
-from .monitor_graph import Runtime
-from .proposal_graph import _audit_once, _crash_hook, issue_token, messages_alert, messages_info
+from .graphs.monitor import Runtime
+from .graphs.proposal import _audit_once, _crash_hook, issue_token, messages_alert, messages_info
 from .store import audit, db
 
 NODES = ("load", "check_merged", "scan_base", "request_a4", "await_a4", "check_a4", "delete_flag")

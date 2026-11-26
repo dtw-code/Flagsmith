@@ -282,3 +282,17 @@ each spawning children oversubscribe the box and a child misses its 120 s window
 crash files each own a worker and the concurrent child count stays near the core count. The
 alternative - raising the test's 120 s timeout - would be editing a regression test to make it pass,
 which rule 7 forbids without justification, and would hide real slowness. No test was changed.
+
+**D-I1-11 - One regression test was edited by the I1 restructure, and here is why.** Rule 7 forbids
+editing a regression test to make it pass without recording the reason, so:
+`tests/test_proposal.py::test_only_the_decision_path_mints_tokens` is the grep that enforces
+`D-2B-28` - approval tokens are minted **only** in the proposal graph's `_issue_token`, nowhere
+else. It asserts a hard-coded set of file names, `{"approvals.py", "proposal_graph.py"}`, and then
+re-reads `proposal_graph.py` by path. I1 renamed that module to `graphs/proposal.py`, so the test
+failed on the name, not on the rule.
+Changed to `{"approvals.py", "proposal.py"}` and `root / "graphs" / "proposal.py"`. **The rule it
+enforces is untouched:** still exactly two files may call `mint(`, still exactly one
+`approvals.mint(` call and four `_issue_token(` references inside the graph. Nothing was loosened -
+no wildcard, no removed assertion, no skip. It was the only test the restructure required a change
+to; the other 297 fast-gate tests passed unmodified, which is the evidence for I1's "no behaviour
+change".

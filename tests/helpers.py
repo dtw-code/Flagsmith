@@ -9,7 +9,7 @@ from guardian import approvals, doctor
 from guardian.adapters.fakes import RecordingBackend
 from guardian.gateway import Gateway
 from guardian.policy import load
-from guardian.redact import Redactor
+from guardian.gateway.redact import Redactor
 from guardian.sources import FixtureClock, FixtureResultsSource
 from guardian.store import db
 
@@ -70,7 +70,7 @@ def db_bytes(conn, path: Path) -> bytes:
 
 def make_runtime(tmp_path, *, policy=None, mode="dry_run", max_cycles=1, advance_clock=False, **kw):
     from guardian.channels.base import RecordingChannel
-    from guardian.monitor_graph import Runtime
+    from guardian.graphs.monitor import Runtime
     gw, conn, source, be = make_gateway(tmp_path, mode=mode)
     if policy is not None:
         gw.policy = policy

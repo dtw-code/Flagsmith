@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from guardian.channels.scripted import ScriptedChannel
-from guardian.monitor_graph import run_monitor
+from guardian.graphs.monitor import run_monitor
 from guardian.review import run_cleanup, run_review
 from guardian.store import audit, db
 from tests.live_helpers import make_cleanup

@@ -193,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if cmd == "watch":
         from . import app
-        from .monitor_graph import run_monitor
+        from .graphs.monitor import run_monitor
         rt = app.build_runtime(max_cycles=int(_arg(a, "--cycles") or 1), advance_clock="--advance" in a)
         print("cycle summary:", json.dumps(run_monitor(rt)["totals"]))
         return 0

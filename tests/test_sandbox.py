@@ -8,7 +8,7 @@ import pytest
 from guardian.adapters import sandbox as sb
 from guardian.adapters.flagstore import FakeFlagStore
 from guardian.channels.scripted import ScriptedChannel
-from guardian.monitor_graph import run_monitor
+from guardian.graphs.monitor import run_monitor
 from guardian.review import run_review
 from guardian.sources import ToolResult, err
 from guardian.store import db

@@ -12,9 +12,9 @@ from .adapters.github import FakeGithub, GhBackend, GithubError, RealGithub
 from .channels.cli import CliChannel
 from .coder import OpenRouterCoder, ScriptedCoder
 from .gateway import Gateway
-from .monitor_graph import Runtime
+from .graphs.monitor import Runtime
 from .policy import load
-from .redact import Redactor
+from .gateway.redact import Redactor
 from .sources import FixtureClock, FixtureResultsSource
 from .store import db
 

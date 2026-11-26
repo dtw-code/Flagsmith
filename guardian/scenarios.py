@@ -27,7 +27,7 @@ from .channels.base import Message
 from .channels.cli import CliChannel
 from .channels.scripted import ScriptedChannel
 from .coder import DEMO_SCRIPT, ScriptedCoder
-from .monitor_graph import run_monitor
+from .graphs.monitor import run_monitor
 from .review import run_cleanup, run_finish, run_review
 from .store import audit, db
 

@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .channels.scripted import ScriptedChannel
-from .monitor_graph import run_monitor
+from .graphs.monitor import run_monitor
 from .review import run_review
 from .scenarios import IDENTS, SECRET, Ctx, approve, world
 from .store import audit, db

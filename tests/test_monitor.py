@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from guardian import messages, stats
-from guardian.monitor_graph import COUNTERS, build_monitor_graph, run_monitor
+from guardian.graphs.monitor import COUNTERS, build_monitor_graph, run_monitor
 from guardian.store import audit, db
 from tests.helpers import DEV_ID, PROD_ID, actions, make_runtime
 

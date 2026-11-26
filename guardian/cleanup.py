@@ -23,7 +23,7 @@ from pathlib import Path
 import yaml
 
 from .flagscan import DEFAULT_EXCLUDES, key_forms
-from .redact import PATTERNS, Redactor
+from .gateway.redact import PATTERNS, Redactor
 
 TEXT_SUFFIXES = {".py", ".md", ".rst", ".txt", ".json", ".yaml", ".yml", ".toml", ".cfg", ".ini", ".html", ".js", ".ts", ".dart"}
 MAX_FILE_BYTES = 1_000_000

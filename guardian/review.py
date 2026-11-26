@@ -12,8 +12,8 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from .channels.base import Abort
-from .monitor_graph import Runtime
-from .proposal_graph import build_proposal_graph
+from .graphs.monitor import Runtime
+from .graphs.proposal import build_proposal_graph
 from .store import db
 
 FRESH = {"outcome": None, "reason": None, "verdict": None, "request": None, "decision": None}
