@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I8 unblocked; one irreversible step is the person's** · 2026-11-26
+Last updated: **I8 complete - 661 ended live** · 2026-11-26
 
 ---
 
@@ -89,66 +89,64 @@ nothing** — the contended resource is process creation, which is the very thin
 | **I4** | Live spikes on a real seeded experiment | **Yes** | **DONE** - S3 settled, S10 settled, `guardian sim` built |
 | **I5** | Verdicts on live data, thresholds approved | **Yes** | **DONE** - thresholds approved, `verdicts --live` built |
 | I6 | Monitor graph live, read-only soak | no | **DONE** - 7-cycle soak clean, `watch --live` |
-| I7 | Proposal graph to the gate on live evidence, dry run | **Yes** | **BUILT, awaiting your checkpoint** (replay of 661, `D-I7-01`) |
-| I8 | Real end experiment and traffic shift in the sandbox | **Yes** | **BUILT + verified against a stub. Live proposal `prop_1355fb3f53ee` is waiting; the irreversible `END 661` is the person's** |
-| I9 | Cleanup on the real target repo, no push | **Yes** | not started |
+| **I7** | Proposal graph to the gate on live evidence, dry run | **Yes** | **DONE** - replay of 661 (`D-I7-01`) |
+| **I8** | Real end experiment and traffic shift in the sandbox | **Yes** | **DONE - 661 really ended live 17:24:42Z, probe 20/20 control. Rollback proven live; rollout only against a stub (`D-I8-12`)** |
+| I9 | Cleanup on the real target repo, no push | **Yes** | **NEXT** |
 | I10 | Real PR, `guardian finish`, flag deletion | **Yes** | not started |
 | I11 | Web channel, optional Slack channel | no | not started |
 | I12 | Hardening, chaos, README, demo runbook | **Yes** (final) | not started |
 
 ## 5. Resume point — what to do next
 
-**I8's code is built, tested and committed. No live write has been made: the typed `END 661` is the person's.
-Read `checkpoints/I8.md` first.**
+**I8 is done: experiment 661 was really ended live at 2026-11-26 17:24:42Z and the flag serves control.
+The next milestone is I9.** Read `checkpoints/I8.md`, then §1's read-this-much rule. A new session needs nothing
+beyond this file: no extra context, no pasted output, no re-reading the sub-projects.
 
-`stale_results` is solved: results only carry an `as_of` from the last recompute, and the instance has verified
-routes to ask for one. `guardian refresh [ids]` does it (202 live; 429 is a ~120 s per-experiment cooldown, not a
-failure). Events were never missing - a warehouse connection holds 15,920 of them from the person's own testing app
-(`D-I8-09`, `D-I8-10`). **661 reads live SEVERE_HARM and a rollback proposal `prop_1355fb3f53ee` is waiting.**
-Refresh before any live review: evidence goes stale in 30 minutes and `apply_plan` re-checks before writing.
-Ignore the I6-era text below. I6: `guardian watch --live` is read-only and ends with a soak check; event storage is OFF on Development (`D-I6-03`), so every live experiment reads DATA_UNTRUSTED and no live proposal exists yet - see `checkpoints/I6.md`. Say "continue to I7" and ignore the I6 section below. A new session needs
-nothing beyond this file: no extra context, no pasted output, no re-reading the sub-projects. Say
-"continue to I6" and follow §1's read-this-much rule.
+Two things from I8 that change how you work with live data:
+
+- **`stale_results` is solved.** Results only carry an `as_of` from the last recompute, and the instance has verified
+  routes to ask for one: `guardian refresh [ids]` (202 live; a 429 is a ~120 s per-experiment cooldown, not a
+  failure). Events were never missing - a warehouse connection holds 15,920 of them from the user's own testing app
+  (`D-I8-09`). `guardian sim --send` stays broken and is no longer needed (`D-I8-10`). **Refresh before any live
+  review:** evidence goes stale in 30 minutes and `apply_plan` re-checks before it writes.
+- **661 is spent.** It cannot be ended twice and the monitor now skips it. Any further live rollout or rollback demo
+  needs a NEW experiment created in the Flagsmith UI on a `guardian_demo_*` flag. 657 (the A/A noise check) is still
+  running and untouched.
 
 ### State of the world, in one block
 
 - Profile **sandbox**, org 41666, project **55611**, environment **119158 Development** only.
   Production 119157 is never written. Credentials are in the user's keyring; this build never reads
   `.env` (rule 6), so live commands work from any terminal where setup has been run.
-- Gates: fast gate **424 passed / 1 skipped**; `guardian demo run all` **14/14, 60/60 checks**.
-- **No write of any kind has been made to Flagsmith yet.** Everything so far is read-only.
-- Live experiments and their verdicts under the approved policy:
+- Gates: fast gate **468 passed / 1 skipped**; `guardian demo run all` **14/14, 60/60 checks**; slow tier
+  `apply_crash` + `proposal_crash` **40 passed** (run at I8 because P8 changed).
+- **One real write has been made to Flagsmith, at I8.** Experiment **661 is ended for good**
+  (`complete/`, `rollout_decision: control`, 17:24:42Z) and its flag serves control. Everything else
+  is still read-only. `guardian refresh` also POSTs the two recompute routes, which change nothing
+  that is served (`D-I8-09`).
+- Live experiments now:
 
-  | id | feature | verdict | why |
-  | --- | --- | --- | --- |
-  | 661 | payment_failure_guard | **SEVERE_HARM** (HIGH, ALERT) → `create_rollback_proposal` | the S3 witness; ceiling breached on the variant only |
-  | 657 | parity_check | INCONCLUSIVE | A/A noise check, primary metric 643 |
-  | 410 | payment_button_copy | DATA_UNTRUSTED | status `created`, null results |
-  | 494, 495, 496, 654 | — | DATA_UNTRUSTED | `stale_results`: nothing sends them traffic (`D-I5-04`) |
+  | id | feature | state |
+  | --- | --- | --- |
+  | 661 | payment_failure_guard | **completed** at I8 - rolled back to control, probe 20/20, proposal VERIFIED. Spent |
+  | 657 | parity_check | running, A/A noise check, primary metric 643. Untouched |
+  | 410 | payment_button_copy | status `created`, null results -> DATA_UNTRUSTED |
+  | 494, 495, 496, 654 | - | DATA_UNTRUSTED until `guardian refresh` is run for them |
 
-### I6 — the monitor graph on live data, read-only soak
+  Any live experiment reads DATA_UNTRUSTED on `stale_results` until it is refreshed - that is
+  correct behaviour, not a bug (`D-I5-04`, `D-I8-09`).
 
-1. **Wire `RESULTS_SOURCE=mcp`.** `app.build_runtime` currently raises
-   `NotWired("RESULTS_SOURCE=mcp is wired in B6 (sandbox); use RESULTS_SOURCE=fixtures")`. That is
-   the first job: build the runtime around `McpResultsSource` instead of `FixtureResultsSource`.
-   The source itself is finished and tested — only the wiring is missing.
-2. **Run the soak read-only.** `GUARDIAN_MODE=dry_run` is the default and must stay it (rule 3).
-   The soak must reach no proposal and make no write; it is there to prove the monitor is stable
-   over many cycles against a real API.
-3. **Watch for the dedupe behaviour** — the same experiment seen on consecutive cycles must not
-   produce duplicate records. `confirmation_cycles: 1` today.
-4. **Two things that will come up.** Live reads **time out intermittently** — several
-   `get_experiment*` calls returned `ReadTimeout` during I4 and I5 and succeeded on a re-run; the
-   per-experiment isolation means one failure never stops the others, so re-run rather than treating
-   a timeout as a finding. And the soak is the first thing likely to meet a **429**, which the read
-   gateway retries with bounded backoff (`V7` resolved); if one is seen, record the shape in
-   `SPIKE_FINDINGS.md` — it has never been observed.
-5. **Expect most experiments to read DATA_UNTRUSTED** on `stale_results`. That is the approved
-   behaviour, not a bug. If the soak needs a live experiment to reach a real verdict, refresh it
-   with `guardian sim --send` rather than raising `max_results_age_minutes`.
-6. **DoD:** the monitor runs many cycles against live Flagsmith, read-only, with no duplicate
-   records and no write. **No human checkpoint** — I6 is the one milestone in this stretch without
-   one, so go straight on to I7 when it is green.
+### I9 - cleanup on the real target repo, no push
+
+1. C1 to C9 on a worktree of the real target repo with the real coder model (or report-only if
+   `llm_for_code: false`). Baseline tests on `base_sha` first.
+2. **DoD:** green against baseline; the 2b mutation tests still pass; residual references listed;
+   the conversion `trackEvent` kept.
+3. **Checkpoint:** the user reviews the real diff with `guardian diff <job_id>`.
+4. Carry in: 661's cleanup target is the flag `payment_failure_guard`. Order of operations (rule 8)
+   says the flag is deleted **last**, at I10, not here. Nothing is pushed at I9.
+5. The slow tier matters here: I9 touches cleanup, git and worktrees, so run
+   `-m slow -n 4 --dist loadfile` before the checkpoint (~16 min).
 
 ### What I4 and I5 settled, so I6 does not re-open it
 
@@ -174,7 +172,7 @@ nothing beyond this file: no extra context, no pasted output, no re-reading the 
 
 | Item | Where it lands | Why not now |
 | --- | --- | --- |
-| **S9b** — what is served in the seconds right after `complete/` | **I8** | Needs a real write and an approval token (rule 2); I8 makes that write anyway (`D-I4-07`) |
+| ~~**S9b**~~ | **answered at I8** | No visible lag; `complete/` sets `experiment_rollout` to null; every identity, unseen ones too, gets the base state at once |
 | `timestamp_unit` seconds vs milliseconds | stays a flag | The identities endpoint 403s to the master key, so attribution cannot be confirmed from the API side (`D-I4-08`). Test instrument only |
 | Metric 381's ceiling back to ~0.02 | before real payment traffic | `D-I5-02`; demo traffic makes a realistic ceiling mask the harm verdict |
 | 429 / timeout shape never observed live | **I6 soak** | Never seen; record it in `SPIKE_FINDINGS.md` if the soak meets one |
