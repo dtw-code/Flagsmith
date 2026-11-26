@@ -3,7 +3,12 @@ policy_version: 2
 # integrity gates
 min_identities_per_variation: 50        # Flagsmith floor
 min_conversions_occurrence: 5           # Flagsmith floor
-max_results_age_minutes: 30
+max_results_age_minutes: 30             # APPROVED at I5, deliberately strict. Live
+#                                         experiments 494/495/496/654 read DATA_UNTRUSTED on
+#                                         age alone because nothing sends them traffic; that
+#                                         is the gate working, not a bug. When a milestone
+#                                         needs one of them to reach a verdict, refresh it
+#                                         with `guardian sim --send` rather than raising this.
 max_excluded_identity_share: 0.02       # design choice, not Flagsmith
 excluded_growth_tolerance: 0.005
 min_runtime_hours: 0                    # demo only; use 168 for real traffic
@@ -23,7 +28,11 @@ allow_borderline_proposal: false
 # harm
 harm_max_win_probability: 0.05
 severe_requires_ci_below_zero: true
-severe_min_relative_worsening: 0.25     # placeholder
+severe_min_relative_worsening: 0.25     # APPROVED at I5. A 25% relative worsening with a
+#                                         confidence interval below zero is the bar for
+#                                         'severe'. Live experiment 661 sits at 0.715, so it
+#                                         is the only calibration point we have - one point
+#                                         cannot justify moving this, so it stays.
 guardrail_warn_win_probability_max: 0.20
 
 # S3 SETTLED at I4 against live experiment 661 (decrease metric, deliberately bad variant):
@@ -34,17 +43,52 @@ guardrail_warn_win_probability_max: 0.20
 # test_s3_semantics.py). NOTE: `lift` is NOT good-direction - it is the raw relative change.
 win_probability_semantics: good_direction
 
-# declared by a person, never inferred from names. Ceilings are placeholders you confirm.
+# Declared by a person, never inferred from names (D-2B-24).
+#
+# `kind: failure_rate` is the only thing that activates `abs_ceiling`, and a ceiling is compared
+# against the Wilson LOWER bound, not the raw rate. `criticality: critical` raises priority to HIGH
+# and sets `alert`; it does not change the verdict.
+#
+# **Read this before changing a ceiling.** A control-side breach produces SYSTEMIC_FAILURE
+# ("a rollback would not help"), which outranks SEVERE_HARM and routes to notify_only instead of
+# create_rollback_proposal. On demo traffic that is easy to trigger by accident - see metric 381.
 metrics:
+  # ---- live metrics in project 55611 / Development (ids confirmed at I4) ----
+  # 381 is the only critical metric, approved at I5. Its ceiling is DEMO-CALIBRATED, not a
+  # production number: live control sits at 49.58% (Wilson low 0.4326) and the bad variant at
+  # 85.04% (Wilson low 0.8013). 0.60 is inside that window, so the variant breaches and control
+  # does not - which reinforces SEVERE_HARM on experiment 661 instead of masking it. A realistic
+  # 0.02 would make CONTROL breach and turn that into SYSTEMIC_FAILURE. Before using this against
+  # real payment traffic, set it back to something like 0.02 (D-I5-02).
+  "381": { kind: failure_rate, criticality: critical, abs_ceiling: 0.60 }    # Payment Failure Rate (decrease)
+  # No ceiling was approved for 480: refunds are a guardrail, and no live run has shown what a
+  # sane refund rate looks like here. `standard` means the ceiling path is simply not used.
+  "480": { kind: standard,     criticality: standard }                       # Refunds Requested (decrease)
+  "363": { kind: standard,     criticality: standard }                       # payment_completed_metric (increase)
+  "380": { kind: standard,     criticality: standard }                       # Payment Success Rate (increase)
+  "643": { kind: standard,     criticality: standard }                       # parity_payment_success (increase)
+  # ---- dummy fixture metrics: the scenario suite depends on these, do not remove ----
   "9104": { kind: failure_rate, criticality: critical, abs_ceiling: 0.02 }   # payment_failure
   "9106": { kind: failure_rate, criticality: critical, abs_ceiling: 0.05 }   # checkout_error
   "9107": { kind: failure_rate, criticality: critical, abs_ceiling: 0.05 }   # login_failure
   "9105": { kind: standard,     criticality: standard }                      # ticket_rate
   "9108": { kind: standard,     criticality: standard }                      # refund_rate
 
-# experiment id -> primary metric id (the payload has no is_primary)
+# experiment id -> primary metric id. The payload carries no `is_primary`, so without an entry
+# here a verdict reports `no_primary_metric` and can never reach WINNER - a new experiment needs a
+# line in this map before the ladder can promote it. Live entries confirmed from each experiment's
+# own declared metric at I5.
 primary_metric_map:
-  "438": "380"
+  # ---- live ----
+  "661": "381"    # Guardian Payment Failure Test  -> Payment Failure Rate
+  "657": "643"    # Parity Check A/A Test          -> parity_payment_success
+  "654": "380"    # payment_broski                 -> Payment Success Rate
+  "496": "480"    # Instant REFUND                 -> Refunds Requested
+  "495": "380"    # CHECKOUT CONFIG                -> Payment Success Rate
+  "494": "380"    # PROMO BANNER                   -> Payment Success Rate
+  "410": "363"    # Payment Button A/B Test        -> payment_completed_metric
+  "438": "380"    # payment_broski (earlier id)    -> Payment Success Rate
+  # ---- dummy fixtures ----
   "9001": "9101"
   "9002": "9102"
   "9003": "9103"

@@ -181,3 +181,82 @@ def test_failures_are_listed_in_the_report_rather_than_hidden():
     snaps = [src.snapshot(s, now=NOW)[0] for s in src.discover_experiments(PROJECT)]
     text = rp.render(snaps, src.errors)
     assert "Failures" in text and "each one isolated" in text
+
+
+# --------------------------------------------------------------------------- the live verdict path
+# `guardian verdicts --live` (I5). The ladder is the same one the fixtures exercise; what is new is
+# only that the evidence arrives from Flagsmith. These run offline on the recorded payloads.
+def _live_evidence() -> dict[int, dict]:
+    import json
+    out = {}
+    for eid in (661, 657):
+        out[eid] = json.loads((REAL / f"i4_s3_evidence_{eid}.json").read_text(encoding="utf-8"))
+    return out
+
+
+def test_live_rows_reach_the_same_verdicts_as_evaluating_directly():
+    """The source of the evidence must not change the verdict (rule 4)."""
+    from guardian import stats, verdicts
+    from guardian.policy import load
+
+    policy = load(ROOT / "policy.yaml")
+    evidence = _live_evidence()
+    rows = verdicts.live_rows(evidence, policy)
+    assert [r["id"] for r in rows] == ["live-657", "live-661"], "sorted by experiment id"
+    assert all(r["source"] == "live" for r in rows)
+    for r in rows:
+        eid = int(r["id"].split("-")[1])
+        assert r["verdict"] == stats.evaluate(evidence[eid], policy).verdict
+
+
+def test_an_experiment_with_no_results_is_reported_not_dropped():
+    """Silently skipping it would hide exactly the case a person needs to see."""
+    from guardian import verdicts
+
+    rows = verdicts.live_rows({410: {"experiment": {"id": 410, "status": "created"},
+                                     "results": None, "exposures": None, "now": NOW}})
+    assert len(rows) == 1
+    assert rows[0]["verdict"] == "DATA_UNTRUSTED"
+    assert "null_results" in rows[0]["reasons"]
+
+
+def test_the_review_view_shows_the_numbers_a_person_has_to_approve():
+    """`verdicts --live --detail` is the threshold-review artefact, so it must print the comparison.
+
+    A reviewer cannot approve a ceiling they cannot see being applied, so the Wilson bounds and the
+    ceiling appear next to the rate they are compared against.
+    """
+    from guardian import verdicts
+
+    text = verdicts.live_detail(_live_evidence())
+    assert "experiment 661: SEVERE_HARM" in text and "create_rollback_proposal" in text
+    assert "ALERT" in text, "metric 381 is critical, so the harm finding alerts"
+    assert "ceiling=0.600" in text and "wilson_arm=0.8013" in text and "BREACH" in text
+    assert "primary metric: 643" in text, "the I5 map is resolved and shown"
+    assert "severe_harm: arm Variant_1 looks worse" in text
+
+
+def test_a_missing_inference_is_named_as_a_reason_and_no_number_is_invented():
+    """The ladder's integrity gates stop before any row is built, which is the stronger behaviour.
+
+    `explain` does carry an "inference not computed yet" branch, but it is defensive: on this path
+    `missing_inference` blocks first and the verdict is DATA_UNTRUSTED with no rows at all. What a
+    reader must never see is a plausible-looking lift for an arm Flagsmith computed nothing for.
+    """
+    from guardian import stats, verdicts
+    from guardian.policy import load
+
+    ev = {"experiment": {"id": 9, "status": "running",
+                         "metrics": [{"metric": 1, "aggregation": "occurrence",
+                                      "expected_direction": "increase"}]},
+          "results": {"results": {"as_of": NOW, "payload": {"metrics": [
+              {"metric_id": 1, "variants": {"control": {"n": 80, "sum": 40},
+                                            "v": {"n": 80, "sum": 44}},
+               "inference": {}}]}}},
+          "exposures": None, "now": NOW}
+    v = stats.evaluate(ev, load(ROOT / "policy.yaml"))
+    lines = verdicts.explain("x", v)
+    assert v.verdict == "DATA_UNTRUSTED" and "missing_inference" in v.codes()
+    assert any("missing_inference" in l for l in lines), "the reason is shown, not swallowed"
+    assert not any("lift=" in l or "chance=" in l for l in lines), \
+        "never print a number Flagsmith did not compute"

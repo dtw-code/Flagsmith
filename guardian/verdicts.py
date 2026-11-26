@@ -1,4 +1,17 @@
-"""Verdict table over the dummy and real fixtures (B2 deliverable)."""
+"""The verdict table: the ladder's reading of evidence, over fixtures or over live Flagsmith data.
+
+Three sources end up in the same evaluator, which is the point - a verdict must not depend on where
+the evidence came from:
+
+* `table()`     - the dummy scenarios plus two recorded real payloads (the B2 deliverable).
+* `live_rows()` - evidence fetched from Flagsmith now (I5). The ladder is unchanged; only the
+                  source differs, so a disagreement between the two is a real bug.
+* `detail()` / `live_detail()` - the per-metric numbers behind each verdict. This is the artefact a
+                  person reads to approve the thresholds, so it prints what was compared against
+                  what, not just the outcome.
+
+**Nothing here decides anything.** Every verdict comes from `stats.evaluate` (rule 4).
+"""
 from __future__ import annotations
 
 import json
@@ -27,6 +40,24 @@ def real_evidence(exp_id: int) -> dict:
     expo = sc(f"call_get_experiment_exposures_{exp_id}.json")["exposures"]
     now = (stats.parse_ts(res["as_of"]) + timedelta(minutes=2)).isoformat() if res else "2026-11-25T12:00:00+00:00"
     return {"experiment": sc(f"call_get_experiment_{exp_id}.json"), "results": res, "exposures": expo, "now": now}
+
+
+def _row(rid: str, source: str, v, expected=None) -> dict:
+    return {"id": rid, "source": source, "verdict": v.verdict, "priority": v.priority,
+            "next": v.next_node, "candidates": v.candidates, "alert": v.alert,
+            "reasons": v.codes(), "expected": expected}
+
+
+def live_rows(evidence_by_id: dict[int, dict], policy: Policy | None = None) -> list[dict]:
+    """The ladder over evidence just fetched from Flagsmith (I5).
+
+    `evidence_by_id` is what `McpResultsSource.fetch_evidence` returns, keyed by experiment id.
+    An experiment whose results are not computed yet is NOT skipped: the ladder's own
+    integrity gates are what should report that, and silently dropping it would hide the case.
+    """
+    policy = policy or load(ROOT / "policy.yaml")
+    return [_row(f"live-{eid}", "live", stats.evaluate(ev, policy))
+            for eid, ev in sorted(evidence_by_id.items())]
 
 
 def table(policy: Policy | None = None) -> list[dict]:
@@ -65,14 +96,46 @@ def detail(policy: Policy | None = None) -> str:
         for sid, i, ev, exp in dummy_steps(p):
             if sid == "E14" and i != 1:
                 continue
-            v = stats.evaluate(ev, policy)
-            lines.append(f"{sid}: {v.verdict} ({v.priority})")
-            for r in v.rows:
-                ceil = f" ceiling={r['ceiling']:.3f} wilson_arm={r['wilson_low_arm']:.4f} wilson_ctrl={r['wilson_low_control']:.4f}" if r["ceiling"] else ""
-                lines.append(f"    {r['metric_name']} [{r['direction']}, {r['role']}] {r['arm']}: "
-                             f"{r['rate_control']:.4f} -> {r['rate_arm']:.4f} lift={r['lift']:+.3f} "
-                             f"ci=[{r['ci_low']:+.3f},{r['ci_high']:+.3f}] chance={r['chance_to_win']:.3f} "
-                             f"win_n={r['win_n']:.3f}{ceil}")
-            for rs in v.reasons:
-                lines.append(f"    - {rs['code']}: {rs['text']}")
+            lines.extend(explain(sid, stats.evaluate(ev, policy)))
     return "\n".join(lines)
+
+
+def explain(label: str, v) -> list[str]:
+    """One verdict, with every number the ladder compared and every reason it recorded.
+
+    Returns lines rather than printing, so the same view serves the fixture review, the live
+    review and any test that wants to assert on what a person would actually see.
+    """
+    out = [f"{label}: {v.verdict} ({v.priority}) -> {v.next_node}"
+           + (f"  candidates={v.candidates}" if v.candidates else "")
+           + ("  ALERT" if v.alert else "")]
+    if v.primary_metric is not None:
+        out.append(f"    primary metric: {v.primary_metric}")
+    for r in v.rows:
+        ceil = (f" ceiling={r['ceiling']:.3f} wilson_arm={r['wilson_low_arm']:.4f}"
+                f" wilson_ctrl={r['wilson_low_control']:.4f}"
+                + ("  BREACH" if r.get("breach_arm") else "")) if r["ceiling"] is not None else ""
+        inf = (f"lift={r['lift']:+.3f} ci=[{r['ci_low']:+.3f},{r['ci_high']:+.3f}] "
+               f"chance={r['chance_to_win']:.3f} win_n={r['win_n']:.3f}"
+               if r.get("win_n") is not None else "inference not computed yet")
+        out.append(f"    metric {r['metric']} {r['metric_name']} [{r['direction']}, {r['role']}] "
+                   f"{r['arm']}: n={r['n_control']}/{r['n_arm']} "
+                   f"{r['rate_control']:.4f} -> {r['rate_arm']:.4f} {inf}{ceil}")
+    for rs in v.reasons:
+        out.append(f"    - {rs['code']}: {rs['text']}")
+    return out
+
+
+def live_detail(evidence_by_id: dict[int, dict], policy: Policy | None = None) -> str:
+    """The threshold-review view over live evidence (I5).
+
+    This is what a person signs off: every live experiment, the numbers behind its verdict, and
+    the reason codes. Read it next to `policy.yaml` - a threshold nobody can point at in this
+    output is a threshold nobody has approved.
+    """
+    policy = policy or load(ROOT / "policy.yaml")
+    out = []
+    for eid, ev in sorted(evidence_by_id.items()):
+        out.extend(explain(f"experiment {eid}", stats.evaluate(ev, policy)))
+        out.append("")
+    return "\n".join(out)

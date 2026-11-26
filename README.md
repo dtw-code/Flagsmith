@@ -127,6 +127,10 @@ In the fake world nothing is real, so this is safe to explore. `guardian demo in
 ```
 
 ```powershell
+.venv\Scripts\python.exe -m guardian verdicts --live --detail
+```
+
+```powershell
 .venv\Scripts\python.exe -m guardian fixtures reset
 ```
 
@@ -135,6 +139,12 @@ approve by typing END and the experiment id, then it is applied and verified); A
 copy, edits, checks, then the exact diff); fake mode only, standing in for **you** merging the PR;
 A4 (type DELETE and the flag name; the flag is deleted and confirmed); the audit hash chain; back to
 the starting state.
+
+`verdicts --live` runs the same ladder over experiments read from Flagsmith now, and
+`--detail` adds the per-metric numbers behind each verdict - the thresholds, the Wilson
+bounds and the ceiling each rate was compared against. That detail view is the artefact a
+person approves at the I5 checkpoint: a threshold nobody can point at in that output is a
+threshold nobody has approved. Without `--live` both commands read the recorded fixtures.
 
 Other commands: `verdicts` and `verdicts-detail` (the decision table over every fixture),
 `flags stale --repo <path>` (read-only: rolled-out flags still referenced in code),

@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I4 complete** · 2026-11-26
+Last updated: **I5 complete** · 2026-11-26
 
 ---
 
@@ -87,8 +87,8 @@ nothing** — the contended resource is process creation, which is the very thin
 | **I2** | Setup wizard, credential broker, merged `doctor` | **Yes** | **DONE** — setup run live by the user, sandbox profile active |
 | **I3** | Live read path and `guardian report` | **Yes** | **DONE** - read live and verified against the UI by the user |
 | **I4** | Live spikes on a real seeded experiment | **Yes** | **DONE** - S3 settled, S10 settled, `guardian sim` built |
-| I5 | Verdicts on live data, thresholds approved | **Yes** | **NEXT** |
-| I6 | Monitor graph live, read-only soak | no | not started |
+| **I5** | Verdicts on live data, thresholds approved | **Yes** | **DONE** - thresholds approved, `verdicts --live` built |
+| I6 | Monitor graph live, read-only soak | no | **NEXT** |
 | I7 | Proposal graph to the gate on live evidence, dry run | **Yes** | not started |
 | I8 | Real end experiment and traffic shift in the sandbox | **Yes** | not started |
 | I9 | Cleanup on the real target repo, no push | **Yes** | not started |
@@ -98,58 +98,68 @@ nothing** — the contended resource is process creation, which is the very thin
 
 ## 5. Resume point — what to do next
 
-**Everything through I4 is done and reviewed. The next milestone is I5.** A new session needs
+**Everything through I5 is done and reviewed. The next milestone is I6.** A new session needs
 nothing beyond this file: no extra context, no pasted output, no re-reading the sub-projects. Say
-"continue to I5" and read §1's read-this-much rule.
+"continue to I6" and follow §1's read-this-much rule.
 
 ### State of the world, in one block
 
 - Profile **sandbox**, org 41666, project **55611**, environment **119158 Development** only.
-  Production 119157 is never written. Credentials live in the user's keyring; this build never
-  reads `.env` (rule 6), so live commands work from any terminal where setup has been run.
-- Gates: fast gate **404 passed / 1 skipped** (the skip is the master-key canary, by design).
-- Live experiments in the project, as of I4: **661** Guardian Payment Failure Test (decrease metric
-  381, bad variant — the S3 witness), **657** Parity Check A/A Test (increase metric 643), plus
-  654, 496, 495, 494, 438, 410 from earlier milestones.
-- **No write of any kind has been made to Flagsmith yet.** Every milestone so far is read-only.
+  Production 119157 is never written. Credentials are in the user's keyring; this build never reads
+  `.env` (rule 6), so live commands work from any terminal where setup has been run.
+- Gates: fast gate **424 passed / 1 skipped**; `guardian demo run all` **14/14, 60/60 checks**.
+- **No write of any kind has been made to Flagsmith yet.** Everything so far is read-only.
+- Live experiments and their verdicts under the approved policy:
 
-### I5 — verdicts on live data
+  | id | feature | verdict | why |
+  | --- | --- | --- | --- |
+  | 661 | payment_failure_guard | **SEVERE_HARM** (HIGH, ALERT) → `create_rollback_proposal` | the S3 witness; ceiling breached on the variant only |
+  | 657 | parity_check | INCONCLUSIVE | A/A noise check, primary metric 643 |
+  | 410 | payment_button_copy | DATA_UNTRUSTED | status `created`, null results |
+  | 494, 495, 496, 654 | — | DATA_UNTRUSTED | `stale_results`: nothing sends them traffic (`D-I5-04`) |
 
-The ladder is already built and tested; I5 is about pointing it at the live project and getting a
-person to approve the numbers it judges against. In order:
+### I6 — the monitor graph on live data, read-only soak
 
-1. **Run `guardian verdicts` against the live project** and read what the ladder says about 661,
-   657 and the four older experiments. 661 should come out **SEVERE_HARM** and 657
-   **INCONCLUSIVE** — those two are now regression-locked in `tests/fixtures/test_s3_semantics.py`,
-   so a disagreement there means a real bug, not a threshold question.
-2. **Replace the placeholders in `policy.yaml`.** These are the ones still marked `# placeholder`
-   and they need a person's sign-off, not a guess: `severe_min_relative_worsening`, the per-metric
-   `abs_ceiling` values, each metric's `criticality`, and `primary_metric_map`.
-3. **`primary_metric_map` is the blocking one.** Metric **643** (`parity_payment_success`, used by
-   experiment 657) is not in the map, so every verdict on it carries `no_primary_metric` and the
-   ladder can never reach WINNER. Same will be true of any new metric. The map is declared by a
-   person and never inferred from names (`D-2B-24`).
-4. **The metric ids in `policy.yaml` are from the dummy fixtures** (`"9104"`, `"9106"`), not live
-   ones. The live ids are 363, 380, **381**, 480, 643 — see the table in `SPIKE_FINDINGS.md` and
-   `fixtures/real/b2_experiment_metrics.json`. This mismatch has to be resolved before the ceilings
-   mean anything on live data.
-5. **DoD:** the ladder's verdict for every live experiment is explainable from the policy, the
-   UNCONFIRMED markers are gone, and the person has approved the thresholds.
-   **Checkpoint:** they approve the numbers.
+1. **Wire `RESULTS_SOURCE=mcp`.** `app.build_runtime` currently raises
+   `NotWired("RESULTS_SOURCE=mcp is wired in B6 (sandbox); use RESULTS_SOURCE=fixtures")`. That is
+   the first job: build the runtime around `McpResultsSource` instead of `FixtureResultsSource`.
+   The source itself is finished and tested — only the wiring is missing.
+2. **Run the soak read-only.** `GUARDIAN_MODE=dry_run` is the default and must stay it (rule 3).
+   The soak must reach no proposal and make no write; it is there to prove the monitor is stable
+   over many cycles against a real API.
+3. **Watch for the dedupe behaviour** — the same experiment seen on consecutive cycles must not
+   produce duplicate records. `confirmation_cycles: 1` today.
+4. **Two things that will come up.** Live reads **time out intermittently** — several
+   `get_experiment*` calls returned `ReadTimeout` during I4 and I5 and succeeded on a re-run; the
+   per-experiment isolation means one failure never stops the others, so re-run rather than treating
+   a timeout as a finding. And the soak is the first thing likely to meet a **429**, which the read
+   gateway retries with bounded backoff (`V7` resolved); if one is seen, record the shape in
+   `SPIKE_FINDINGS.md` — it has never been observed.
+5. **Expect most experiments to read DATA_UNTRUSTED** on `stale_results`. That is the approved
+   behaviour, not a bug. If the soak needs a live experiment to reach a real verdict, refresh it
+   with `guardian sim --send` rather than raising `max_results_age_minutes`.
+6. **DoD:** the monitor runs many cycles against live Flagsmith, read-only, with no duplicate
+   records and no write. **No human checkpoint** — I6 is the one milestone in this stretch without
+   one, so go straight on to I7 when it is green.
 
-### What I4 settled, so I5 does not re-open it
+### What I4 and I5 settled, so I6 does not re-open it
 
-- **`chance_to_win` is in the metric's GOOD direction** (`D-I4-04`). Evidence-backed, pinned by
-  test. `win_probability_semantics: good_direction`.
+- **`chance_to_win` is in the metric's GOOD direction** (`D-I4-04`), pinned by test.
 - **`lift` is the RAW relative change** and disagrees in sign with `chance_to_win` on every
   decrease metric (`D-I4-05`). `stats.normalise` is the only place that reconciles them.
-- **A wrong semantics setting fails closed** via gate G5 → DATA_UNTRUSTED (`D-I4-06`).
-- **Segment overrides are listable** and an experiment's own is identified by
-  `segment_managed_by == "experiment"` (S10, closes the open item in `D-2B-29`).
-- **Event ingestion:** `POST /api/v1/events/`, header `X-Environment-Key` (client-side key), body
-  `{"events": [...]}`. The event string is the metric's **`definition.event`**, not its display
-  name — `guardian sim --list-metrics` prints the map.
-- **A dry run makes no call at all**, because an identity evaluation is itself the exposure
+- **A wrong semantics setting fails closed** via G5 → DATA_UNTRUSTED (`D-I4-06`).
+- **Metric 381's ceiling (0.60) is demo-calibrated, deliberately** (`D-I5-02`). A realistic 0.02
+  makes CONTROL breach → SYSTEMIC_FAILURE → `notify_only`, and no rollback proposal is ever
+  created. Set it back before real payment traffic. The test asserts the *window*, not the number.
+- **Only metric 381 is critical** (`D-I5-05`); criticality drives priority and `alert`, not the
+  verdict.
+- **A new experiment needs a `primary_metric_map` entry** or it can never reach WINNER, however
+  good its numbers are. `tests/unit/test_policy_live.py` fails if a live experiment lacks one.
+- **Segment overrides are listable**, identified by `segment_managed_by == "experiment"` (S10).
+- **Event ingestion:** `POST /api/v1/events/`, `X-Environment-Key` (client-side key), body
+  `{"events": [...]}`; the event string is the metric's **`definition.event`**, not its display
+  name. `guardian sim --list-metrics` prints the map.
+- **A `sim` dry run makes no call at all**, because an identity evaluation *is* the exposure
   (`D-I4-03`). Arm inspection is the explicit `--probe N`.
 
 ### Carried forward, not forgotten
@@ -158,14 +168,10 @@ person to approve the numbers it judges against. In order:
 | --- | --- | --- |
 | **S9b** — what is served in the seconds right after `complete/` | **I8** | Needs a real write and an approval token (rule 2); I8 makes that write anyway (`D-I4-07`) |
 | `timestamp_unit` seconds vs milliseconds | stays a flag | The identities endpoint 403s to the master key, so attribution cannot be confirmed from the API side (`D-I4-08`). Test instrument only |
-| `verdicts.py` folded into `report.py` | I12 | Cosmetic; left alone to avoid churning `guardian verdicts` output before the demo |
-| 429 / timeout behaviour never observed live | I6 soak | The read gateway retries `RATE_LIMITED` and `TIMEOUT` with bounded backoff (V7 resolved); the soak is the first thing likely to hit one |
-| Server-side `status` filter casing | filtered client-side | Docs say UPPER, payloads are lower; harmless |
-
-**Live reads time out intermittently.** Several `get_experiment*` calls returned `ReadTimeout`
-during I4 and succeeded on a re-run. Per-experiment isolation means one failure never stops the
-others, and the failures are printed — so re-run `report`/`verdicts` rather than treating a timeout
-as a finding.
+| Metric 381's ceiling back to ~0.02 | before real payment traffic | `D-I5-02`; demo traffic makes a realistic ceiling mask the harm verdict |
+| 429 / timeout shape never observed live | **I6 soak** | Never seen; record it in `SPIKE_FINDINGS.md` if the soak meets one |
+| `verdicts.py` folded into `report.py` | I12 | Cosmetic; `explain`/`live_detail` now live there too |
+| `min_runtime_hours: 0`, `allow_unknown_srm: true` | stay as they are | Both marked demo-only. `srm_p_value` is null on **every** live experiment, so `allow_unknown_srm: false` would make the whole project DATA_UNTRUSTED — this is a property of the instance, not a choice |
 
 ## 6. Facts that cost real time to establish — do not re-measure
 
@@ -249,7 +255,7 @@ an LLM's own output.
 | **I2** | Setup wizard, broker, doctor | **Mixed** | Wizard steps, validators and `doctor` checks are formulaic → **Sonnet**. The credential broker, the redactor and the non-interactive **fail-closed** path are security-critical → **Opus**, and let Opus write the secret-canary test |
 | **I3** | Live read path and report | **Sonnet** | Finishing a specified fetch + a read-only report. Shapes are already recorded in `SPIKE_FINDINGS.md`, and the drift test catches mistakes. Keep the per-experiment error isolation under review |
 | **I4** | Live spikes | **Opus** | The point of I4 is *interpreting* live behaviour (S3 `chance_to_win` direction). This sets `win_probability_semantics`, which gates G5 and therefore every harm verdict. Highest reasoning-per-line in the project |
-| **I5** | Verdicts on live data | **Opus** | Statistical judgment: the verdict ladder, Wilson ceilings, criticality, `primary_metric_map`, and a policy migration to v3. Being subtly wrong here is invisible and dangerous |
+| **I5** | Verdicts on live data | **Opus** | Statistical judgment: the verdict ladder, Wilson ceilings, criticality and `primary_metric_map`. Being subtly wrong here is invisible and dangerous. **Done: no v3 migration was needed** - I5 added values, not schema keys, so `policy_version` stays 2 |
 | **I6** | Monitor soak, read-only | **Sonnet** | A 30-minute read-only soak and a dedupe check. Long, cheap, low-judgment. Good candidate to run in the background |
 | **I7** | Proposal graph to the gate | **Opus** | `kill -9`-and-resume correctness, interrupt semantics, SUPERSEDED on stale evidence, token binding. Concurrency and crash-recovery bugs survive green tests |
 | **I8** | Real end experiment and shift | **Opus** | The first **irreversible** live write (`complete/` ends the experiment *and* redirects traffic). Partial-state handling, read-back, identity probe. Do not economise here |

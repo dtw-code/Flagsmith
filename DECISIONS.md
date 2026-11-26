@@ -638,3 +638,40 @@ recorded there instead of spending an approval on a spike.
 returns 403 to the master key, so the simulator's own events cannot be confirmed from the API side,
 and the events endpoint accepts a batch without echoing what it attributed. The unit stays a flag
 (`--timestamp-unit`), defaulting to seconds. It affects the test instrument only, never a verdict.
+
+`D-I5-01` **`guardian verdicts --live`.** The ladder now runs over evidence fetched from Flagsmith,
+sharing `_report`'s construction deliberately: a verdict must be reached on exactly the evidence
+`guardian report` prints, or the two commands could disagree with no way to tell which to trust.
+`--detail` prints the per-metric comparison and is the artefact a person approves. An experiment
+whose results are null is **not** skipped - the integrity gates are what should report that, and
+dropping it would hide the case.
+
+`D-I5-02` **Metric 381's ceiling is 0.60, demo-calibrated, and that is a deliberate compromise.**
+A ceiling is compared against the Wilson lower bound. On live demo traffic experiment 661 puts
+control at 0.4326 and the bad variant at 0.8013. A production-realistic 0.02 makes **control**
+breach, which yields SYSTEMIC_FAILURE ("a rollback would not help") - outranking SEVERE_HARM and
+routing to `notify_only`, so no rollback proposal is ever created. 0.60 sits in the window where the
+variant breaches and control does not, so the ceiling reinforces the harm verdict instead of masking
+it. The ladder is right and the demo traffic is the problem. Approved with that understood; both
+readings are tested in `tests/unit/test_policy_live.py`, which asserts the *window* rather than the
+literal number so a later re-calibration still has to satisfy it.
+
+`D-I5-03` **Step 9's `policy.draft.yaml` could never be merged, and now can.** It keyed metrics by
+NAME, wrote `critical`/`ceiling` instead of `criticality`/`abs_ceiling`, offered a `kind` vocabulary
+(`conversion`/`guardrail`) the strict loader does not accept, and carried a `status: UNCONFIRMED`
+key it would refuse outright. All 47 setup tests passed because none of them ever *loaded* the
+draft. Fixed to emit policy-shaped output keyed by metric id, and the new tests merge the draft into
+`policy.yaml` and run it through the real strict loader. Same lesson as `D-I2-08` and `D-I2-11`: a
+test that stops short of the real consumer proves nothing.
+
+`D-I5-04` **`max_results_age_minutes` stays 30, and idle experiments reading DATA_UNTRUSTED is
+correct.** Experiments 494/495/496/654 are stale on age alone because nothing sends them traffic.
+Raising the gate to enrich the demo would weaken a real safety property - never judging on numbers
+that may describe a world that has moved. When a later milestone needs one of them to reach a
+verdict, refresh it with `guardian sim --send`. Note that Flagsmith's `as_of` only advances when it
+recomputes, so `stale_results` conflates "no new traffic" with "stale pipeline"; the conservative
+reading is the same either way.
+
+`D-I5-05` **Only metric 381 is critical.** `criticality` drives priority and `alert`, not the
+verdict. A payment failure regression is the one case here that warrants paging; marking the
+success-rate goal metrics critical would alert on every payment experiment. Approved at I5.

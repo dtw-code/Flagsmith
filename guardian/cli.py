@@ -12,7 +12,7 @@ from . import doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOCK_FILE = ".guardian/fixture_clock.json"
-USAGE = ("usage: guardian sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | doctor [--fixtures] | verdicts | verdicts-detail | watch [--cycles N] [--advance] | inbox | review <proposal_id> | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
+USAGE = ("usage: guardian sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] | inbox | review <proposal_id> | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
          "flags stale [--repo PATH] | audit show --proposal <id> | --experiment <id> | audit verify | fixtures advance|reset")
 
 
@@ -201,6 +201,52 @@ def _sim(a: list[str]) -> int:
     return 1 if res.errors else 0
 
 
+def _live_evidence(a: list[str]) -> tuple[dict, int] | None:
+    """Fetch the evidence for every live experiment, once, for the verdict commands (I5).
+
+    Read-only. Shares `_report`'s construction deliberately: a verdict must be reached on exactly
+    the evidence `guardian report` shows, or the two commands could disagree and nobody would know
+    which to trust. Returns None and prints the reason when credentials or the transport are
+    missing, so the caller just exits.
+    """
+    from datetime import datetime, timezone
+
+    from .gateway.mcp_client import McpTransport, TransportError
+    from .setup.broker import Broker, MissingSecret, is_interactive
+    from .setup.config import load as load_config
+    from .setup.store import SecretStore
+    from .sources.mcp import McpResultsSource
+
+    cfg = load_config(root=ROOT)
+    project = int(_arg(a, "--project") or 0) or cfg.flagsmith.project_id
+    env_id = int(_arg(a, "--environment") or 0) or None
+    broker = Broker(store=SecretStore(path=ROOT / ".env"), interactive=is_interactive())
+    try:
+        key = broker.require("FLAGSMITH_API_KEY", "read experiments for the verdict table")
+    except MissingSecret as e:
+        print(f"{e}")
+        print("Or run `guardian verdicts` with no --live to read the recorded payloads.")
+        return None
+    try:
+        transport = McpTransport(os.environ.get("FLAGSMITH_MCP_URL", "") or cfg.flagsmith.mcp_url, key)
+    except TransportError as e:
+        print(f"could not reach the MCP server: {e}")
+        return None
+    try:
+        src = McpResultsSource(transport=transport, project_id=project)
+        now = datetime.now(timezone.utc).isoformat()
+        evidence = {}
+        for s in src.discover_experiments(project, environment_id=env_id):
+            evidence[int(s.experiment_id)] = src.fetch_evidence(s, now=now)
+    finally:
+        transport.close()
+    for e in src.errors:
+        print(f"error  {e.message}  (experiment {e.experiment_id})")
+    if src.errors:
+        print("A read that timed out is not a finding - re-run. One failure never stops the others.")
+    return evidence, project
+
+
 def _review(a: list[str]) -> int:
     from . import app
     from .review import run_review
@@ -344,13 +390,21 @@ def main(argv: list[str] | None = None) -> int:
     cmd = a[0]
     if cmd == "doctor":
         return doctor.run(a[1:])
-    if cmd == "verdicts":
+    if cmd in ("verdicts", "verdicts-detail"):
         from . import verdicts
-        print(verdicts.render(verdicts.table()))
-        return 0
-    if cmd == "verdicts-detail":
-        from . import verdicts
-        print(verdicts.detail())
+        detail = cmd == "verdicts-detail" or "--detail" in a
+        if "--live" not in a:
+            print(verdicts.detail() if detail else verdicts.render(verdicts.table()))
+            return 0
+        got = _live_evidence(a)
+        if got is None:
+            return 2
+        evidence, project = got
+        if not evidence:
+            print(f"no experiments found in project {project}")
+            return 1
+        print(verdicts.live_detail(evidence) if detail
+              else verdicts.render(verdicts.live_rows(evidence)))
         return 0
     if cmd == "watch":
         from . import app

@@ -670,3 +670,95 @@ def test_the_wizard_summary_reports_the_key_it_just_stored(tmp_path, monkeypatch
     w.step12_summary()
     assert FAKE_CLIENT[-4:] in ch.transcript
     assert "OLD_" not in ch.transcript and "ser." not in ch.transcript
+
+
+# =========================================================================== step 9, the policy draft
+# I5 found that step 9's draft could never be merged into `policy.yaml`: it keyed metrics by NAME,
+# wrote `critical`/`ceiling` instead of `criticality`/`abs_ceiling`, offered a `kind` vocabulary
+# (`conversion`/`guardrail`) the strict loader does not accept, and carried a `status` key it would
+# refuse outright. Every setup test passed anyway, because none of them tried to LOAD the draft.
+# These do (D-I5-03).
+DRAFT_EXPS = {"results": [{"id": 661, "name": "Guardian Payment Failure Test"}]}
+DRAFT_DETAIL = {"id": 661, "metrics": [
+    {"metric": 381, "metric_name": "Payment Failure Rate", "expected_direction": "decrease"},
+    {"metric": 380, "metric_name": "Payment Success Rate", "expected_direction": "increase"}]}
+
+
+def draft_mcp(tool: str, args: dict, key: str | None = None):
+    if not key:
+        raise RuntimeError("no Flagsmith key given")
+    if tool == "list_experiments":
+        return DRAFT_EXPS
+    if tool == "get_experiment":
+        return DRAFT_DETAIL
+    return good_mcp(tool, args, key)
+
+
+def _draft_wizard(tmp_path, ch):
+    s = keyed_store(tmp_path)
+    w = Wizard(ch, s, Probes(mcp_call=draft_mcp), root=tmp_path)
+    w.cfg.flagsmith.sandbox_environment = C.EnvRef(id=119158, name="Development")
+    w._env_payload = [{"id": 119158, "name": "Development", "api_key": FAKE_CLIENT}]
+    return w
+
+
+def test_step9_writes_a_draft_that_policy_yaml_can_actually_load(tmp_path):
+    """The whole point of the draft: a person edits it into policy.yaml. So it must validate.
+
+    This asserts against the real strict loader rather than a shape of our own, so it stays honest
+    if the policy schema changes.
+    """
+    import yaml as Y
+
+    from guardian.policy import load as load_policy
+
+    ch = ScriptedSetupChannel(choices=["381 Payment Failure Rate", "failure_rate", "standard"],
+                              confirms=[True, False], texts=["0.60"])
+    r = _draft_wizard(tmp_path, ch).step9_metrics()
+    assert r.status == OK, r.detail
+
+    draft = Y.safe_load((tmp_path / "policy.draft.yaml").read_text(encoding="utf-8"))
+    base = Y.safe_load(Path("policy.yaml").read_text(encoding="utf-8"))
+    merged = {**base, "metrics": {**base["metrics"], **draft["metrics"]},
+              "primary_metric_map": {**base["primary_metric_map"], **draft["primary_metric_map"]}}
+    out = tmp_path / "merged.yaml"
+    out.write_text(Y.safe_dump(merged), encoding="utf-8")
+    policy = load_policy(out)                       # strict: raises on an unknown key or enum
+    assert policy.metrics["381"].kind == "failure_rate"
+    assert policy.metrics["381"].criticality == "critical"
+    assert policy.metrics["381"].abs_ceiling == 0.60
+    assert policy.primary_metric_map["661"] == "381"
+
+
+def test_the_draft_keys_metrics_by_id_not_by_name(tmp_path):
+    """A name is not a stable key and is not what policy.yaml looks up."""
+    import yaml as Y
+
+    ch = ScriptedSetupChannel(choices=["381 Payment Failure Rate", "standard", "standard"],
+                              confirms=[False, False])
+    _draft_wizard(tmp_path, ch).step9_metrics()
+    draft = Y.safe_load((tmp_path / "policy.draft.yaml").read_text(encoding="utf-8"))
+    assert set(draft["metrics"]) == {"381", "380"}
+    assert draft["primary_metric_map"] == {"661": "381"}
+    assert "Payment Failure Rate" not in draft["metrics"]
+
+
+def test_the_draft_says_nothing_is_approved_and_warns_about_the_control_breach(tmp_path):
+    """The trap I5 hit: a sane-looking ceiling the control arm breaches masks the harm verdict."""
+    ch = ScriptedSetupChannel(choices=["381 Payment Failure Rate", "standard", "standard"],
+                              confirms=[False, False])
+    _draft_wizard(tmp_path, ch).step9_metrics()
+    text = (tmp_path / "policy.draft.yaml").read_text(encoding="utf-8")
+    assert "NOTHING here is approved" in text
+    assert "SYSTEMIC_FAILURE" in text and "Wilson" in text
+
+
+def test_a_blank_ceiling_becomes_none_rather_than_a_guess(tmp_path):
+    """`ask_text` with no answer must not silently install a ceiling nobody chose."""
+    import yaml as Y
+
+    ch = ScriptedSetupChannel(choices=["380 Payment Success Rate", "failure_rate", "failure_rate"],
+                              confirms=[False, False], texts=["", ""])
+    _draft_wizard(tmp_path, ch).step9_metrics()
+    draft = Y.safe_load((tmp_path / "policy.draft.yaml").read_text(encoding="utf-8"))
+    assert draft["metrics"]["381"]["abs_ceiling"] is None

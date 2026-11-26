@@ -73,6 +73,19 @@ REQUIRED_MGMT_PATHS = [
 ]
 
 
+DRAFT_HEADER = (
+    "# DRAFT written by `guardian setup`. NOTHING here is approved.\n"
+    "#\n"
+    "# These two blocks are shaped to drop straight into `policy.yaml`: metrics are keyed by\n"
+    "# metric ID (not name), and `kind`/`criticality`/`abs_ceiling` use policy.yaml's own\n"
+    "# vocabulary, because its loader is strict and refuses anything else (D-I5-03).\n"
+    "#\n"
+    "# A ceiling is compared against the Wilson LOWER bound, and a ceiling the CONTROL arm\n"
+    "# breaches yields SYSTEMIC_FAILURE - which routes to notify_only and produces no rollback\n"
+    "# proposal. Check a candidate ceiling against live control rates before approving it.\n"
+)
+
+
 class Wizard:
     def __init__(self, channel, store: SecretStore, probes: Probes | None = None, *,
                  root: Path | None = None, config: Config | None = None):
@@ -336,24 +349,40 @@ class Wizard:
                 detail = self._mcp("get_experiment", {"environment_api_key": env_key, "experiment_id": eid})
             except Exception:
                 continue
-            names = [m.get("metric_name") or str(m.get("metric")) for m in (detail or {}).get("metrics", [])]
-            if not names:
+            # The id is what policy.yaml keys on, and the name is what a person can answer about,
+            # so carry both and write the id (D-I5-03).
+            metrics = [(str(m.get("metric")), m.get("metric_name") or str(m.get("metric")),
+                        str(m.get("expected_direction") or ""))
+                       for m in (detail or {}).get("metrics", []) if m.get("metric") is not None]
+            if not metrics:
                 continue
-            primary = self.ch.ask_choice(f"Experiment {eid} ({exp.get('name')}) primary metric", names, names[0])
-            draft["primary_metric_map"][str(eid)] = primary
-            for n in names:
-                kind = self.ch.ask_choice(f"  {n}: kind", ["conversion", "failure_rate", "guardrail"], "conversion")
-                crit = self.ch.confirm(f"  {n}: is it critical?")
-                entry: dict[str, Any] = {"kind": kind, "critical": crit, "status": "UNCONFIRMED"}
+            labels = [f"{mid} {name}" for mid, name, _ in metrics]
+            chosen = self.ch.ask_choice(f"Experiment {eid} ({exp.get('name')}) primary metric",
+                                        labels, labels[0])
+            draft["primary_metric_map"][str(eid)] = chosen.split(" ", 1)[0]
+            for mid, name, direction in metrics:
+                if mid in draft["metrics"]:
+                    continue
+                hint = f"  {mid} {name}" + (f" (expected {direction})" if direction else "")
+                # `kind` and `criticality` use policy.yaml's own vocabulary, not a friendlier one:
+                # the strict loader refuses anything else, so a draft in other words cannot merge.
+                kind = self.ch.ask_choice(f"{hint}: kind", ["standard", "failure_rate"], "standard")
+                crit = self.ch.confirm(f"{hint}: is it critical? (raises priority and alerts)")
+                entry: dict[str, Any] = {"kind": kind,
+                                         "criticality": "critical" if crit else "standard"}
                 if kind == "failure_rate":
-                    entry["ceiling"] = self.ch.ask_text(f"  {n}: ceiling (e.g. 0.02)", "0.02")
-                draft["metrics"][n] = entry
+                    raw = self.ch.ask_text(f"{hint}: abs_ceiling, or blank for none", "")
+                    try:
+                        entry["abs_ceiling"] = float(raw) if raw.strip() else None
+                    except ValueError:
+                        entry["abs_ceiling"] = None
+                draft["metrics"][mid] = entry
         p = self.root / "policy.draft.yaml"
-        p.write_text("# DRAFT, written by `guardian setup`. Every value is UNCONFIRMED until you\n"
-                     "# approve it at the I5 checkpoint, which is when it is merged into policy.yaml.\n"
-                     + yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
-        return self._record("metrics", OK, f"{len(draft['primary_metric_map'])} experiment(s) drafted into {p.name} "
-                                           "(all UNCONFIRMED until I5)")
+        p.write_text(DRAFT_HEADER + yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
+        return self._record("metrics", OK,
+                            f"{len(draft['primary_metric_map'])} experiment(s) and "
+                            f"{len(draft['metrics'])} metric(s) drafted into {p.name}; "
+                            "nothing is approved until a person merges it into policy.yaml")
 
     def step10_slack(self) -> StepResult:
         if not self.ch.confirm("Add the Slack channel? (off by default)"):
