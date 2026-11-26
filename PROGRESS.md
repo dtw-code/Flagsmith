@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I1 complete** · 2026-11-26
+Last updated: **I2 complete, awaiting your `guardian setup` run** · 2026-11-26
 
 ---
 
@@ -84,9 +84,9 @@ not pay for both.
 | I | Goal | Checkpoint | State |
 | --- | --- | --- | --- |
 | **I0** | Inventory and freeze both repos | **Yes** | **DONE**, Q1–Q4 answered (`D-I1-01..04`) |
-| **I1** | One repo, one package, both suites green, no behaviour change | no | **DONE** — fast gate 318 pass / 2 skip; S1–S14 14/14 |
-| I2 | Setup wizard, credential broker, merged `doctor` | **Yes** | **NEXT** |
-| I3 | Live read path and `guardian report` | **Yes** | not started |
+| **I1** | One repo, one package, both suites green, no behaviour change | no | **DONE** |
+| **I2** | Setup wizard, credential broker, merged `doctor` | **Yes** | **DONE** — awaiting your `guardian setup --profile sandbox` + `doctor` output |
+| I3 | Live read path and `guardian report` | **Yes** | **NEXT** (after your doctor output) |
 | I4 | Live spikes on a real seeded experiment | **Yes** | not started |
 | I5 | Verdicts on live data, thresholds approved | **Yes** | not started |
 | I6 | Monitor graph live, read-only soak | no | not started |
@@ -99,43 +99,29 @@ not pay for both.
 
 ## 5. Resume point — what to do next
 
-**I1 is complete (`db0ecd9`). I2 is next and it IS a human checkpoint**, so it ends by stopping for
-the user — and it is the milestone where plan §11 Q1–Q7 finally have to be answered, because
-`guardian setup` prompts for exactly those values.
+**I2 is complete (`b6e400a`). It is a human checkpoint**: you run
+`guardian setup --profile sandbox` then `guardian doctor` in your own terminal and paste the doctor
+output. Nothing in I3 should start before that, because I3's whole point is the first live read.
 
-**What I1 leaves for I2, in this order:**
+**Then I3, in this order:**
 
-1. **Build `guardian setup`** (plan §7 in full): the 12 wizard steps, `setup/{wizard,broker,
-   validators,store}.py`. Every other command refuses to start until it has completed once.
-   Validate the Flagsmith key with `list_organizations`, **never** `tools/list` — that succeeds
-   with a bad key (B0).
-2. **The credential broker**: `broker.require(name, purpose)` hands secrets to *adapters*, never to
-   a graph, and only when the adapter is built. Interactive ⇒ hidden prompt; non-interactive ⇒
-   **fail closed**, audit the skip, keep watching the other experiments.
-3. **Register every loaded secret with the one redactor** (`gateway/redact.py`), by value, not by
-   name.
-4. **The secret-canary test** (plan §7.3): run a fixture scenario with fake secrets of known value,
-   then scan the SQLite store, checkpoint DB, logs, `out/`, fixtures, git objects and PR bodies.
-   Any hit fails the build. `D-I1-04` already removed the one real key from the repo, and I1 proved
-   that sweep by hand — the canary makes it permanent.
-5. **`guardian.yaml` and root `cleanup.yaml`** (neither exists yet, `V4`), and lift the hard-coded
-   ids out of `adapters/sandbox.py`, `chaos.py`, `scenarios.py` and `policy.yaml`
-   (`INTEGRATION_MAP.md` §5). The `demo` profile must keep 2b's values so the lock is unchanged.
-6. **Merge `doctor`**: config files valid, secrets present by **name only**, `.gitignore` covers
-   `.env`, MCP reachable, `list_organizations` works, `tools/list` holds every tool the plan uses,
-   write tools match the B1 list, `gh` auth (**absent here**, `V10`), model probes, SQLite
-   triggers, kill-switch path.
-7. **DoD:** wizard tests and the canary green; `doctor --profile demo` passes with **no secrets
-   present**. Then **stop**: the user runs `guardian setup --profile sandbox` in their own terminal
-   and pastes only the `doctor` output. Never ask them for a key in chat (rule 6).
-
-**Plan §11 is answered (`D-I2-01`), so the wizard has its values:** demo app as cleanup target with
-a real repo later · Development 119158 only, no production ever · simulator allowed and the user
-creates the two I4 experiments · ceilings stay placeholders until I5 · **no LLM** (scripted
-narrator, report-only cleanup) · terminal now, web at I11, **Slack dropped**.
-
-**Deferred into I3** (do not do these in I2): `guardian/mapping.py` and the `stats.py` signature
-change (`D-I1-12`), `McpResultsSource`, `guardian report`, emptying `_import/`.
+1. Move Mini-Graph 1's `transport.py` out of `_import/` to `gateway/mcp_client.py`; point
+   `setup/probes.py` at it and drop 2b's `adapters/mcp_client.py` (`D-I0-06`, `D-I2-06`).
+2. Build `guardian/mapping.py` and `guardian/models.py` from Mini-Graph 1's `mapping.py` and
+   `state.py`; change `stats.py` to take the evidence snapshot (`D-I1-01`, `D-I1-12`). Add the X2
+   grep test, excluding `mapping.py`, `fixtures/`, `adapters/flagstore.py`, `adapters/sandbox.py`,
+   and **assert that exclusion list in the test** so it cannot grow quietly.
+3. `McpResultsSource` in `sources/mcp.py`: org → project → env → `list_experiments(environment_api_key)`
+   → `get_experiment`, `get_experiment_exposures`, `get_experiment_results`. **One failing call
+   never stops the other experiments.**
+4. `guardian report` from Mini-Graph 1's B4: raw Flagsmith numbers per arm, as-of age, SRM p-value,
+   **no verdicts**. Writes JSON to `out/`. Fold `verdicts.py` in here (`D-I1-09`).
+5. Contract/drift test: `--record` live responses share key sets with `fixtures/real/`;
+   `doctor --live --check-drift` reports differences.
+6. **Empty `_import/` and delete it** — acceptance test X3.
+7. **DoD:** a live run lists the same experiments as the Flagsmith UI; null results show "not
+   computed yet". **Checkpoint:** you compare `guardian report` with the UI for two experiments,
+   number by number.
 
 ## 6. Facts that cost real time to establish — do not re-measure
 
