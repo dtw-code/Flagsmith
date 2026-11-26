@@ -66,13 +66,14 @@ This repo now has its own `.venv` on Python 3.13.0, built from `requirements.txt
 | `-m "unit or fixtures"` | ~50 s | **The default**, whenever code changed |
 | one file, or `-k <expr>` | seconds | While chasing one failure — never the whole tier to diagnose one test |
 | `guardian demo run all` | ~3 min | When graph/CLI **wiring** changed, and once before a checkpoint. The real S1–S14 lock |
-| `-m slow -n 8 --dist loadfile` | **~16 min** | **Only before a human checkpoint**, and only if the milestone touched the cleanup / git / GitHub / finish / crash-resume paths |
+| `-m slow -n 4 --dist loadfile` | **~16 min** | **Only before a human checkpoint**, and only if the milestone touched the cleanup / git / GitHub / finish / crash-resume paths |
 | bare `pytest` | ~16 min+ | **Never** |
 
 Three rules that cost time to learn: do not re-run the heavy tier to confirm something the fast
-gate and `demo run all` already showed; parallelism is **settled** at `-n 8 --dist loadfile`
-(`D-I1-07`, `D-I1-10`) — do not re-measure it; and a tuning experiment is not verification, so do
-not pay for both.
+gate and `demo run all` already showed; **parallelism is settled at `-n 4 --dist loadfile` and buys
+nothing** — the contended resource is process creation, which is the very thing those tests do, so
+`-n 8` is flaky (`WinError 5` from `CreateProcess`) and the tier costs ~16 min at any worker count
+(`D-I2-09`); and a tuning experiment is not verification, so do not pay for both.
 
 - The `python` on PATH is msys and **has no pip** — always use a venv's `python.exe` (`D-M1-02`).
 - `rg` is on PATH. **`gh` is not** — GitHub stays on a fine-grained token through I10 (`V10`).
@@ -145,8 +146,10 @@ output. Nothing in I3 should start before that, because I3's whole point is the 
   add`+`remove` is ~0 ms and the demo app's own tests run in 0.02 s. The cost is ~2.7 s of import
   tax **per spawned process**, and the crash tests spawn processes on purpose. `guardian.cli` is
   187 ms because the CLI already dispatches lazily — leave that alone (`D-I1-07`).
-- **Use `-n 8` for the slow tier, never `-n 16`.** 920 s serial → 296 s at `-n 8`; `-n 16` is
-  *slower* because the tests spawn their own subprocesses and oversubscribe the 16 cores.
+- **Slow tier: `-n 4 --dist loadfile`, ~16 min, and parallelism does not help.** Measured over all
+  six files: `-n 4` 989 s green · `-n 8` 468 s but flaky (`WinError 5` from `CreateProcess`) ·
+  `-n 16` worse. The earlier "296 s at `-n 8`" was over five files, before `test_proposal_crash.py`
+  was found, and does not hold (`D-I2-09`).
 - **`test_scenarios` does not cover S1–S14** despite its name and its 28 s. It asserts all 14 are
   registered but parametrises six (S1, S4, S5, S6, S7, S9); the other eight run only under
   `guardian demo run all`, which no pytest file calls (`D-I1-05`). The milestone gate must call the

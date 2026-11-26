@@ -1,0 +1,42 @@
+# guardian.yaml - written by `guardian setup`, safe to edit by hand.
+# NO SECRETS HERE: keys and tokens live in .env or the OS keyring (plan section 6).
+config_version: 1
+profile: sandbox
+flagsmith:
+  mcp_url: https://mcp.flagsmith.com
+  api_url: ''
+  organisation_id: null
+  project_id: 55611
+  sandbox_environment:
+    id: 119158
+    name: Development
+  target_environments: []
+github:
+  repo: ''
+  default_branch: ''
+  auth: token
+target_repo_path: fixtures/demo_app
+llm:
+  enabled: false
+  narrator_model: ''
+  coder_model: ''
+  llm_for_code: false
+channels:
+- cli
+adapters: {}
+completed_steps:
+- profile
+- summary
+- profile
+- target_repo
+- approval_secret
+- summary
+skipped_steps:
+- flagsmith_key
+- targets
+- client_key
+- management_api
+- github
+- llm
+- metrics
+- slack

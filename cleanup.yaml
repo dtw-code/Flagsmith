@@ -1,0 +1,21 @@
+# cleanup.yaml - written by `guardian setup`, safe to edit.
+repo_path: fixtures/demo_app
+branch_prefix: guardian/
+language_pack: python
+commands:
+  test:
+  - python -m pytest -q
+limits:
+  max_changed_lines: 120
+  window_lines: 15
+  model_tries: 3
+excluded_globs:
+- '**/.git/**'
+- '**/node_modules/**'
+- '**/.venv/**'
+- '**/build/**'
+keep_patterns:
+- trackEvent
+- track_event
+llm_allowlist:
+- '*.py'

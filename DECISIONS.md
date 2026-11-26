@@ -424,3 +424,21 @@ than reality**, which is precisely how this class of bug survives a green suite.
 the real channel defaults to `False` and takes an explicit `default=True` for opt-out prompts, and
 the fake now returns the *default* rather than a hard `False`. Three tests added: the real channel
 declines on a bare Enter, and production and Slack both stay off when the person just presses Enter.
+
+**D-I2-09 - Parallelism buys nothing on the full slow tier; the gate is `-n 4 --dist loadfile`.**
+At the I2 checkpoint the tier failed at `-n 8 --dist loadfile`:
+`test_proposal_crash.py::test_kill_at_every_boundary_then_resume[await_decision:before]` died with
+`PermissionError: [WinError 5] Access is denied` from `CreateProcess` - Windows refusing to spawn a
+process under load. Not a logic failure: run alone, that test's 14 cases pass in 144 s.
+
+**This corrects `D-I1-07` and `D-I1-10`.** The "920 s serial -> 296 s at -n 8" figure was measured
+over **five** files (108 tests), before `D-I1-08` revealed that `test_proposal_crash.py` had been
+missed. With all six files (126 tests) the honest numbers are: `-n 4 --dist loadfile` **989 s,
+green**; `-n 8 --dist loadfile` 468 s but **flaky**; `-n 16` slower still. Since the contended
+resource *is* process creation, and the tier exists to spawn processes, extra workers compete for
+exactly what the tests need. So the tier costs roughly **16 minutes whatever the worker count**,
+and the speedup I claimed earlier does not hold.
+
+Pinned: `-m slow -n 4 --dist loadfile`, the only fully green parallel configuration. This makes the
+user's instruction (`D-I1-14`) sharper rather than weaker - the heavy tier is expensive full stop,
+so run it only before a human checkpoint, and never to re-confirm the cheap gates.
