@@ -55,6 +55,11 @@ class McpResultsSource:
     errors: list[RunError] = field(default_factory=list)
     _cache: dict[tuple, tuple[float, ToolResult]] = field(default_factory=dict)
     _environments: list[Environment] | None = None
+    fixed_now: str | None = None                     # replay only: pin "now" next to the recorded results
+
+    def now(self) -> str:
+        from datetime import datetime, timezone
+        return self.fixed_now or datetime.now(timezone.utc).isoformat()
 
     # ------------------------------------------------------------------ the seam
     def call(self, tool: str, args: dict | None = None) -> ToolResult:

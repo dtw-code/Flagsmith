@@ -42,7 +42,7 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
         return _build_live_runtime(policy, cfg, mode, max_cycles=max_cycles, channel=channel)
     if source_name != "fixtures":
         raise NotWired(f"RESULTS_SOURCE must be fixtures or mcp, got {source_name!r}")
-    conn = db.open_db(os.environ.get("GUARDIAN_DB_PATH", ".guardian/guardian.db"))
+    conn = db.open_db(db_path())
     source = FixtureResultsSource(clock=FixtureClock(CLOCK_FILE))
     # The credential broker (plan section 7.2). Adapters get their secrets through it, so every
     # value handed out is registered with the redactor BY VALUE and a missing secret in a
@@ -108,6 +108,26 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
 
 
 LIVE_DB = ".guardian/live.db"
+REPLAY_DB = ".guardian/replay.db"
+REPLAY_DIR = "fixtures/replay_661"
+
+
+def db_path() -> str:
+    """One answer for every command: the fixture world, live reads, or a replay each keep their own database."""
+    if os.environ.get("GUARDIAN_DB_PATH"):
+        return os.environ["GUARDIAN_DB_PATH"]
+    if os.environ.get("RESULTS_SOURCE") == "mcp":
+        return REPLAY_DB if os.environ.get("GUARDIAN_REPLAY_DIR") else LIVE_DB
+    return ".guardian/guardian.db"
+
+
+def _replay_now(directory: str) -> str:
+    """Just after the recorded results' as_of, so the staleness gate (D-I5-04) judges the recording as fresh."""
+    import json
+    from datetime import datetime, timedelta
+    f = next(Path(directory).glob("call_get_experiment_results_*.json"))
+    as_of = json.loads(f.read_text(encoding="utf-8"))["structured_content"]["results"]["as_of"]
+    return (datetime.fromisoformat(as_of.replace("Z", "+00:00")) + timedelta(minutes=1)).isoformat()
 
 
 def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None) -> Runtime:
@@ -123,17 +143,22 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
 
     if mode != "dry_run":
         raise NotWired("RESULTS_SOURCE=mcp is read-only until I8: run it with GUARDIAN_MODE=dry_run")
-    conn = db.open_db(os.environ.get("GUARDIAN_DB_PATH", LIVE_DB))
+    conn = db.open_db(db_path())
     redactor = Redactor()
     broker = Broker(store=SecretStore(path=ROOT / ".env"), redactor=redactor, conn=conn,
                     channel=channel, interactive=is_interactive())
-    key = broker.require("FLAGSMITH_API_KEY", "read experiments for the live monitor")
-    try:
-        transport = McpTransport(os.environ.get("FLAGSMITH_MCP_URL", "") or cfg.flagsmith.mcp_url, key, redact=redactor.text)
-    except TransportError as e:
-        raise NotWired(f"could not reach the MCP server: {e}") from e
     project = int(os.environ.get("GUARDIAN_PROJECT_ID", 0) or 0) or cfg.flagsmith.project_id
-    source = McpResultsSource(transport=transport, project_id=project)
+    replay = os.environ.get("GUARDIAN_REPLAY_DIR")
+    if replay:                                   # recorded real payloads: no network, no Flagsmith key needed
+        from .gateway.mcp_client import FixtureTransport
+        source = McpResultsSource(transport=FixtureTransport(replay), project_id=project, fixed_now=_replay_now(replay))
+    else:
+        key = broker.require("FLAGSMITH_API_KEY", "read experiments for the live monitor")
+        try:
+            transport = McpTransport(os.environ.get("FLAGSMITH_MCP_URL", "") or cfg.flagsmith.mcp_url, key, redact=redactor.text)
+        except TransportError as e:
+            raise NotWired(f"could not reach the MCP server: {e}") from e
+        source = McpResultsSource(transport=transport, project_id=project)
     secrets = [broker.optional(k, "redaction") or "" for k in ("OPENROUTER_API_KEY", "APPROVAL_HMAC_SECRET", "GITHUB_TOKEN")]
     redactor.add(*[x for x in secrets if x])
     gw = Gateway(policy=policy, conn=conn, tools={t["name"]: t for t in doctor.load_tools()}, results_source=source,

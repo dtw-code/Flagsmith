@@ -285,6 +285,5 @@ B1's earlier note that overrides are "not listable through MCP" was about **iden
   `404 {"detail": "This environment does not store events in Flagsmith."}` on Development. The route
   and header from I4 are unchanged; the environment simply has event storage off (or it was never on
   for this key). Identity evaluation still counts as the exposure. Fix lives in the Flagsmith UI, not here.
-- `guardian sim` for `payment_failure_guard` reported arms `control` and `high_failure` (the flag's
-  variation key), while the verdict table labels the same arm `Variant_1` (the experiment's variant
-  name). Two names for one arm; `--rate` must use the variation key. Not investigated further.
+- Experiment 661's arm has variation key `Variant_1` and string value `high_failure`; `guardian sim` prints
+  the string value, the verdict table the key. Same arm. `--rate` takes the string value.

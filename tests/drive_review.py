@@ -17,7 +17,10 @@ from tests.helpers import make_runtime                          # noqa: E402
 from tests.live_helpers import make_live                        # noqa: E402
 
 tmp = Path(os.environ["DRIVE_DIR"])
-if os.environ.get("DRIVE_LIVE"):
+if os.environ.get("DRIVE_REPLAY"):
+    from tests.helpers import make_replay_runtime            # noqa: E402
+    rt, _, _ = make_replay_runtime(tmp)
+elif os.environ.get("DRIVE_LIVE"):
     rt, _, _, store = make_live(tmp, store_path=tmp / "store.json")
     spec = os.environ.get("DRIVE_CRASH_CALL")
     if spec:

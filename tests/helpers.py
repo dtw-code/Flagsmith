@@ -78,3 +78,28 @@ def make_runtime(tmp_path, *, policy=None, mode="dry_run", max_cycles=1, advance
     rt = Runtime(policy=gw.policy, conn=conn, gateway=gw, channel=chan, source=source, evidence_dir=tmp_path / "evidence",
                  sleep=lambda s: None, advance_clock=advance_clock, wait_between_cycles=False, max_cycles=max_cycles, **kw)
     return rt, chan, conn, source, be
+
+
+REPLAY = ROOT / "fixtures" / "replay_661"
+
+
+def make_replay_runtime(tmp_path, *, now=None, channel=None, mode="dry_run"):
+    """The monitor/proposal runtime over `McpResultsSource` + the recorded live experiment 661 (I7).
+
+    The same classes `guardian watch --replay` builds, minus the credential broker, so a test never touches a keyring.
+    """
+    from guardian import app
+    from guardian.channels.base import RecordingChannel
+    from guardian.gateway.mcp_client import FixtureTransport
+    from guardian.graphs.monitor import Runtime
+    from guardian.sources.mcp import McpResultsSource
+    policy = load(ROOT / "policy.yaml")
+    conn = db.open_db(tmp_path / "replay.db", synchronous="NORMAL")
+    source = McpResultsSource(transport=FixtureTransport(REPLAY), project_id=55611, fixed_now=now or app._replay_now(str(REPLAY)))
+    gw = Gateway(policy=policy, conn=conn, tools={t["name"]: t for t in doctor.load_tools()}, results_source=source, backends={},
+                 mode=mode, hmac_secret=SECRET, redactor=Redactor([CANARY]), env_keys={}, kill_switch_path=tmp_path / ".guardian_stop",
+                 sleep=lambda s: None)
+    chan = channel or RecordingChannel()
+    rt = Runtime(policy=policy, conn=conn, gateway=gw, channel=chan, source=source, evidence_dir=tmp_path / "evidence",
+                 sleep=lambda s: None, wait_between_cycles=False, max_cycles=1)
+    return rt, chan, conn

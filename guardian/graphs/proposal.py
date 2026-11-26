@@ -250,6 +250,12 @@ def build_proposal_graph(rt: Runtime, checkpointer):
         to_state = json.loads(row["to_state_json"])
         simulated = isinstance(rt.source, FixtureResultsSource)
         candidates = list(to_state["plans"].keys())
+
+        def _step_view(s: dict) -> dict:
+            """What the person sees per step, including the real tool and arguments (I7: nothing hidden behind prose)."""
+            return {"n": s["n"], "text": s["description"], "reversible": s["reversible"],
+                    "simulated": simulated and s["tool"] == "experiment_complete",
+                    "tool": s["tool"], "args": s.get("args"), "executed": gw.mode == "live"}
         steps_for = to_state["plans"][candidates[0]]
         lines = messages.winner_lines(v, policy.min_identities_per_variation) if row["kind"] == "ROLLOUT_WINNER" else messages.harm_lines(v)
         req = {"proposal_id": pid, "gate": GATE, "kind": row["kind"], "headline": messages.headline(v),
@@ -259,11 +265,8 @@ def build_proposal_graph(rt: Runtime, checkpointer):
                "evidence_hash": row["evidence_hash"], "evidence_lines": lines, "candidates": candidates,
                "choose_required": row["kind"] == "ROLLOUT_WINNER" and len(candidates) > 1,
                "plan_hashes": to_state["plan_hashes"], "typed_phrase": planlib.typed_phrase(row),
-               "steps": [{"n": s["n"], "text": s["description"], "reversible": s["reversible"],
-                          "simulated": simulated and s["tool"] == "experiment_complete"} for s in steps_for],
-               "steps_by_candidate": {k: [{"n": s["n"], "text": s["description"], "reversible": s["reversible"],
-                                           "simulated": simulated and s["tool"] == "experiment_complete"} for s in p]
-                                      for k, p in to_state["plans"].items()},
+               "steps": [_step_view(s) for s in steps_for],
+               "steps_by_candidate": {k: [_step_view(s) for s in p] for k, p in to_state["plans"].items()},
                "ttl_minutes": policy.approval_ttl_minutes}
         _audit_once(conn, "APPROVAL_REQUESTED", pid, row["evidence_hash"] + json.dumps(to_state["plan_hashes"], sort_keys=True), "system",
                     {"gate": GATE, "candidates": candidates, "plan_hashes": to_state["plan_hashes"],

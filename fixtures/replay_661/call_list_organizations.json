@@ -1,0 +1,54 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"count\":1,\"next\":null,\"previous\":null,\"results\":[{\"id\":41666,\"uuid\":\"08867945-c0b7-46f0-a012-f09c4b7b1967\",\"name\":\"g_space\",\"created_date\":\"2026-11-24T04:59:28.300133Z\",\"webhook_notification_email\":null,\"num_seats\":1,\"subscription\":{\"id\":40512,\"has_active_billing_periods\":false,\"current_billing_period\":null,\"deleted_at\":null,\"uuid\":\"4a76d985-89bc-4e04-b628-8e892b39a36c\",\"subscription_id\":null,\"subscription_date\":null,\"plan\":\"free\",\"max_seats\":1,\"max_api_calls\":50000,\"cancellation_date\":null,\"customer_id\":null,\"billing_status\":null,\"payment_method\":null,\"notes\":null},\"role\":\"ADMIN\",\"persist_trait_data\":true,\"block_access_to_admin\":false,\"stop_serving_flags\":false,\"api_limit_restriction_enabled\":true,\"api_limit_grace_period_used\":false,\"overage_billing_eligible\":false,\"restrict_project_create_to_admin\":false,\"force_2fa\":false}]}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "count": 1,
+    "next": null,
+    "previous": null,
+    "results": [
+      {
+        "id": 41666,
+        "uuid": "08867945-c0b7-46f0-a012-f09c4b7b1967",
+        "name": "g_space",
+        "created_date": "2026-11-24T04:59:28.300133Z",
+        "webhook_notification_email": null,
+        "num_seats": 1,
+        "subscription": {
+          "id": 40512,
+          "has_active_billing_periods": false,
+          "current_billing_period": null,
+          "deleted_at": null,
+          "uuid": "4a76d985-89bc-4e04-b628-8e892b39a36c",
+          "subscription_id": null,
+          "subscription_date": null,
+          "plan": "free",
+          "max_seats": 1,
+          "max_api_calls": 50000,
+          "cancellation_date": null,
+          "customer_id": null,
+          "billing_status": null,
+          "payment_method": null,
+          "notes": null
+        },
+        "role": "ADMIN",
+        "persist_trait_data": true,
+        "block_access_to_admin": false,
+        "stop_serving_flags": false,
+        "api_limit_restriction_enabled": true,
+        "api_limit_grace_period_used": false,
+        "overage_billing_eligible": false,
+        "restrict_project_create_to_admin": false,
+        "force_2fa": false
+      }
+    ]
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

@@ -12,13 +12,14 @@ from . import doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOCK_FILE = ".guardian/fixture_clock.json"
-USAGE = ("usage: guardian sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live] | inbox | review <proposal_id> | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
+USAGE = ("usage: guardian sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live|--replay] | inbox [--live|--replay] | review <proposal_id> [--live|--replay] | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
          "flags stale [--repo PATH] | audit show --proposal <id> | --experiment <id> | audit verify | fixtures advance|reset")
 
 
 def _db():
     from .store import db
-    return db.open_db(os.environ.get("GUARDIAN_DB_PATH", ".guardian/guardian.db"))
+    from . import app
+    return db.open_db(app.db_path())
 
 
 def _arg(a: list[str], flag: str) -> str | None:
@@ -252,9 +253,7 @@ def _watch(a: list[str]) -> int:
     from . import app, soak
     from .graphs.monitor import run_monitor
     from .setup.broker import MissingSecret
-    live = "--live" in a
-    if live:
-        os.environ["RESULTS_SOURCE"] = "mcp"
+    live = os.environ.get("RESULTS_SOURCE") == "mcp"
     try:
         rt = app.build_runtime(max_cycles=int(_arg(a, "--cycles") or 1), advance_clock="--advance" in a)
     except (app.NotWired, MissingSecret) as e:
@@ -415,6 +414,15 @@ def main(argv: list[str] | None = None) -> int:
         print(USAGE)
         return 2
     cmd = a[0]
+    if cmd in ("watch", "review", "inbox", "audit"):
+        if "--replay" in a:                                         # recorded live payloads, no network (D-I7-01)
+            os.environ["RESULTS_SOURCE"] = "mcp"
+            os.environ["GUARDIAN_REPLAY_DIR"] = os.environ.get("GUARDIAN_REPLAY_DIR") or "fixtures/replay_661"
+        elif "--live" in a:
+            os.environ["RESULTS_SOURCE"] = "mcp"
+        a = [x for x in a if x not in ("--replay",)] if cmd != "watch" else a
+        if cmd != "watch":
+            a = [x for x in a if x != "--live"]
     if cmd == "doctor":
         return doctor.run(a[1:])
     if cmd in ("verdicts", "verdicts-detail"):

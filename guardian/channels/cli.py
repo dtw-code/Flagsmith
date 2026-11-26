@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import getpass
+import json
 
 from rich.console import Console
 from rich.panel import Panel
@@ -44,6 +45,9 @@ class CliChannel:
             tag = "reversible" if s["reversible"] else "[red]IRREVERSIBLE[/]"
             sim = " [magenta]SIMULATED (dummy experiment, no Flagsmith call)[/]" if s["simulated"] else ""
             lines.append(f"  {s['n']}. {s['text']}  [{tag}]{sim}")
+            if s.get("tool"):
+                note = "" if s.get("executed") else "  [bold yellow]NOT EXECUTED (dry run)[/]"
+                lines.append(f"       {s['tool']}({json.dumps(s.get('args'), default=str)}){note}")
         if req["choose_required"]:
             lines += ["", f"[bold]Several variations qualify: {', '.join(req['candidates'])}. You must choose one.[/]"]
         if req.get("diff"):

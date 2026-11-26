@@ -695,3 +695,26 @@ Development now answers `404 "This environment does not store events in Flagsmit
 `guardian sim --send` can no longer refresh metric results here. Identity evaluation (the exposure
 half) still works. Not changed: enabling event storage is an environment setting, which is the
 person's call. Consequence: experiments stay `stale_results` -> DATA_UNTRUSTED in the soak.
+
+## I7
+
+`D-I7-01` **I7 runs on a recorded replay of experiment 661**, as the user decided when event storage
+stayed off (`D-I6-03`). `fixtures/replay_661/` holds the real I4/I5 payloads, served by
+`FixtureTransport` through the real `McpResultsSource`, with "now" pinned one minute after the
+results' `as_of` so the staleness gate does not fire. Only the one-row `list_experiments` page is
+derived (from the experiment payload); nothing was invented. `guardian watch|review|inbox|audit
+--replay` selects it and uses `.guardian/replay.db`; `--live` uses `.guardian/live.db` (`app.db_path`).
+
+`D-I7-02` **Preflight was also checked against the real server**: live `get_experiment` 661 has the
+same key set as the recording, `planlib.preflight` returns no failure, and the plan built from it
+is `experiment_rollout(rollout_percentage 0)` then `experiment_complete(rollout_decision control)`.
+Not a committed test (needs the key); the offline test pins the recorded shape.
+
+`D-I7-03` **The approval request now carries each step's real tool and arguments**, and the terminal
+prints `tool({args})  NOT EXECUTED (dry run)` under every step (`executed` is true only in `live`
+mode). Prose descriptions alone hid what would actually be called.
+
+`D-I7-04` **No live WINNER exists, so the rollout half of the checkpoint uses the demo fixtures.**
+A rollout proposal needs a real winner and none of the live experiments is one; a winner would have
+to be fabricated. Drive the rollout in the fixture world (experiment 9001) and the rollback on the
+661 replay.
