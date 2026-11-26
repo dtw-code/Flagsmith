@@ -79,9 +79,9 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
     flag_backend = os.environ.get("FLAG_BACKEND", "fake")
     if flag_backend == "sandbox":
         # the experiment stays simulated (fake store); the FLAG is real: a throwaway guardian_demo_* flag in Development only
-        from .adapters.mcp_client import McpClient
+        from .gateway.mcp_client import McpTransport
         from .adapters.sandbox import EdgeProber, SandboxMap, SandboxMcpBackend, SandboxOverlay
-        client = McpClient(os.environ.get("FLAGSMITH_MCP_URL", "") or cfg.flagsmith.mcp_url,
+        client = McpTransport(os.environ.get("FLAGSMITH_MCP_URL", "") or cfg.flagsmith.mcp_url,
                            broker.require("FLAGSMITH_API_KEY", "read and write sandbox flags"))
         smap = SandboxMap.load(os.environ.get("SANDBOX_MAP_PATH", ".guardian/sandbox_map.json"))
         allowed = tuple(policy.allowed_environments)

@@ -3,8 +3,8 @@
 Kept apart from `wizard.py` on purpose: the wizard takes `Probes` as data, so its tests inject
 fakes and never reach a network (plan section 7.3). This module is what `guardian setup` passes in.
 
-In I3 the MCP caller here swaps to Mini-Graph 1's proven transport once it lands in
-`gateway/mcp_client.py`; today it uses the Phase 2b client, which is the only one in the tree.
+The MCP caller uses `gateway/mcp_client.McpTransport` - Mini-Graph 1's transport, the one
+proved against the live server (I3, D-I0-06).
 """
 from __future__ import annotations
 
@@ -45,10 +45,17 @@ def mcp_caller(url: str):
     """(tool, args, key) -> payload. Takes the key as a third argument, so the wizard can
     validate a key the person has just typed and not yet stored."""
     def call(tool: str, args: dict, key: str | None = None) -> Any:
-        from ..adapters.mcp_client import McpClient
+        from ..gateway.mcp_client import McpTransport, TransportError
         if not key:
             raise ProbeError("no Flagsmith key given")
-        res = McpClient(url, key).call(tool, args)
+        try:
+            tp = McpTransport(url, key)
+        except TransportError as e:
+            raise ProbeError(str(e)) from None
+        try:
+            res = tp.call(tool, args)
+        finally:
+            tp.close()
         if not res.ok:
             raise ProbeError(res.text or "the call failed")
         return res.data

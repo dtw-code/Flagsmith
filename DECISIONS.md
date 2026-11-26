@@ -522,3 +522,42 @@ silently constructing a client with an empty key); `GITHUB_TOKEN` is `require`d 
 built in `app.py`, so every value handed to an adapter is scrubbed by value. The broker reads
 `os.environ` first, so the scenario runner's cleared environment and a plain shell export behave
 exactly as before - verified: fast gate 366 green and S1-S14 14/14 after the change.
+
+## D-I3: built during I3 (PARTIAL - see checkpoints/I2.md and PROGRESS.md)
+
+**D-I3-01 - The transport was adapted, not moved.** Mini-Graph 1's `ToolResult` is
+`(is_error, data, text, raw)`; this package's is `(ok, data, text, code)` with a mapped error code.
+`gateway/mcp_client.py` converts, keeps Mini-Graph 1's one long-lived session on a private asyncio
+thread (Phase 2b opened one per call), and scrubs error text. 2b's untested
+`adapters/mcp_client.py` is deleted (`D-I0-06`); `setup/probes.py` and `app.py` now use the new one.
+
+**D-I3-02 - `evidence_hash` still hashes the RAW evidence.** `D-I1-01` described "a signature
+change at its boundary" for `stats.evaluate`. Its signature is unchanged instead: it still takes the
+evidence dict and builds the snapshot internally. Reason - the hash is computed over that dict and
+approval tokens are bound to it (`D-2B-26`, `D-2B-28`), so changing the input would invalidate every
+stored hash and every recorded approval. X2 is about field-name locality, which this achieves in
+full; the signature was never the point.
+
+**D-I3-03 - `stats.py` now reads the snapshot.** Nine edits moved the verdict ladder off raw keys:
+status, null-results, as-of, the metric loop, SRM, G4 excluded identities, the collecting gate, the
+per-treatment rows and the row dict. `normalise` takes four numbers instead of a raw inference dict.
+Verdict logic is untouched and all **52 stats tests pass unmodified**.
+
+**D-I3-04 - X2 is narrowed to what is checkable, and the first version of the test was wrong.**
+"No raw field name outside `mapping.py`" cannot be tested literally: our verdict rows deliberately
+reuse Flagsmith's words (`lift`, `ci_low`, `chance_to_win`, `metric_name`), so a name-based check
+has false positives in `messages.py`/`verdicts.py`/`report.py` which merely read our own rows; and
+`mapping.py` reads payloads through `K_* = "..."` constants, so a literal-based check found almost
+nothing there - which the vacuity guard caught on the first attempt. The rule is therefore: keys
+that appear **only** in payloads (`variants`, `inference`, `metric_id`, `expected_direction`,
+`aggregation`, `srm_p_value`, `sum_squares`, `new_identities`, `excluded_identities`, ...) may be
+read in `mapping.py` alone, checked by AST so a read is distinguished from a label. Two exemption
+lists, both asserted: server-imitating modules (the user's Q1 ruling) and write-path modules that
+construct requests.
+
+**D-I3-05 - A silent envelope mismatch, caught by 47 failing tests.** The live tools return the
+OUTER envelope `{"results": {as_of, payload}}` (B0 Q4), but Phase 2b's store keeps the INNER block
+directly as `evidence["results"]`. Mini-Graph 1's mapping assumed the outer form, so every metric
+simply vanished - no error, just an empty snapshot and a DATA_UNTRUSTED verdict. `mapping._block`
+now unwraps one level when present and otherwise takes the dict as already unwrapped, and
+distinguishes "key present but null" ("not computed yet", B0 Q6) from "already the inner block".

@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from . import mapping
 from .policy import Policy
 
 # expected_direction (verified in B1 from the create_experiment schema) -> (sign, role)
@@ -88,9 +89,13 @@ def wilson_lower(failures: float, n: float, z: float) -> float:
     return centre - half
 
 
-def normalise(inference: dict, sign: int, semantics: str) -> dict:
-    """Make positive always mean better (section 6.2)."""
-    lift, lo, hi, win = (float(inference[k]) for k in ("lift", "ci_low", "ci_high", "chance_to_win"))
+def normalise(lift: float, lo: float, hi: float, win: float, sign: int, semantics: str) -> dict:
+    """Make positive always mean better (section 6.2).
+
+    Takes the four numbers rather than a raw inference dict, so that no Flagsmith field name
+    appears in this module (acceptance test X2, D-I3-03).
+    """
+    lift, lo, hi, win = float(lift), float(lo), float(hi), float(win)
     lo_n, hi_n = (lo, hi) if sign > 0 else (-hi, -lo)
     win_n = win if (semantics == "good_direction" or sign > 0) else 1 - win
     return {"lift_n": sign * lift, "ci_low_n": lo_n, "ci_high_n": hi_n, "win_n": win_n}
@@ -110,11 +115,12 @@ def evaluate(
     prior_excluded_share: float | None = None,
     allowed_statuses: tuple[str, ...] = ("running",),
 ) -> Verdict:
-    exp = evidence.get("experiment") or {}
-    res = evidence.get("results")
-    expo = evidence.get("exposures")
+    # One normalised reading of the three payloads. From here on this module names no raw
+    # Flagsmith field (X2, D-I3-03); `evidence_hash` is still taken over the RAW evidence, so
+    # every stored hash and every approval token keeps its meaning (D-I3-02).
+    snap = mapping.to_evidence_snapshot(evidence)
     now = parse_ts(evidence["now"])
-    exp_id = exp.get("id")
+    exp_id = snap.experiment.experiment_id if snap.experiment.experiment_id != -1 else None
     reasons: list[dict] = []
     ctx: dict[str, Any] = {"rows": [], "srm": None, "comparisons": 0, "primary": None}
 
@@ -132,51 +138,47 @@ def evaluate(
         )
 
     # ---- row 1: DATA_UNTRUSTED (integrity before effect size) ------------------------------------------------
-    status = str(exp.get("status", "")).lower()
+    status = snap.status
     if status not in allowed_statuses:
         add("status_not_actionable", f"experiment status is {status or 'unknown'!r}", status=status)
-    if not isinstance(res, dict) or not res.get("payload"):
+    if not snap.results_computed:
         add("null_results", "results are null (not computed yet)")
         return finish("DATA_UNTRUSTED")
 
-    as_of = parse_ts(res["as_of"])
+    as_of = parse_ts(snap.results_as_of)
     age = now - as_of
     if age > timedelta(minutes=policy.max_results_age_minutes):
         add("stale_results", "results are older than the allowed age (gate G1)",
             age_minutes=age / timedelta(minutes=1), max_age_minutes=policy.max_results_age_minutes)
 
-    payload = res["payload"]
-    exp_metrics = {str(m.get("metric")): m for m in exp.get("metrics", [])}
     parsed: list[dict] = []
-    for mr in payload.get("metrics", []):
-        mid = str(mr.get("metric_id"))
-        em = exp_metrics.get(mid)
-        if em is None:
+    for m in snap.metrics:
+        mid = str(m.metric_id)
+        if not m.matched_in_details:
             add("metric_unmatched", f"results metric {mid} is not among the experiment's metrics", metric=mid)
             continue
-        if em.get("aggregation") != SUPPORTED_AGGREGATION:
-            add("unsupported_aggregation", f"metric {mid} uses aggregation {em.get('aggregation')!r}",
-                metric=mid, aggregation=em.get("aggregation"))
+        if m.aggregation != SUPPORTED_AGGREGATION:
+            add("unsupported_aggregation", f"metric {mid} uses aggregation {m.aggregation!r}",
+                metric=mid, aggregation=m.aggregation)
             continue
-        dname = str(em.get("expected_direction", "")).lower()
+        dname = str(m.expected_direction or "").lower()
         if dname not in DIRECTIONS:
             add("unknown_direction", f"metric {mid} has unrecognised expected_direction {dname!r}",
                 metric=mid, expected_direction=dname)
             continue
-        variants = mr.get("variants") or {}
-        if CONTROL not in variants:
+        if m.control is None:
             add("no_control_arm", f"metric {mid} has no control arm", metric=mid)
             continue
-        zero = [a for a, v in variants.items() if not v.get("n")]
+        zero = [a.variation for a in m.arms if not a.n]
         if zero:
             add("zero_exposure", f"arm(s) {sorted(zero)} have zero exposures", metric=mid, arms=sorted(zero))
             continue
         sign, role = DIRECTIONS[dname]
-        parsed.append({"mid": mid, "name": em.get("metric_name"), "direction": dname, "sign": sign, "role": role,
-                       "variants": variants, "inference": mr.get("inference") or {}})
+        parsed.append({"mid": mid, "name": m.metric_name, "direction": dname, "sign": sign, "role": role,
+                       "metric": m})
 
-    total = sum(v["n"] for v in parsed[0]["variants"].values()) if parsed else 0
-    srm_p = payload.get("srm_p_value")
+    total = sum(a.n for a in parsed[0]["metric"].arms if a.n is not None) if parsed else 0
+    srm_p = snap.srm_p_value
     if srm_p is None:
         ctx["srm"] = None
         add("srm_unknown", "srm_p_value is null: sample ratio mismatch is unknown", "block" if not policy.allow_unknown_srm else "info")
@@ -187,8 +189,8 @@ def evaluate(
     else:
         ctx["srm"] = False
 
-    if isinstance(expo, dict) and isinstance(expo.get("payload"), dict) and expo["payload"].get("excluded_identities") is not None:
-        excluded = expo["payload"]["excluded_identities"]
+    if snap.excluded_identities is not None:
+        excluded = snap.excluded_identities
         share = excluded / (total + excluded) if (total + excluded) else 0
         ctx["excluded_share"] = share
         if share > policy.max_excluded_identity_share:
@@ -203,15 +205,16 @@ def evaluate(
 
     # ---- row 2: COLLECTING_DATA ----------------------------------------------------------------------------
     for pm in parsed:
-        for arm, v in pm["variants"].items():
-            if v["n"] < policy.min_identities_per_variation:
-                add("collecting_identities", f"arm {arm} has {v['n']} of {policy.min_identities_per_variation} identities",
-                    metric=pm["mid"], arm=arm, n=v["n"], floor=policy.min_identities_per_variation)
-            elif v["sum"] < policy.min_conversions_occurrence:
-                add("collecting_conversions", f"arm {arm} has {v['sum']:g} of {policy.min_conversions_occurrence} conversions",
-                    metric=pm["mid"], arm=arm, sum=v["sum"], floor=policy.min_conversions_occurrence)
+        for a in pm["metric"].arms:
+            arm = a.variation
+            if a.n < policy.min_identities_per_variation:
+                add("collecting_identities", f"arm {arm} has {a.n} of {policy.min_identities_per_variation} identities",
+                    metric=pm["mid"], arm=arm, n=a.n, floor=policy.min_identities_per_variation)
+            elif a.total < policy.min_conversions_occurrence:
+                add("collecting_conversions", f"arm {arm} has {a.total:g} of {policy.min_conversions_occurrence} conversions",
+                    metric=pm["mid"], arm=arm, sum=a.total, floor=policy.min_conversions_occurrence)
     if policy.min_runtime_hours > 0:
-        started = exp.get("started_at")
+        started = snap.experiment.started_at
         if not started or now - parse_ts(started) < timedelta(hours=policy.min_runtime_hours):
             add("min_runtime", f"experiment has not run for {policy.min_runtime_hours:g} hours",
                 min_runtime_hours=policy.min_runtime_hours, started_at=started)
@@ -220,21 +223,20 @@ def evaluate(
 
     # ---- per metric and treatment rows, then gate G5 -------------------------------------------------------
     for pm in parsed:
-        ctrl = pm["variants"][CONTROL]
+        m = pm["metric"]
+        ctrl = m.control
         mp = policy.metric(pm["mid"])
         ceiling = mp.abs_ceiling if mp.kind == "failure_rate" else None
-        rate_c = ctrl["sum"] / ctrl["n"]
-        l_c = wilson_lower(ctrl["sum"], ctrl["n"], policy.wilson_z)
-        for arm, v in pm["variants"].items():
-            if arm == CONTROL:
-                continue
+        rate_c = ctrl.total / ctrl.n
+        l_c = wilson_lower(ctrl.total, ctrl.n, policy.wilson_z)
+        for v in m.treatments:
+            arm = v.variation
             ctx["comparisons"] += 1
-            inf = pm["inference"].get(arm)
-            if not isinstance(inf, dict) or any(inf.get(k) is None for k in ("lift", "ci_low", "ci_high", "chance_to_win")):
+            if any(x is None for x in (v.lift, v.ci_low, v.ci_high, v.win_probability)):
                 add("missing_inference", f"no inference for arm {arm} on metric {pm['mid']}", metric=pm["mid"], arm=arm)
                 continue
-            nrm = normalise(inf, pm["sign"], policy.win_probability_semantics)
-            lift, lo, hi, win = (float(inf[k]) for k in ("lift", "ci_low", "ci_high", "chance_to_win"))
+            lift, lo, hi, win = float(v.lift), float(v.ci_low), float(v.ci_high), float(v.win_probability)
+            nrm = normalise(lift, lo, hi, win, pm["sign"], policy.win_probability_semantics)
             tol = policy.g5_tolerance
             if not (lo - tol <= lift <= hi + tol) or not (0 <= win <= 1):
                 add("inconsistent_payload", f"interval or probability is inconsistent for arm {arm}",
@@ -244,11 +246,11 @@ def evaluate(
                 add("direction_semantics", "interval and win probability disagree about which way is better (gate G5)",
                     metric=pm["mid"], arm=arm, interval_midpoint_n=mid_n, win_n=nrm["win_n"],
                     semantics=policy.win_probability_semantics)
-            rate_t = v["sum"] / v["n"]
-            l_t = wilson_lower(v["sum"], v["n"], policy.wilson_z)
+            rate_t = v.total / v.n
+            l_t = wilson_lower(v.total, v.n, policy.wilson_z)
             ctx["rows"].append({
                 "metric": pm["mid"], "metric_name": pm["name"], "direction": pm["direction"], "role": pm["role"],
-                "arm": arm, "n_control": ctrl["n"], "n_arm": v["n"], "sum_control": ctrl["sum"], "sum_arm": v["sum"],
+                "arm": arm, "n_control": ctrl.n, "n_arm": v.n, "sum_control": ctrl.total, "sum_arm": v.total,
                 "rate_control": rate_c, "rate_arm": rate_t, "lift": lift, "ci_low": lo, "ci_high": hi,
                 "chance_to_win": win, **nrm, "ceiling": ceiling, "wilson_low_control": l_c, "wilson_low_arm": l_t,
                 "breach_control": ceiling is not None and l_c > ceiling,

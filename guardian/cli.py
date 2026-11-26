@@ -12,7 +12,7 @@ from . import doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOCK_FILE = ".guardian/fixture_clock.json"
-USAGE = ("usage: guardian setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | doctor [--fixtures] | verdicts | verdicts-detail | watch [--cycles N] [--advance] | inbox | review <proposal_id> | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
+USAGE = ("usage: guardian report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | doctor [--fixtures] | verdicts | verdicts-detail | watch [--cycles N] [--advance] | inbox | review <proposal_id> | cleanup <proposal_id> | finish <proposal_id> | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
          "flags stale [--repo PATH] | audit show --proposal <id> | --experiment <id> | audit verify | fixtures advance|reset")
 
 
@@ -76,6 +76,56 @@ def _setup(a: list[str]) -> int:
     probes = live_probes(cfg.flagsmith.mcp_url, cfg.flagsmith.api_url)
     w = Wizard(CliChannel(), store, probes, root=ROOT, config=cfg)
     return w.run(only=_arg(a, "--only"), profile=_arg(a, "--profile"))
+
+
+def _report(a: list[str]) -> int:
+    """Read-only. Prints the raw Flagsmith numbers and reaches NO verdict (plan I3)."""
+    from datetime import datetime, timezone
+
+    from . import report as rp
+    from .gateway.mcp_client import FixtureTransport, McpTransport, TransportError
+    from .setup.broker import Broker, MissingSecret, is_interactive
+    from .setup.config import load as load_config
+    from .setup.store import SecretStore
+    from .sources.mcp import McpResultsSource
+
+    cfg = load_config(root=ROOT)
+    project = int(_arg(a, "--project") or 0) or cfg.flagsmith.project_id
+    env_id = int(_arg(a, "--environment") or 0) or None
+    offline = "--offline" in a
+
+    if offline:
+        transport = FixtureTransport()
+    else:
+        broker = Broker(store=SecretStore(path=ROOT / ".env"), interactive=is_interactive())
+        try:
+            key = broker.require("FLAGSMITH_API_KEY", "read experiments for the report")
+        except MissingSecret as e:
+            print(f"{e}")
+            print("Or run `guardian report --offline` to read the recorded payloads.")
+            return 2
+        try:
+            transport = McpTransport(os.environ.get("FLAGSMITH_MCP_URL", "") or cfg.flagsmith.mcp_url, key)
+        except TransportError as e:
+            print(f"could not reach the MCP server: {e}")
+            return 1
+
+    try:
+        src = McpResultsSource(transport=transport, project_id=project)
+        now = datetime.now(timezone.utc).isoformat()
+        summaries = src.discover_experiments(project, environment_id=env_id)
+        snapshots = []
+        for s in summaries:
+            snap, _ = src.snapshot(s, now=now)
+            snapshots.append(snap)
+    finally:
+        transport.close()
+
+    if "--json-only" not in a:
+        print(rp.render(snapshots, src.errors))
+    path = rp.write_json(snapshots, src.errors, project_id=project)
+    print(f"JSON report: {path}")
+    return 0 if not src.errors else 1
 
 
 def _review(a: list[str]) -> int:
@@ -237,6 +287,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if cmd == "setup":
         return _setup(a)
+    if cmd == "report":
+        return _report(a)
     if cmd == "review":
         return _review(a)
     if cmd == "sandbox":
