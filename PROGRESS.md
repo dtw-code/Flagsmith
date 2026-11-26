@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I0 complete, Q1–Q4 answered** · 2026-11-26
+Last updated: **I1 complete** · 2026-11-26
 
 ---
 
@@ -52,8 +52,20 @@ This repo now has its own `.venv` on Python 3.13.0, built from `requirements.txt
 .venv\Scripts\python.exe -m guardian demo run all
 ```
 
-Fast gate ~54 s (298 tests) · slow tier ~5 min at `-n 8` · `demo run all` ~2.5 min (the real
-S1–S14 lock). Never run a bare `pytest`: it is the whole 428 and takes ~16 min serially.
+### When to run which — the heavy tier is opt-in (`D-I1-14`)
+
+| Gate | Cost | Run it |
+| --- | --- | --- |
+| `-m "unit or fixtures"` | ~50 s | **The default**, whenever code changed |
+| one file, or `-k <expr>` | seconds | While chasing one failure — never the whole tier to diagnose one test |
+| `guardian demo run all` | ~3 min | When graph/CLI **wiring** changed, and once before a checkpoint. The real S1–S14 lock |
+| `-m slow -n 8 --dist loadfile` | **~16 min** | **Only before a human checkpoint**, and only if the milestone touched the cleanup / git / GitHub / finish / crash-resume paths |
+| bare `pytest` | ~16 min+ | **Never** |
+
+Three rules that cost time to learn: do not re-run the heavy tier to confirm something the fast
+gate and `demo run all` already showed; parallelism is **settled** at `-n 8 --dist loadfile`
+(`D-I1-07`, `D-I1-10`) — do not re-measure it; and a tuning experiment is not verification, so do
+not pay for both.
 
 - The `python` on PATH is msys and **has no pip** — always use a venv's `python.exe` (`D-M1-02`).
 - `rg` is on PATH. **`gh` is not** — GitHub stays on a fine-grained token through I10 (`V10`).
@@ -64,9 +76,9 @@ S1–S14 lock). Never run a bare `pytest`: it is the whole 428 and takes ~16 min
 
 | I | Goal | Checkpoint | State |
 | --- | --- | --- | --- |
-| **I0** | Inventory and freeze both repos | **Yes** | **DONE** — Q1–Q4 answered (`D-I1-01..04`); awaiting an explicit "continue" |
-| I1 | One repo, one package, both suites green, no behaviour change | no | **NEXT** — unblocked |
-| I2 | Setup wizard, credential broker, merged `doctor` | **Yes** | not started |
+| **I0** | Inventory and freeze both repos | **Yes** | **DONE**, Q1–Q4 answered (`D-I1-01..04`) |
+| **I1** | One repo, one package, both suites green, no behaviour change | no | **DONE** — fast gate 318 pass / 2 skip; S1–S14 14/14 |
+| I2 | Setup wizard, credential broker, merged `doctor` | **Yes** | **NEXT** |
 | I3 | Live read path and `guardian report` | **Yes** | not started |
 | I4 | Live spikes on a real seeded experiment | **Yes** | not started |
 | I5 | Verdicts on live data, thresholds approved | **Yes** | not started |
@@ -80,37 +92,38 @@ S1–S14 lock). Never run a bare `pytest`: it is the whole 428 and takes ~16 min
 
 ## 5. Resume point — what to do next
 
-**I0 is complete and Q1–Q4 are answered (`D-I1-01..04`). Nothing blocks I1 except the explicit
-"continue"** that the plan requires at a human checkpoint. Plan §11 Q1–Q7 stay open until the I2
-checkpoint, where `guardian setup` needs them.
+**I1 is complete (`db0ecd9`). I2 is next and it IS a human checkpoint**, so it ends by stopping for
+the user — and it is the milestone where plan §11 Q1–Q7 finally have to be answered, because
+`guardian setup` prompts for exactly those values.
 
-The four answers, because I1 depends on all of them:
+**What I1 leaves for I2, in this order:**
 
-| | Decision |
-| --- | --- |
-| **X2** | Satisfy it at `stats.py`'s boundary (it takes the evidence snapshot); `flagstore.py` and `sandbox.py` are **exempt**, and the exclusion list is asserted in the test (`D-I1-01`) |
-| **Tier C** | Deferred — I9 (cleanup, git, coder, flagscan), I10 (github, finish), I12 (chaos). I1 moves tier A+B only (`D-I1-02`) |
-| **Lock** | `pytest -m "unit or fixtures"` per commit; slow tier **plus `guardian demo run all`** per milestone (`D-I1-03`) |
-| **meta.json** | Import with `fs_test_FAKE_0000`; I2 canary scans for the real value (`D-I1-04`) |
+1. **Build `guardian setup`** (plan §7 in full): the 12 wizard steps, `setup/{wizard,broker,
+   validators,store}.py`. Every other command refuses to start until it has completed once.
+   Validate the Flagsmith key with `list_organizations`, **never** `tools/list` — that succeeds
+   with a bad key (B0).
+2. **The credential broker**: `broker.require(name, purpose)` hands secrets to *adapters*, never to
+   a graph, and only when the adapter is built. Interactive ⇒ hidden prompt; non-interactive ⇒
+   **fail closed**, audit the skip, keep watching the other experiments.
+3. **Register every loaded secret with the one redactor** (`gateway/redact.py`), by value, not by
+   name.
+4. **The secret-canary test** (plan §7.3): run a fixture scenario with fake secrets of known value,
+   then scan the SQLite store, checkpoint DB, logs, `out/`, fixtures, git objects and PR bodies.
+   Any hit fails the build. `D-I1-04` already removed the one real key from the repo, and I1 proved
+   that sweep by hand — the canary makes it permanent.
+5. **`guardian.yaml` and root `cleanup.yaml`** (neither exists yet, `V4`), and lift the hard-coded
+   ids out of `adapters/sandbox.py`, `chaos.py`, `scenarios.py` and `policy.yaml`
+   (`INTEGRATION_MAP.md` §5). The `demo` profile must keep 2b's values so the lock is unchanged.
+6. **Merge `doctor`**: config files valid, secrets present by **name only**, `.gitignore` covers
+   `.env`, MCP reachable, `list_organizations` works, `tools/list` holds every tool the plan uses,
+   write tools match the B1 list, `gh` auth (**absent here**, `V10`), model probes, SQLite
+   triggers, kill-switch path.
+7. **DoD:** wizard tests and the canary green; `doctor --profile demo` passes with **no secrets
+   present**. Then **stop**: the user runs `guardian setup --profile sandbox` in their own terminal
+   and pastes only the `doctor` output. Never ask them for a key in chat (rule 6).
 
-**Then I1, in this order:**
-
-1. Create the venv and **one** merged lock file. No version clash exists: both venvs are Python
-   3.13.0 with identical `langgraph==1.2.24`, `mcp==2.3.0`, `httpx==0.28.1`, `PyYAML==6.0.4`,
-   `pytest==9.2.0`; Mini-Graph 1 adds `pydantic==2.14.4`, `langchain-core`, `langchain-openai`.
-   Mini-Graph 1 has no dependency file of its own (`V11`).
-2. Copy Phase 2b **tier A then tier B** (`INTEGRATION_MAP.md` §2.2) into the §5 layout. Tier C
-   (cleanup, github, finish, chaos) stays frozen until I9/I10/I12 (`D-I0-08`).
-3. Copy Mini-Graph 1 under `_import/mini1/` in **one** commit naming source SHA `cc80666`, then
-   move modules out one at a time with their tests. `_import/` must be **empty and deleted by the
-   end of I3** (plan §4) — it is an acceptance test (X3).
-4. Introduce `guardian/mapping.py` and move raw-key reads behind it (`D-I0-04`, subject to Q1).
-5. Re-point the Mini-Graph 1 tests, add the pytest marks (`unit`, `fixtures`, `sandbox`, `live`,
-   plus `slow` per `D-I1-03`).
-6. Add the test that keeps `D-I1-05` honest: assert the parametrised scenario list equals the
-   registered one, or name the excluded scenarios and why.
-7. **DoD:** `pytest -m "unit or fixtures"` green; `guardian demo run all` green for S1–S14; the
-   regression lock starts here.
+**Deferred into I3** (do not do these in I2): `guardian/mapping.py` and the `stats.py` signature
+change (`D-I1-12`), `McpResultsSource`, `guardian report`, emptying `_import/`.
 
 ## 6. Facts that cost real time to establish — do not re-measure
 

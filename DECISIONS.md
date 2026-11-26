@@ -324,3 +324,35 @@ redacted `fixtures/real/`; they pass there, which incidentally proves the I0 red
 disturb the read path. Their `master_key` fixture was ported **without** Mini-Graph 1's
 `load_dotenv('.env')` call, because rule 6 forbids this build reading `.env`; it now reads the
 environment only and skips when the variable is unset (the 2 skips in the fast gate).
+
+**D-I1-14 - When each test gate actually runs. The heavy tier is opt-in, not routine.** The user
+stopped I1 to say that too much time and token budget was going on long test runs, and they were
+right: the slow tier was run five times during I1 (serial, `-n 8`, `-n 16`, `-n 4 --dist loadfile`,
+and once more after the restructure) when two of those runs were tuning experiments and one was
+redundant. `D-I1-03` said *what* each gate contains; it did not say when to reach for it. This does.
+
+| Gate | Cost | Run it |
+| --- | --- | --- |
+| `pytest -m "unit or fixtures"` | ~50 s | **The default.** Whenever code changed. This is "did I break it" |
+| A single file, or `-k <expr>` | seconds | **While chasing one failure.** Never the whole tier to diagnose one test |
+| `guardian demo run all` | ~3 min | When graph or CLI **wiring** changed, and once before a checkpoint. It is the real S1-S14 lock (`D-I1-05`) |
+| `pytest -m slow -n 8 --dist loadfile` | ~16 min | **Only before a HUMAN CHECKPOINT, and only if that milestone touched what it covers** - the cleanup, git, GitHub, finish or crash-resume paths |
+| bare `pytest` | ~16 min+ | **Never.** It is the whole 428 with no selection |
+
+Rules that follow from it:
+1. **Do not re-run the heavy tier to confirm a result it already gave.** If the fast gate and
+   `demo run all` are green and the change was an import rewrite or a file move, that is the
+   evidence; say so and move on.
+2. **Never run the heavy tier twice to tune parallelism.** `-n 8 --dist loadfile` is settled
+   (`D-I1-07`, `D-I1-10`); revisit it only at I12 if it actually hurts.
+3. **A tuning experiment is not verification.** Separate the two and do not pay for both.
+4. Background a long run only when there is real work to do meanwhile that does not touch
+   `guardian/` - otherwise the run is invalidated by the edits and the time is wasted twice.
+
+**Applied to I1 immediately:** the slow pytest tier is **not** re-run for I1. I1 has no human
+checkpoint, and I1's DoD is the fast gate plus S1-S14, both green. I1's only changes to the code the
+slow tier covers were mechanical import rewrites in the tier C files, and those same paths are
+exercised end to end by `demo run all`, where S10-S13 (cleanup, red tests, flag deletion, `kill -9`
+crash safety) all passed **after** the restructure. The last full slow-tier green was 126 passed at
+`-n 4 --dist loadfile` before the restructure. That gap is recorded in `checkpoints/I1.md` rather
+than papered over, and the tier runs at the I2 checkpoint, which is the next one.
