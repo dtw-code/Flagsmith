@@ -129,7 +129,9 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         return bool(conn.execute("SELECT 1 FROM approvals WHERE proposal_id=? AND gate='A3' AND decision='APPROVED'", (pid,)).fetchone())
 
     def fail(pid: str, run_id: str, node: str, code: str, text: str, extra: dict | None = None) -> dict:
-        db.transition(conn, pid, "FAILED", actor="system", node=node, run_id=run_id, payload={"stage": code, "text": text[:400], **(extra or {})})
+        # CLEANUP_FAILED, not FAILED: this stage is retryable once the cause is fixed (`D-I9-09`).
+        db.transition(conn, pid, "CLEANUP_FAILED", actor="system", node=node, run_id=run_id,
+                      payload={"stage": code, "text": text[:400], **(extra or {})})
         job = jrow(pid)
         kept = f" The working copy is kept at {job['worktree_path']} for you to look at." if job and Path(job["worktree_path"] or "x").exists() else ""
         rt.channel.notify(messages_alert(prow(pid), f"Cleanup of {prow(pid)['feature_name']} stopped: {code}", text[:400] + kept + " No PR was offered."))
@@ -165,7 +167,7 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         if row is None:
             return {"outcome": "not_found", "reason": f"no proposal {pid}"}
         row = dict(row)
-        if row["status"] not in ("VERIFIED", "CLEANUP_OFFERED", "CLEANUP_RUNNING", "PR_PENDING_APPROVAL"):
+        if row["status"] not in ("VERIFIED", "CLEANUP_OFFERED", "CLEANUP_RUNNING", "PR_PENDING_APPROVAL", "CLEANUP_FAILED"):
             return {"outcome": "not_ready", "reason": f"cleanup needs a VERIFIED proposal; this one is {row['status']}"}
         if rt.repo_path is None:
             return {"outcome": "no_repo", "reason": "no target repository configured (TARGET_REPO_PATH)"}
@@ -190,6 +192,10 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
             job = jrow(pid)
         if row["status"] == "VERIFIED":
             db.transition(conn, pid, "CLEANUP_OFFERED", actor="system", node="load_job", run_id=run_id, payload={"job_id": job["job_id"]})
+            return {"stage": "find_references"}
+        if row["status"] == "CLEANUP_FAILED":                           # an earlier attempt stopped; try again (`D-I9-09`)
+            db.transition(conn, pid, "CLEANUP_OFFERED", actor="system", node="load_job", run_id=run_id,
+                          payload={"job_id": job["job_id"], "retry": True})
             return {"stage": "find_references"}
         if row["status"] == "CLEANUP_OFFERED":
             return {"stage": "find_references"}

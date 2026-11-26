@@ -178,3 +178,31 @@ def test_an_empty_answer_is_still_rejected_by_the_probe(monkeypatch):
                         MODELS if url.endswith("/models") else {"choices": [{"message": {"content": ""}}]})
     with pytest.raises(probes.ProbeError, match="empty answer"):
         probes.llm_caller("k")("nvidia/nemotron-3.5-lightning:free")
+
+
+# --------------------------------------------------------------------------- CRLF (D-I9-12)
+def test_an_lf_edit_applies_to_a_crlf_file_and_keeps_its_endings():
+    """A model answers in LF; a file checked out on Windows holds CRLF. The edit must still apply, and the file must
+    not end up with mixed endings."""
+    from guardian.cleanup import apply_edits, match_text
+    crlf = "def f():\r\n    if flag:\r\n        return 1\r\n    return 2\r\n"
+    files = {"a.py": crlf}
+    new, spans, probs = apply_edits(files, [{"path": "a.py", "old": "    if flag:\n        return 1\n    return 2\n",
+                                             "new": "    return 1\n"}])
+    assert probs == [], probs
+    assert new["a.py"] == "def f():\r\n    return 1\r\n"
+    assert "\n" not in new["a.py"].replace("\r\n", ""), "no stray LF was introduced"
+    assert spans["a.py"]
+
+    # and the other way round: a CRLF edit against an LF file
+    lf = "x = 1\ny = 2\n"
+    new2, _, probs2 = apply_edits({"b.py": lf}, [{"path": "b.py", "old": "x = 1\r\ny = 2\r\n", "new": "x = 3\r\n"}])
+    assert probs2 == [] and new2["b.py"] == "x = 3\n"
+
+
+def test_ambiguous_or_missing_text_is_still_refused():
+    from guardian.cleanup import apply_edits
+    _, _, probs = apply_edits({"a.py": "p\r\np\r\n"}, [{"path": "a.py", "old": "p\n", "new": "q\n"}])
+    assert [p.code for p in probs] == ["edit_not_applicable"], "two matches must stay a refusal"
+    _, _, probs2 = apply_edits({"a.py": "p\r\n"}, [{"path": "a.py", "old": "nope\n", "new": "q\n"}])
+    assert [p.code for p in probs2] == ["edit_not_applicable"]

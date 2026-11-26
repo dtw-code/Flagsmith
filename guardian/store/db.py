@@ -19,13 +19,13 @@ BUSY_TIMEOUT_MS = 5000
 
 STATES = (
     "PENDING_APPROVAL", "APPROVED", "ENDING", "SHIFTING", "APPLIED", "VERIFIED", "PARTIAL", "FAILED", "REJECTED",
-    "EXPIRED", "SUPERSEDED", "CLEANUP_OFFERED", "CLEANUP_RUNNING", "PR_PENDING_APPROVAL", "PR_RAISED", "PR_MERGED",
-    "FLAG_DELETED",
+    "EXPIRED", "SUPERSEDED", "CLEANUP_OFFERED", "CLEANUP_RUNNING", "CLEANUP_FAILED", "PR_PENDING_APPROVAL",
+    "PR_RAISED", "PR_MERGED", "FLAG_DELETED",
 )
 # Statuses in which a proposal is "open": the monitor skips the experiment and creates no second proposal (7.1).
 OPEN_STATES = (
     "PENDING_APPROVAL", "APPROVED", "ENDING", "SHIFTING", "APPLIED", "VERIFIED", "PARTIAL", "CLEANUP_OFFERED",
-    "CLEANUP_RUNNING", "PR_PENDING_APPROVAL",
+    "CLEANUP_RUNNING", "CLEANUP_FAILED", "PR_PENDING_APPROVAL",   # a cleanup to retry is still open work (`D-I9-09`)
 )
 TRANSITIONS: dict[str, tuple[str, ...]] = {
     "PENDING_APPROVAL": ("APPROVED", "REJECTED", "EXPIRED", "SUPERSEDED", "FAILED"),
@@ -35,9 +35,14 @@ TRANSITIONS: dict[str, tuple[str, ...]] = {
     "APPLIED": ("VERIFIED", "PARTIAL", "FAILED"),
     "PARTIAL": ("SHIFTING", "VERIFIED", "FAILED"),
     "VERIFIED": ("CLEANUP_OFFERED",),
-    "CLEANUP_OFFERED": ("CLEANUP_RUNNING", "REJECTED"),
-    "CLEANUP_RUNNING": ("PR_PENDING_APPROVAL", "FAILED"),
-    "PR_PENDING_APPROVAL": ("PR_RAISED", "CLEANUP_RUNNING", "REJECTED"),
+    # A failed CODE cleanup is retryable: the traffic shift is already VERIFIED and the flag already serves the safe
+    # state, so a bad worktree path, a red baseline or a model that returned nothing must not permanently block the
+    # flag from ever being cleaned up. `FAILED` stays terminal for a failed ROLLOUT, which must never reach cleanup
+    # (`D-I9-09`). Push and PR still need A3, deletion still needs A4.
+    "CLEANUP_OFFERED": ("CLEANUP_RUNNING", "REJECTED", "CLEANUP_FAILED"),
+    "CLEANUP_RUNNING": ("PR_PENDING_APPROVAL", "CLEANUP_FAILED"),
+    "CLEANUP_FAILED": ("CLEANUP_OFFERED",),
+    "PR_PENDING_APPROVAL": ("PR_RAISED", "CLEANUP_RUNNING", "REJECTED", "CLEANUP_FAILED"),
     "PR_RAISED": ("PR_MERGED",),
     "PR_MERGED": ("FLAG_DELETED",),
 }

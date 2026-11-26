@@ -10,7 +10,8 @@ from pathlib import Path
 
 from .gateway import Gateway, GatewayError
 
-REACHED = ("VERIFIED", "CLEANUP_OFFERED", "CLEANUP_RUNNING", "PR_PENDING_APPROVAL", "PR_RAISED", "PR_MERGED")
+REACHED = ("VERIFIED", "CLEANUP_OFFERED", "CLEANUP_RUNNING", "CLEANUP_FAILED", "PR_PENDING_APPROVAL",
+           "PR_RAISED", "PR_MERGED")   # a flag whose cleanup failed is still a stale flag (`D-I9-09`)
 DEFAULT_EXCLUDES = ("**/.env*", "**/build/**", "**/node_modules/**", "**/*.lock", "**/.git/**", "**/.venv/**",
                     "**/__pycache__/**", "**/.guardian/**")
 MAX_FILE_BYTES = 1_000_000

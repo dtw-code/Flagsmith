@@ -138,6 +138,29 @@ def other_flag_reads(text: str, key: str, cfg: Config) -> set[str]:
 
 
 # --------------------------------------------------------------------------------------------------- edits
+def match_text(text: str, old: str, new: str) -> tuple[str, str, int]:
+    """Find `old` in `text`, tolerating a line-ending mismatch, and return (what matched, replacement, count).
+
+    A model answers with `\\n` while a file checked out on Windows holds `\\r\\n` (git's `core.autocrlf`), so an
+    otherwise perfect edit matched zero times and the whole cleanup was refused - on every model, whatever its
+    quality (`D-I9-12`). Only the MATCHING is made ending-insensitive: the replacement is rewritten to the file's own
+    endings, so the file never gains mixed ones.
+    """
+    if not old:
+        return old, new, 0
+    if text.count(old) == 1:
+        return old, new, 1
+    flat = old.replace("\r\n", "\n")
+    crlf = flat.replace("\n", "\r\n")
+    for candidate in (crlf, flat):
+        if candidate != old and text.count(candidate) == 1:
+            replacement = new.replace("\r\n", "\n")
+            if "\r\n" in candidate:
+                replacement = replacement.replace("\n", "\r\n")
+            return candidate, replacement, 1
+    return old, new, text.count(old)
+
+
 def apply_edits(files: dict[str, str], edits: list[dict]) -> tuple[dict[str, str], dict[str, list[tuple[int, int]]], list[Problem]]:
     """Apply search/replace edits to a copy of `files`. Returns (new files, original line spans per path, problems)."""
     problems: list[Problem] = []
@@ -154,11 +177,11 @@ def apply_edits(files: dict[str, str], edits: list[dict]) -> tuple[dict[str, str
             continue
         text, found = files[path], []
         for e in es:
-            n = text.count(e["old"]) if e["old"] else 0
+            old, rep, n = match_text(text, e["old"], e["new"])
             if n != 1:
                 problems.append(Problem("edit_not_applicable", f"the text to replace appears {n} times (needs exactly once)", path))
                 continue
-            found.append((text.index(e["old"]), text.index(e["old"]) + len(e["old"]), e["new"]))
+            found.append((text.index(old), text.index(old) + len(old), rep))
         found.sort()
         if any(a[1] > b[0] for a, b in zip(found, found[1:])):
             problems.append(Problem("overlapping_edits", "two edits overlap", path))

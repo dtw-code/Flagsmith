@@ -86,8 +86,24 @@ class ScriptedCoder:
 SYSTEM = (
     "You remove a feature flag from code after one variation won an experiment. Keep the winning behaviour, delete the flag "
     "read, the exposure call, dead branches and now-unneeded imports or constants, and update tests that covered the losing "
-    "branch. Never touch other flags, conversion/analytics event calls, or anything unrelated. Answer with JSON only: "
-    '{"edits":[{"path":"...","old":"exact text that occurs once in the file","new":"replacement"}]}'
+    "branch. Never touch other flags, conversion/analytics event calls, or anything unrelated.\n"
+    "Answer with a JSON object of the form {\"edits\": [ ... ]}, where each element has exactly the keys path, old and new.\n"
+    "Rules for every edit, all of them checked before anything is applied:\n"
+    "1. `path` must be copied character for character from the `allowed_paths` list in the request. Never invent a path, "
+    "never abbreviate one and never answer with a placeholder such as \"...\" or \"file.py\".\n"
+    "2. `old` must be copied verbatim out of that file's text in `files`, including its exact indentation and line breaks, "
+    "and must occur EXACTLY ONCE in that file. Quote enough surrounding lines to make it unique. Never paraphrase it and "
+    "never describe it.\n"
+    "3. `new` is the replacement text, with the same kind of indentation. Use \"\" to delete the matched text.\n"
+    "4. Leave the file syntactically valid: if you delete the `if` of an if/else, delete the whole `else` branch too.\n"
+    "Worked example. If allowed_paths is [\"checkout.py\"] and files[\"checkout.py\"] contains:\n"
+    "    def label(flags):\n"
+    "        if flags.get_feature_value(\"cta\") == \"buy\":\n"
+    "            return \"Buy now\"\n"
+    "        return \"Checkout\"\n"
+    "then keeping the winning variation \"buy\" is:\n"
+    '{"edits": [{"path": "checkout.py", "old": "    if flags.get_feature_value(\\"cta\\") == \\"buy\\":\\n'
+    '        return \\"Buy now\\"\\n    return \\"Checkout\\"\\n", "new": "    return \\"Buy now\\"\\n"}]}'
 )
 # For a model with no JSON mode (`response_format`): it has to be told in words what that parameter would enforce.
 SYSTEM_JSON_ONLY = (
@@ -102,7 +118,12 @@ MODELS_URL = "https://openrouter.ai/api/v1/models"
 CAPABILITY_TIMEOUT = 20.0
 RETRY_STATUS = (408, 409, 429, 500, 502, 503, 504)
 RETRY_BACKOFF = (2.0, 5.0, 12.0)        # a free tier rate limits; a 429 is transient, not bad model output
-MAX_COMPLETION_TOKENS = 16000
+# A reasoning model spends most of its completion budget thinking: measured 14,975 reasoning tokens out of 16,000 on
+# this very job, which truncated the JSON mid-string and looked exactly like "no edits needed" (`D-I9-11`). So the
+# budget is taken from what the model itself allows, and reasoning effort is asked to be low for what is a mechanical
+# search-and-replace task.
+MAX_COMPLETION_TOKENS = 32000           # floor when the provider publishes nothing
+MAX_COMPLETION_CEILING = 64000
 
 
 def _balanced_objects(text: str):
@@ -177,6 +198,9 @@ class OpenRouterCoder:
         self._json_mode = supports_response_format       # None: ask OpenRouter the first time it matters
         self.sleep = sleep or time.sleep
         self.notes: list[str] = []
+        self._row: dict | None = None
+        self.last_finish_reason: str | None = None
+        self.last_reasoning_tokens: int | None = None
         if not self.model or not self.key:
             raise NoScript("LLM_MODEL_CODER and OPENROUTER_API_KEY must be set to use the real coder")
         # `consent` lets guardian.yaml's `llm_for_code` drive this, so the answer given to `guardian setup` is the one
@@ -187,19 +211,32 @@ class OpenRouterCoder:
                            "(run `guardian setup --only llm` and consent, or set ALLOW_SOURCE_TO_LLM=1 for one run)")
 
     # ------------------------------------------------------------------ capabilities
-    def supported_parameters(self) -> set[str]:
-        """What OpenRouter says this model accepts. An empty set means the question could not be asked."""
+    def _model_row(self) -> dict:
+        if self._row is not None:                    # asked once per coder: json_mode, the budget and the parameters share it
+            return self._row
         get = self._get or self._http_get
         try:
             data = get(self._models_url)
         except Exception as e:                       # noqa: BLE001 - never fail a cleanup over a capability probe
             self.notes.append(f"could not read model capabilities ({type(e).__name__}); assuming no JSON mode")
-            return set()
-        for m in (data or {}).get("data", []):
-            if m.get("id") == self.model:
-                return set(m.get("supported_parameters") or [])
-        self.notes.append(f"{self.model} is not in OpenRouter's model list; assuming no JSON mode")
-        return set()
+            self._row = {}
+            return self._row
+        row = next((m for m in (data or {}).get("data", []) if m.get("id") == self.model), None)
+        if row is None:
+            self.notes.append(f"{self.model} is not in OpenRouter's model list; assuming no JSON mode")
+        self._row = row or {}
+        return self._row
+
+    def completion_budget(self) -> int:
+        """As much of the answer as the model will allow, so reasoning cannot crowd out the JSON."""
+        published = ((self._model_row().get("top_provider") or {}) or {}).get("max_completion_tokens")
+        if not isinstance(published, int) or published <= 0:
+            return MAX_COMPLETION_TOKENS
+        return max(MAX_COMPLETION_TOKENS, min(published, MAX_COMPLETION_CEILING))
+
+    def supported_parameters(self) -> set[str]:
+        """What OpenRouter says this model accepts. An empty set means the question could not be asked."""
+        return set(self._model_row().get("supported_parameters") or [])
 
     def json_mode(self) -> bool:
         """Send `response_format` only to a model that declares it. Unknown means no: a parameter a model does not
@@ -214,21 +251,31 @@ class OpenRouterCoder:
     # ------------------------------------------------------------------ the request
     def build_body(self, job: dict, files: dict[str, str], feedback: list[str] | None) -> dict:
         shown = {p: t for p, t in files.items() if p in job["reference_files"]}        # only files that contain a reference
-        user = {"flag": job["flag"], "keep_variation": job["retained"], "files": shown, "sdk_calls": job["sdk_calls"],
+        # `allowed_paths` is named explicitly: both free models tried answering with the literal "..." out of the
+        # schema example until the prompt said where paths come from (`D-I9-10`).
+        user = {"flag": job["flag"], "keep_variation": job["retained"], "allowed_paths": sorted(shown),
+                "files": shown, "sdk_calls": job["sdk_calls"],
                 "references": job["references"], "previous_problems": feedback or []}
         json_mode = self.json_mode()
-        body: dict = {"model": self.model, "temperature": 0, "max_tokens": MAX_COMPLETION_TOKENS,
+        body: dict = {"model": self.model, "temperature": 0, "max_tokens": self.completion_budget(),
                       "messages": [{"role": "system", "content": SYSTEM if json_mode else SYSTEM + SYSTEM_JSON_ONLY},
                                    {"role": "user", "content": json.dumps(user)}]}
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        if "reasoning" in self.supported_parameters():
+            body["reasoning"] = {"effort": "low"}
         return body
 
     def edits(self, job: dict, files: dict[str, str], feedback: list[str] | None) -> list[dict]:
         post = self._post or self._http
-        text = post(f"{self.base}/chat/completions", {"Authorization": f"Bearer {self.key}"},
-                    self.build_body(job, files, feedback))
-        return extract_edits(text)
+        body = self.build_body(job, files, feedback)
+        text = post(f"{self.base}/chat/completions", {"Authorization": f"Bearer {self.key}"}, body)
+        got = extract_edits(text)
+        if not got and self.last_finish_reason == "length":
+            # Truncation is not "no edits needed": say so, or a cut-off answer passes as a clean cleanup.
+            self.notes.append(f"{self.model} hit the {body['max_tokens']}-token answer limit and was cut off "
+                              f"({self.last_reasoning_tokens} tokens went to reasoning); no usable edits")
+        return got
 
     # ------------------------------------------------------------------ transport
     @staticmethod
@@ -254,8 +301,17 @@ class OpenRouterCoder:
                 self.notes.append(f"{self.model} answered {r.status_code}; retrying in {RETRY_BACKOFF[attempt]:.0f}s")
                 self.sleep(RETRY_BACKOFF[attempt])
                 continue
+            if r.status_code == 400 and "reasoning" in body:
+                # A model that declares `reasoning` may still reject this shape; drop it rather than fail the cleanup.
+                self.notes.append(f"{self.model} refused the reasoning parameter; retrying without it")
+                body = {k: v for k, v in body.items() if k != "reasoning"}
+                continue
             r.raise_for_status()
-            return self.message_text(r.json())
+            payload = r.json()
+            choice = (payload.get("choices") or [{}])[0] or {}
+            self.last_finish_reason = choice.get("finish_reason")
+            self.last_reasoning_tokens = ((payload.get("usage") or {}).get("completion_tokens_details") or {}).get("reasoning_tokens")
+            return self.message_text(payload)
         return ""
 
     @staticmethod

@@ -17,10 +17,10 @@ github:
   auth: token
 target_repo_path: C:/Users/KIIT/Desktop/AI_Proj/Flagsmith_dummy_app
 llm:
-  enabled: false
-  narrator_model: ''
-  coder_model: ''
-  llm_for_code: false
+  enabled: true
+  narrator_model: nvidia/nemotron-3.5-lightning:free
+  coder_model: nvidia/nemotron-3.5-lightning:free
+  llm_for_code: true
 channels:
 - cli
 adapters: {}
@@ -50,6 +50,10 @@ completed_steps:
 - targets
 - client_key
 - management_api
+- summary
+- llm
+- summary
+- llm
 - summary
 skipped_steps:
 - flagsmith_key

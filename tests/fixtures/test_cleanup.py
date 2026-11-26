@@ -142,7 +142,7 @@ def test_s11_red_tests_offer_no_pr_and_keep_the_worktree(tmp_path):
     rt.channel = ScriptedChannel([APPROVE, APPROVE])
     res = clean(rt, pid, tmp_path)
     assert res["outcome"] == "verification_failed" and "tests that passed before now fail" in res["reason"]
-    assert status(conn, pid) == "FAILED"
+    assert status(conn, pid) == "CLEANUP_FAILED"                            # retryable: the shift is verified (D-I9-09)
     assert len(rt.channel.requests) == 1                                   # only A2 was ever asked: no PR offered
     wt = Path(job(conn, pid)["worktree_path"])
     assert wt.exists() and (wt / "shop.py").read_text().count("Buy now!!") == 1       # kept for you to look at
@@ -192,7 +192,7 @@ def test_mutation_is_refused_and_nothing_is_written(tmp_path, name):
     rt.channel = ScriptedChannel([APPROVE, APPROVE])
     res = clean(rt, pid, tmp_path)
     assert res["outcome"] == "edits_rejected" and code in res["reason"], res
-    assert status(conn, pid) == "FAILED" and len(rt.channel.requests) == 1                 # no PR offered
+    assert status(conn, pid) == "CLEANUP_FAILED" and len(rt.channel.requests) == 1          # no PR offered
     wt = Path(job(conn, pid)["worktree_path"])
     assert git.is_clean(wt) and git.head_sha(wt) == job(conn, pid)["base_sha"]            # the refused diff never touched a file
     proposed = [e for e in audit.show(conn, pid) if e["type"] == "EDITS_PROPOSED"]
@@ -227,7 +227,7 @@ def test_no_scripted_answer_for_this_flag_stops_cleanly(tmp_path):
     conn.execute("UPDATE proposals SET chosen_variation='something_else' WHERE proposal_id=?", (pid,))
     rt.channel = ScriptedChannel([APPROVE, APPROVE])
     res = clean(rt, pid, tmp_path)
-    assert res["outcome"] == "no_coder" and status(conn, pid) == "FAILED"
+    assert res["outcome"] == "no_coder" and status(conn, pid) == "CLEANUP_FAILED"
 
 
 # ------------------------------------------------------------------------------------ references, residuals, aliases
@@ -331,3 +331,29 @@ def test_openrouter_coder_will_not_send_source_without_permission(monkeypatch):
     assert out == [{"path": "a.py", "old": "x", "new": "y"}]
     sent = json.dumps(seen["body"])
     assert "TOP" not in sent and "residual_reference" in sent             # only files that contain a reference are sent
+
+
+# --------------------------------------------------------------------------- a failed cleanup is retryable (D-I9-09)
+def test_a_failed_cleanup_can_be_retried_and_a_failed_rollout_cannot(tmp_path):
+    """`FAILED` used to be terminal AND the only outcome of a cleanup error, so one bad worktree path, red baseline or
+    empty model answer blocked that flag from ever being cleaned up again - while the traffic shift it depends on was
+    already VERIFIED. A cleanup error is now CLEANUP_FAILED, which may go back to CLEANUP_OFFERED; a ROLLOUT that
+    failed stays terminal and must never reach cleanup."""
+    from guardian.store.db import TRANSITIONS, InvalidTransition
+    assert "CLEANUP_OFFERED" in TRANSITIONS["CLEANUP_FAILED"]
+    assert TRANSITIONS.get("FAILED", ()) == (), "a failed rollout stays terminal"
+    assert "CLEANUP_FAILED" not in TRANSITIONS["APPLIED"] and "CLEANUP_FAILED" not in TRANSITIONS["SHIFTING"]
+
+    # the real path: a cleanup stopped by a refused diff, then retried with a coder that behaves
+    rt, conn, source, store, repo, pid = verified_world(tmp_path, coder=ScriptedCoder([MUTATIONS["conversion_removed"][0]]))
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    assert clean(rt, pid, tmp_path)["outcome"] == "edits_rejected"
+    assert status(conn, pid) == "CLEANUP_FAILED"
+
+    rt.coder = ScriptedCoder()                                              # the canned, correct demo edits
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] in ("pr_approved", "dry_run_preview", "pr_raised"), res
+    assert status(conn, pid) != "CLEANUP_FAILED", "the retry got past the stage that failed"
+    with pytest.raises(InvalidTransition):
+        db.transition(conn, pid, "CLEANUP_FAILED", actor="t", node="t")      # not from here

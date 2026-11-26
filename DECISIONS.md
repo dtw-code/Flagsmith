@@ -864,3 +864,33 @@ Three things followed from it:
 
 A free tier also rate limits, so the transport retries 408/409/429/5xx with bounded backoff: a 429 is transient, not
 bad model output. `max_tokens` is set explicitly (16,000); context is not a worry, the model offers 1M.
+
+`D-I9-09` **A failed code cleanup is now `CLEANUP_FAILED`, which is retryable; `FAILED` stays terminal for a failed
+rollout.** `FAILED` had no outgoing transition and was the only outcome of any cleanup error, so one stale worktree
+path, red baseline or empty model answer permanently blocked that flag from ever being cleaned up - while the
+dangerous part, the traffic shift, was already VERIFIED and the flag already served the safe state. The rollout keeps
+its terminal `FAILED`, because code must never be cleaned up for a flag whose shift did not complete; A3 and A4 are
+untouched. Also added to `STATES`, to `OPEN_STATES` (a cleanup to retry is still open work) and to `flagscan.REACHED`
+(a flag whose cleanup failed is still a stale flag). **Three assertions in `test_cleanup.py` encoded the old
+conflation and were changed** (rule 7), plus a new test that the retry works and that a failed rollout still cannot
+reach cleanup. The one stuck proposal was repaired with an audited direct update, since `FAILED` has no transition out.
+
+`D-I9-10` **The schema example in the coder prompt taught weak models to answer with placeholders.** It showed
+`{"path":"...","old":"exact text that occurs once in the file"}`, and both free models answered with a literal `"..."`
+path, refused as `out_of_locality`. The prompt now names the rules explicitly, lists `allowed_paths` in the payload,
+says `old` must be copied verbatim and occur exactly once, and carries a worked example with real content. A strong
+model infers the intent; a cheap one copies the template, which is the whole point of supporting cheap ones.
+
+`D-I9-11` **Reasoning tokens were eating the answer.** Measured on this job: `finish_reason: "length"` with
+`completion_tokens: 16000`, of which **14,975 were reasoning** - the JSON was cut off mid-string, `extract_edits`
+found no balanced object, and it looked exactly like "no edits needed" on every model tried. The budget now comes from
+the model's own published `max_completion_tokens` (32k floor, 64k ceiling), `reasoning: {"effort": "low"}` is sent to
+models that declare `reasoning` (this is mechanical search-and-replace, not a puzzle), and a truncated answer is
+recorded as a note instead of passing silently as an empty cleanup. A model that declares `reasoning` but rejects the
+shape gets one retry without it.
+
+`D-I9-12` **Line endings made every correct edit unapplicable on Windows.** The model answers in `\n`; a file checked
+out with `core.autocrlf` holds `\r\n`; `apply_edits` demanded an exact match, so a semantically perfect edit matched
+zero times and the cleanup was refused regardless of which model produced it. `cleanup.match_text` now tolerates the
+mismatch when looking for the text and rewrites the replacement to the file's own endings, so no file gains mixed
+endings. Two matches or none are still refused - the tolerance is only about `\r\n` versus `\n`.
