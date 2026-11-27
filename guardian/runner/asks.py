@@ -24,8 +24,9 @@ KINDS = {"A2": "worktree", "A3": "pr", "A4": "delete"}
 
 
 def current_approver(request: Any = None) -> str:
-    """Who is answering. The only place that knows; Phase 5 (GitHub login) replaces the body, not the callers."""
-    return "local-operator"
+    """Who is answering: the GitHub login the web layer verified, or the local stub when login is off (localhost only)."""
+    user = getattr(getattr(request, "state", None), "user", None)
+    return str(user) if user else "local-operator"
 
 
 def kind_of(req: dict) -> str:

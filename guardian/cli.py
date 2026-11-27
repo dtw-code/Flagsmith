@@ -12,7 +12,7 @@ from . import doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOCK_FILE = ".guardian/fixture_clock.json"
-USAGE = ("usage: guardian run [--live|--replay] [--port N] [--poll-seconds N] | sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | refresh [<experiment id>...] [--environment N] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live|--replay] | inbox [--live|--replay] | review <proposal_id> [--live|--replay] [--web [--port N]] | cleanup <proposal_id> [--web [--port N]] | finish <proposal_id> [--web [--port N]] | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
+USAGE = ("usage: guardian run [--live|--replay] [--port N] [--host H] [--auth github [--base-url URL]] [--poll-seconds N] | sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | refresh [<experiment id>...] [--environment N] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live|--replay] | inbox [--live|--replay] | review <proposal_id> [--live|--replay] [--web [--port N]] | cleanup <proposal_id> [--web [--port N]] | finish <proposal_id> [--web [--port N]] | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
          "flags stale [--repo PATH] [--live|--replay] | audit show --proposal <id> | --experiment <id> | audit verify | fixtures advance|reset")
 
 
@@ -539,7 +539,8 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "run":
         from .runner.service import run_service
         poll = _arg(a, "--poll-seconds")
-        return run_service(port=int(_arg(a, "--port") or 8765), poll_interval=float(poll) if poll else None)
+        return run_service(host=_arg(a, "--host") or "127.0.0.1", port=int(_arg(a, "--port") or 8765),
+                           poll_interval=float(poll) if poll else None, auth_mode=_arg(a, "--auth"), base_url=_arg(a, "--base-url"))
     if cmd == "watch":
         return _watch(a)
     if cmd == "setup":

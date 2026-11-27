@@ -52,7 +52,7 @@ MARKS = {
         "test_drift.py",
         "test_sim.py",
         "test_policy_live.py", "test_refresh.py", "test_coder_openrouter.py", "test_cleanup_limits.py",
-        "test_web_channel.py", "test_runner.py",
+        "test_web_channel.py", "test_runner.py", "test_auth.py",
     },
     "fixtures": {
         "test_fixtures.py", "test_monitor.py", "test_proposal.py", "test_apply.py",

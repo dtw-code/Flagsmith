@@ -14,11 +14,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import contextvars
+
 from ..gateway.core import WRITE_REGISTRY
 from ..runner import loop as runner_loop
 from ..runner.asks import AskRefused, AskStore, ack_required, current_approver
 from ..runner.nextstep import NEXT_STEP, TERMINAL, WAITING_FOR
 from ..store import audit, db
+from . import auth as authmod
 from .channel import DIFF_LINES, FOOTER, STYLE, _diff_html, _esc
 
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]", "::1", "testserver")
@@ -96,10 +99,15 @@ def _short(h: str | None) -> str:
     return (h or "")[:10] or "-"
 
 
+_USER: contextvars.ContextVar = contextvars.ContextVar("guardian_user", default=None)
+PUBLIC = ("/login", "/auth/start", "/auth/callback")
+
+
 class Ui:
     """State the UI needs that is not in the database: the CSRF token, the database path and how to wake the runner."""
 
-    def __init__(self, db_path: str, *, kill_switch: str = ".guardian_stop", wake=None, preflight=None, mode: str = "dry_run"):
+    def __init__(self, db_path: str, *, kill_switch: str = ".guardian_stop", wake=None, preflight=None, mode: str = "dry_run", auth=None):
+        self.auth = auth
         self.db_path, self.kill_switch, self.wake, self.preflight, self.mode = db_path, Path(kill_switch), wake, preflight, mode
         self.csrf = secrets.token_urlsafe(32)
 
@@ -123,6 +131,11 @@ def layout(ui: Ui, conn, title: str, body: str, active: str, *, poll: bool = Tru
     nav = "".join(f'<a href="{h}" class="{"on" if k == active else ""}">{t}</a>' for k, h, t in
                   (("home", "/", "Home"), ("exp", "/experiments", "Experiments"), ("prop", "/proposals", "Proposals"),
                    ("trace", "/trace", "Trace")))
+    who = _USER.get()
+    if ui.auth is not None and who:
+        nav += (f"<span class=mut style='margin-left:auto'>signed in as <strong>{_esc(who)}</strong></span>"
+                f"<form method=post action=/logout style='margin:0'><input type=hidden name=csrf_token value='{_esc(ui.csrf)}'>"
+                "<button class=sec type=submit style='margin:0;padding:2px 10px'>Log out</button></form>")
     return ("<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>{_esc(title)} - Experiment Guardian</title><style>{STYLE}{EXTRA_CSS}</style></head><body>{banner}<main>"
             f"<nav>{nav}</nav>{notes}{body}</main>" + (f"<script>{POLL_JS}</script>" if poll else "") + "</body></html>")
@@ -300,17 +313,28 @@ def build_ui(ui: Ui):
         host = (request.headers.get("host") or "").rsplit(":", 1)[0] if not (request.headers.get("host") or "").startswith("[") else "[::1]"
         return host in LOCAL_HOSTS
 
+    def require_owner(request) -> str | None:
+        """Who may change anything. Login off: the localhost stub. Login on: the verified GitHub admin, or nobody."""
+        if ui.auth is None:
+            return current_approver(request)
+        return getattr(request.state, "user", None)
+
     async def _guard(request) -> tuple[dict, str] | Response:
-        """Every state-changing route: localhost Host header, same-origin, CSRF token, then who is answering."""
-        if not _host_ok(request):
+        """Every state-changing route: require_owner, localhost Host (login off), same-origin, CSRF token, then who answers."""
+        who = require_owner(request)
+        if not who:
+            return Response("login required", status_code=401)
+        if ui.auth is None and not _host_ok(request):
             return Response("forbidden host", status_code=403)
         origin = request.headers.get("origin")
-        if origin and origin.split("//", 1)[-1].rsplit(":", 1)[0] not in LOCAL_HOSTS:
+        if origin and ui.auth is None and origin.split("//", 1)[-1].rsplit(":", 1)[0] not in LOCAL_HOSTS:
+            return Response("forbidden origin", status_code=403)
+        if origin and ui.auth is not None and origin.rstrip("/") != ui.auth.cfg.base_url.rstrip("/"):
             return Response("forbidden origin", status_code=403)
         form = {k: str(v) for k, v in (await request.form()).items()}
         if not form.get("csrf_token") or not secrets.compare_digest(form["csrf_token"], ui.csrf):
             return Response("the form's CSRF token does not match this server; reload the page", status_code=403)
-        return form, current_approver(request)
+        return form, who
 
     async def home(request):
         c = ui.conn()
@@ -450,7 +474,77 @@ def build_ui(ui: Ui):
         opens = ",".join(str(a["id"]) for a in AskStore(c).open_asks())
         return JSONResponse({"v": f"{last}:{opens}:{int(ui.kill_switch.exists())}"}, headers={"Cache-Control": "no-store"})
 
-    return Starlette(routes=[
+    # ---- login (only when GitHub login is on)
+    def _login_page(message: str = "", status: int = 200) -> HTMLResponse:
+        body = ("<h1>Experiment Guardian</h1>" + (f"<div class=card>{_esc(message)}</div>" if message else "")
+                + "<div class=card><p>Sign in with GitHub. Only an owner or admin of the target repository gets in.</p>"
+                  "<a class=btn href=/auth/start>Sign in with GitHub</a></div>")
+        return html(None, layout(ui, ui.conn(), "Sign in", body, "", poll=False), status)
+
+    async def login(request):
+        return _login_page()
+
+    async def auth_start(request):
+        if ui.auth is None:
+            return RedirectResponse("/", status_code=303)
+        url, state = ui.auth.start()
+        r = RedirectResponse(url, status_code=303)
+        r.set_cookie(authmod.STATE_COOKIE, state, httponly=True, samesite="lax", secure=ui.auth.cfg.secure_cookies, max_age=authmod.STATE_TTL, path="/")
+        return r
+
+    async def auth_callback(request):
+        if ui.auth is None:
+            return RedirectResponse("/", status_code=303)
+        q, c = request.query_params, ui.conn()
+        try:
+            login_name = ui.auth.finish(q.get("code"), q.get("state"), request.cookies.get(authmod.STATE_COOKIE))
+        except authmod.NotAuthorised as e:
+            audit.append(c, "AUTH_DENIED", "github:" + str(e), payload={"repo": ui.auth.cfg.repo})
+            r = html(None, layout(ui, c, "Not authorised", "<h1>Not authorised</h1><p>This account is not an owner or admin of the target repository.</p>", "", poll=False), 403)
+            r.delete_cookie(authmod.STATE_COOKIE, path="/")
+            return r
+        except authmod.AuthError as e:
+            return _login_page(str(e), 400)
+        audit.append(c, "AUTH_LOGIN", "human:" + login_name, payload={"repo": ui.auth.cfg.repo})
+        r = RedirectResponse("/", status_code=303)
+        r.set_cookie(authmod.SESSION_COOKIE, ui.auth.make_session(login_name), httponly=True, samesite="lax",
+                     secure=ui.auth.cfg.secure_cookies, max_age=ui.auth.cfg.ttl_minutes * 60, path="/")
+        r.delete_cookie(authmod.STATE_COOKIE, path="/")
+        return r
+
+    async def logout(request):
+        g = await _guard(request)
+        if isinstance(g, Response):
+            return g
+        audit.append(ui.conn(), "AUTH_LOGOUT", "human:" + g[1], payload={})
+        r = RedirectResponse("/login", status_code=303)
+        r.delete_cookie(authmod.SESSION_COOKIE, path="/")
+        return r
+
+    from starlette.middleware import Middleware
+    from starlette.middleware.base import BaseHTTPMiddleware
+
+    class LoginGate(BaseHTTPMiddleware):
+        """Login on: nothing but the login routes is reachable without a verified session."""
+
+        async def dispatch(self, request, call_next):
+            if ui.auth is None or request.url.path in PUBLIC:
+                return await call_next(request)
+            user = ui.auth.user_of(request.cookies.get(authmod.SESSION_COOKIE))
+            if not user:
+                if request.method == "GET" and not request.url.path.startswith("/api/"):
+                    return RedirectResponse("/login", status_code=303)
+                return Response("login required", status_code=401)
+            request.state.user = user
+            token = _USER.set(user)
+            try:
+                return await call_next(request)
+            finally:
+                _USER.reset(token)
+
+    return Starlette(middleware=[Middleware(LoginGate)], routes=[
+        Route("/login", login), Route("/auth/start", auth_start), Route("/auth/callback", auth_callback),
+        Route("/logout", logout, methods=["POST"]),
         Route("/", home), Route("/asks/{ask_id:int}", ask_page), Route("/asks/{ask_id:int}/answer", ask_answer, methods=["POST"]),
         Route("/killswitch/{state}", kill, methods=["POST"]), Route("/experiments", exp_list), Route("/experiments/{eid:int}", exp_detail),
         Route("/proposals", prop_list), Route("/trace", trace), Route("/api/version", version)])

@@ -1152,3 +1152,15 @@ approval, one answered A1 ask, no duplicate open ask, and a verifying audit chai
 `D-J-10` **UI times** are shown as the operator's local clock with the offset spelled out, plus "n ago"; the raw ISO
 value is the tooltip. The trace is sorted by parsed time (newest first), not by string, because audit and gateway rows
 format timestamps differently.
+
+`D-J-11` **Phase 5, GitHub login.** `--auth github` turns on the OAuth web flow; only a user whose own token sees
+`permissions.admin` on the target repository (owner or admin) gets a session. The user's token is used for two reads and
+dropped: never stored, logged or put in the cookie. Session = HMAC-signed cookie (login, repo, expiry; 8 h), HttpOnly,
+SameSite=Lax (Strict would drop the cookie on the redirect back from GitHub), Secure when `--base-url` is https. A
+`LoginGate` middleware blocks every route except `/login` and `/auth/*`; `require_owner` runs first in `_guard`, which every
+POST route calls (a test enumerates them). `answered_by`, the approval actor (`human:<login>`) and the kill-switch audit all
+carry the GitHub login; logins, denials and logouts are audited. A non-local `--host` without `--auth github` is refused, and
+a login config with a missing secret fails closed before anything listens. Needs `GITHUB_OAUTH_CLIENT_ID`,
+`GITHUB_OAUTH_CLIENT_SECRET`, `GUARDIAN_SESSION_SECRET` (>= 32 chars) in `.env` or the environment, and the callback URL
+`<base-url>/auth/callback` registered on the OAuth app. Scope `repo` is needed to read permissions on a private repo.
+**Not verified against github.com**: tests use a fake API; the real round trip needs an OAuth app and a person's browser.
