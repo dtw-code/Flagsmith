@@ -63,7 +63,9 @@ class Probes:
     github_call: Callable[[str, dict], Any] | None = None       # ("GET /repos/o/n", args) -> payload
     run_cmd: Callable[[list[str]], Any] | None = None           # -> exit code, or captured stdout
     llm_call: Callable[[str], Any] | None = None                # (model id) -> structured dict
-    slack_post: Callable[[str], Any] | None = None
+    # (text, token, channel) -> payload. Takes the credentials as arguments so step 10 can verify a
+    # token and channel the person has just typed and not yet stored, exactly as `mcp_call` does.
+    slack_post: Callable[[str, str, str], Any] | None = None
 
 
 # Routes recorded in B1 that the Management API must still expose (wizard step 5).
@@ -393,19 +395,34 @@ class Wizard:
                             "nothing is approved until a person merges it into policy.yaml")
 
     def step10_slack(self) -> StepResult:
-        if not self.ch.confirm("Add the Slack channel? (off by default)"):
+        """One-way notices (K1/K2): a message says a gate is open; the person answers in the web UI.
+
+        Off on a bare Enter, like every other optional step. Two things worth knowing:
+
+        * **The channel id, not the name.** `#approvals` can be renamed or point somewhere else later;
+          `C0123ABCD` cannot. Slack accepts both and a renamed channel would silently redirect notices.
+        * **The token is verified by posting.** It used to be stored unverified, because `cli.py` builds
+          `live_probes` without Slack arguments and the poster was always `None` - so a typo surfaced
+          as silence weeks later. The poster now takes the token and channel as arguments, the way
+          `mcp_caller` takes the key, so the test message goes out before anything is written.
+        """
+        if not self.ch.confirm("Send Slack notices when an approval is needed? (off by default)"):
             return self._record("slack", SKIPPED, "not requested")
-        token = self._ask_secret("SLACK_BOT_TOKEN", "A bot token that may post to the review channel.")
+        token = self._ask_secret("SLACK_BOT_TOKEN", "A bot token (xoxb-...) that may post to the review channel.")
         if not token:
             return self._record("slack", SKIPPED, "no token")
+        channel = (self.ch.ask_text("Channel ID (not the name, e.g. C0123ABCD)") or "").strip()
+        if not channel:
+            return self._record("slack", SKIPPED, "no channel")
         if self.p.slack_post is not None:
-            ok, detail = V.slack_token(self.p.slack_post)
+            ok, detail = V.slack_token(lambda text: self.p.slack_post(text, token, channel))
             if not ok:
                 return self._record("slack", FAILED, detail)
         where = self.store.set("SLACK_BOT_TOKEN", token)
-        if "slack" not in self.cfg.channels:
-            self.cfg.channels.append("slack")
-        return self._record("slack", OK, f"stored in {where} ({tail(token)})")
+        self.cfg.slack.enabled = True
+        self.cfg.slack.channel = channel
+        return self._record("slack", OK, f"stored in {where} ({tail(token)}); notices to {channel}: "
+                                         + ", ".join(self.cfg.slack.notify))
 
     def step11_approval_secret(self) -> StepResult:
         """GENERATED, never asked for. The one secret the person does not choose."""

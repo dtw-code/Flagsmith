@@ -48,6 +48,7 @@ class Runtime:
     readback_attempts: int = 1                          # P8 against a real server: poll before calling it a mismatch (I8)
     readback_wait: float = 5.0
     prober: Any = None                                  # identity probe: serve(proposal_row, identity) -> variation key or "control"
+    notices: Any = None                                 # notify.setup.Notices: the one-way Slack sink, or a disabled one
     evidence_dir: Path = Path(".guardian/evidence")
     sleep: Callable[[float], None] = time.sleep
     advance_clock: bool = False                         # fixtures: one clock step per cycle

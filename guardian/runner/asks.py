@@ -55,9 +55,14 @@ class Answer:
 
 
 class AskStore:
-    def __init__(self, conn: sqlite3.Connection, scrub=None):
+    """`outbox` and `notices` are optional, and the web UI builds an `AskStore` without them: answering
+    an ask sends nothing. Only the runner, which is what *opens* asks, notifies."""
+
+    def __init__(self, conn: sqlite3.Connection, scrub=None, *, outbox=None, notices=None):
         self.conn = conn
         self.scrub = scrub or (lambda s: s)
+        self.outbox = outbox
+        self.notices = notices
 
     # ------------------------------------------------------------------ reads
     def get(self, ask_id: int) -> sqlite3.Row | None:
@@ -88,7 +93,19 @@ class AskStore:
             audit.append(self.conn, "ASK_OPENED", "runner", proposal_id=req["proposal_id"],
                          payload={"ask_id": cur.lastrowid, "gate": req["gate"], "kind": kind_of(req),
                                   "plan_hash": plan_digest(req)[:16], "evidence_hash": str(req["evidence_hash"])[:16]})
+            # Queued inside the ask's own transaction, so a notice can never outlive an ask that rolled
+            # back. It is only a local INSERT: the send happens later, in the runner's drain, which is
+            # what keeps a Slack outage from stopping the system asking a person (K1).
+            self._notify_open(cur.lastrowid, req)
         return cur.lastrowid
+
+    def _notify_open(self, ask_id: int, req: dict) -> None:
+        if self.outbox is None or self.notices is None:
+            return
+        from ..notify import slack
+        self.outbox.enqueue("ask", str(ask_id),
+                            slack.ask_text(req, ask_id, public_url=self.notices.public_url, mode=req.get("mode")),
+                            proposal_id=req["proposal_id"])
 
     def withdraw(self, ask_id: int, reason: str) -> bool:
         with db.txn(self.conn):
@@ -172,19 +189,40 @@ class DbChannel:
     in between replays the same decision into a graph that is already replay safe, instead of losing it.
     """
 
-    def __init__(self, conn: sqlite3.Connection | None = None, scrub=None):
-        self.store: AskStore | None = AskStore(conn, scrub) if conn is not None else None
+    def __init__(self, conn: sqlite3.Connection | None = None, scrub=None, *, outbox=None, notices=None):
+        self.outbox, self.notices = outbox, notices
+        self.store: AskStore | None = AskStore(conn, scrub, outbox=outbox, notices=notices) if conn is not None else None
         self._served: set[int] = set()
         self._notice: dict[str, str] = {}
 
-    def bind(self, conn: sqlite3.Connection, scrub=None) -> None:
-        self.store = AskStore(conn, scrub)
+    def bind(self, conn: sqlite3.Connection, scrub=None, *, outbox=None, notices=None) -> None:
+        self.outbox, self.notices = outbox, notices
+        self.store = AskStore(conn, scrub, outbox=outbox, notices=notices)
 
     def notify(self, message: Message) -> None:
         if message.title == "Decision not accepted" and message.proposal_id:
             self._notice[message.proposal_id] = message.body
         audit.append(self.store.conn, "NOTICE", "graph", proposal_id=message.proposal_id,
                      payload={"level": message.level, "title": message.title, "body": message.body[:500]})
+        if message.level == "alert":
+            self._notify_alert(message)
+
+    def _notify_alert(self, message: Message) -> None:
+        """An alert is something a person must know about: a read-back that did not match, a cleanup that
+        stopped, a proposal that failed pre-flight. Info notices stay off by default.
+
+        The ref is a hash of the alert itself, so a graph that replays after a crash re-states the same
+        alert and posts nothing. The cost is that a genuinely recurring alert is announced once; that is
+        the right way round, because the alternative is a channel that cries wolf after every restart.
+        """
+        if self.outbox is None or self.notices is None:
+            return
+        from ..notify import slack
+        ref = hashlib.sha256(f"{message.proposal_id}|{message.title}|{message.body}".encode()).hexdigest()[:24]
+        self.outbox.enqueue("alert", ref,
+                            slack.alert_text(message.title, message.body, proposal_id=message.proposal_id,
+                                             public_url=self.notices.public_url),
+                            proposal_id=message.proposal_id)
 
     def ask(self, request: dict) -> dict:
         st, pid, gate = self.store, request["proposal_id"], request["gate"]

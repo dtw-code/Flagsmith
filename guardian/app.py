@@ -106,7 +106,8 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
     return Runtime(policy=policy, conn=conn, gateway=gw, channel=channel or CliChannel(), source=source,
                    evidence_dir=Path(".guardian/evidence"), advance_clock=advance_clock, wait_between_cycles=False,
                    max_cycles=max_cycles, prober=prober, repo_path=os.environ.get("TARGET_REPO_PATH", DEMO_REPO),
-                   worktree_root=worktree_root, github=github, coder=OpenRouterCoder() if os.environ.get("CODER") == "openrouter" else ScriptedCoder(), **extra)
+                   worktree_root=worktree_root, github=github, coder=OpenRouterCoder() if os.environ.get("CODER") == "openrouter" else ScriptedCoder(),
+                   notices=build_notices(cfg, broker), **extra)
 
 
 
@@ -122,6 +123,18 @@ def db_path() -> str:
     if os.environ.get("RESULTS_SOURCE") == "mcp":
         return REPLAY_DB if os.environ.get("GUARDIAN_REPLAY_DIR") else LIVE_DB
     return ".guardian/guardian.db"
+
+
+def build_notices(cfg, broker):
+    """The Slack notifier, or a disabled one that says why. Never raises, so a half-configured channel
+    cannot stop `guardian run` from starting.
+
+    Taking the token through the broker is what keeps it out of everything else: `broker.optional`
+    registers the value with the redactor, so the token is masked in audit payloads, logs and notice
+    text without this file doing anything about it.
+    """
+    from .notify import setup as notify_setup
+    return notify_setup.build(cfg, broker)
 
 
 def build_coder(cfg, broker, *, channel=None):
@@ -244,4 +257,5 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
                    evidence_dir=Path(".guardian/evidence"), advance_clock=False, wait_between_cycles=True,
                    max_cycles=max_cycles, prober=prober, repo_path=repo, worktree_root=worktree_root,
                    cleanup_dir=os.environ.get("CLEANUP_DIR", ".guardian/live_cleanup"),
-                   github=github, coder=build_coder(cfg, broker, channel=channel), **extra)
+                   github=github, coder=build_coder(cfg, broker, channel=channel),
+                   notices=build_notices(cfg, broker), **extra)

@@ -6,6 +6,7 @@ person answers, the next tick resumes that graph from its checkpoint.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -13,6 +14,8 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
+from ..notify import setup as notify_setup
+from ..notify.outbox import Outbox
 from ..store import audit, db
 from .asks import AskStore, DbChannel
 from .nextstep import CLEANUP, FINISH, NEXT_STEP, REVIEW
@@ -52,6 +55,8 @@ class Runner:
         self.rt = None
         self.channel = DbChannel()
         self.asks: AskStore | None = None
+        self.outbox = None
+        self.notices = None
         self.parked: dict[str, tuple[str, float]] = {}
         self.failures: dict[str, int] = {}
         self.last_note: dict[str, tuple] = {}
@@ -67,7 +72,10 @@ class Runner:
         set_status(boot, state="starting", started=db.now_iso(), pid=__import__("os").getpid())
         try:
             self.rt = self.build_runtime(self.channel)
-            self.channel.bind(self.rt.conn, getattr(getattr(self.rt.gateway, "redactor", None), "text", None))
+            scrub = getattr(getattr(self.rt.gateway, "redactor", None), "text", None)
+            self.notices = getattr(self.rt, "notices", None) or notify_setup.Notices()
+            self.outbox = Outbox(self.rt.conn, kinds=self.notices.kinds, scrub=scrub)
+            self.channel.bind(self.rt.conn, scrub, outbox=self.outbox, notices=self.notices)
             self.asks = self.channel.store
         except Exception as e:  # noqa: BLE001   (NotWired, MissingSecret, PolicyError ...: fail closed, say why, run nothing)
             set_status(boot, state="blocked", message=f"{type(e).__name__}: {e}"[:500])
@@ -76,8 +84,11 @@ class Runner:
                 pass
             return
         interval = self.poll_interval if self.poll_interval is not None else float(self.rt.policy.poll_interval_seconds)
-        set_status(self.rt.conn, state="running", message=None, mode=self.rt.gateway.mode, poll_interval=interval)
-        audit.append(self.rt.conn, "RUNNER_STARTED", "runner", payload={"mode": self.rt.gateway.mode, "poll_interval": interval})
+        set_status(self.rt.conn, state="running", message=None, mode=self.rt.gateway.mode, poll_interval=interval,
+                   notices=self.notices.state, notices_reason=self.notices.reason)
+        audit.append(self.rt.conn, "RUNNER_STARTED", "runner",
+                     payload={"mode": self.rt.gateway.mode, "poll_interval": interval,
+                              "notices": self.notices.state, "notices_reason": self.notices.reason})
         try:
             while not stop.is_set():
                 try:
@@ -104,6 +115,10 @@ class Runner:
         if now >= self.next_monitor:
             self._monitor(interval)
         if killed:                                                  # reads are harmless; nothing is driven while the switch is on
+            # Notices still go out while the switch is on. It refuses *writes to the experiment
+            # system*; a notice is neither a write nor reversible harm, and the moment a person most
+            # needs telling is the moment everything has stopped.
+            self._drain()
             return
         self.asks.withdraw_orphans()
         for _ in range(PASSES):
@@ -113,6 +128,10 @@ class Runner:
             if not moved:
                 break
             self.asks.withdraw_orphans()
+        # Last, so a gate this tick opened is announced in the same tick. Draining earlier left an
+        # ask's notice sitting until the next one, which is a needless delay on the one message the
+        # whole feature exists to send.
+        self._drain()
 
     def _monitor(self, interval: float) -> None:
         from ..graphs.monitor import run_monitor
@@ -126,6 +145,17 @@ class Runner:
         except Exception as e:  # noqa: BLE001
             self.next_monitor = time.monotonic() + min(interval, BACKOFF_FIRST)
             self._error("monitor", e)
+
+    def _drain(self) -> None:
+        """Send whatever is queued. Wrapped because a tick that fails to notify must still drive proposals."""
+        if self.outbox is None or not self.notices.on:
+            return
+        try:
+            tally = self.outbox.drain(self.notices.sink)
+            if tally["sent"] or tally["failed"]:
+                set_status(self.rt.conn, notices_counts=self.outbox.counts())
+        except Exception as e:  # noqa: BLE001
+            self._error("notices", e)
 
     def _proposals(self) -> list:
         marks = ",".join("?" * len(NEXT_STEP))
@@ -205,6 +235,20 @@ class Runner:
             set_status(self.rt.conn, errors=self.errors, last_error=msg)
         except Exception:  # noqa: BLE001
             pass
+        # A graph erroring is retried with a backoff, so the same error recurs every few minutes. The
+        # ref is a hash of (where, message), so it is announced once rather than once per retry. The
+        # `notices` error itself is excluded: a notifier that cannot send must not queue a notice
+        # about not being able to send.
+        if self.outbox is not None and where != "notices":
+            try:
+                from ..notify import slack
+                ref = hashlib.sha256(f"{where}|{msg}".encode()).hexdigest()[:24]
+                self.outbox.enqueue("alert", ref, slack.alert_text(f"Runner error in {where}", msg,
+                                                                   proposal_id=proposal_id,
+                                                                   public_url=self.notices.public_url),
+                                    proposal_id=proposal_id)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _parse(iso: str) -> float:

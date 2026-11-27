@@ -145,6 +145,29 @@ def _pill(text: str, kind: str = "") -> str:
     return f'<span class="pill {kind}">{_esc(text)}</span>'
 
 
+def notices_line(st: dict) -> str:
+    """One line about Slack on the Runner card.
+
+    A notifier that is off says so plainly, and one that is configured but failing says that in red.
+    The thing this exists to prevent is an operator believing Slack will tell them about a gate when a
+    revoked token means it will not: a silently dead notifier is worse than no notifier.
+    """
+    state = st.get("notices")
+    if not state or state == "off":
+        return ""
+    counts = st.get("notices_counts") or {}
+    bits = [f"Slack {state}"]
+    if counts.get("sent"):
+        bits.append(f"{counts['sent']} sent")
+    if counts.get("pending"):
+        bits.append(f"{counts['pending']} queued")
+    if counts.get("failed"):
+        bits.append(f"{counts['failed']} failed")
+    cls = "foot err" if state in ("broken", "incomplete") or counts.get("failed") else "mut"
+    detail = counts.get("last_error") or (st.get("notices_reason") if state != "ready" else "")
+    return f"<p class='{cls}'>{_esc(' - '.join(bits))}" + (f" - {_esc(detail)}" if detail else "") + "</p>"
+
+
 def ask_summary(a) -> str:
     req = json.loads(a["payload_json"])
     return (f'<div class=card><div class=row><strong>{_esc(req["headline"])}</strong> <code>{_esc(req["feature_name"])}</code> {_pill(a["gate"] + " " + a["kind"])}'
@@ -344,7 +367,8 @@ def build_ui(ui: Ui):
                   f"<p class=mut>last cycle {_ago(st.get('last_cycle'))} &middot; cycles {st.get('cycles', 0)} &middot; polls every {st.get('poll_interval', '?')} s "
                   f"&middot; last tick {_ago(st.get('last_tick'))}</p>"
                   + (f"<p class='foot err'>{_esc(st.get('last_error'))}</p>" if st.get("last_error") else "")
-                  + "".join(f"<p class='mut'>{_esc(e['at'][11:19])} {_esc(e['where'])}: {_esc(e['error'])}</p>" for e in (st.get("errors") or [])[-3:]) + "</div>")
+                  + "".join(f"<p class='mut'>{_esc(e['at'][11:19])} {_esc(e['where'])}: {_esc(e['error'])}</p>" for e in (st.get("errors") or [])[-3:])
+                  + notices_line(st) + "</div>")
         on = ui.kill_switch.exists()
         kill = ("<div class=card><strong>Kill switch</strong> " + _pill("ON" if on else "off", "bad" if on else "good")
                 + f"<p class=mut>Creates or removes <code>{_esc(ui.kill_switch)}</code>, which the gateway already honours. Both are audited.</p>"
