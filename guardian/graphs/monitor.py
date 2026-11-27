@@ -12,6 +12,7 @@ evidence of the experiment being processed live in the Runtime object, never in 
 """
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -78,6 +79,14 @@ class MonitorState(TypedDict, total=False):
     stop: bool
     totals: dict
     environments: list[dict]
+
+
+def _was_stale(row) -> bool:
+    """Did the stored verdict already account for gate G1? The reasons are the record; the verdict alone is not."""
+    try:
+        return any(r.get("code") == stats.STALE_RESULTS for r in json.loads(row["reasons_json"] or "[]"))
+    except (TypeError, ValueError, IndexError, KeyError):
+        return False
 
 
 def _bump(state: MonitorState, **inc: int) -> dict:
@@ -159,8 +168,14 @@ def build_monitor_graph(rt: Runtime):
         evidence_id = "ev_" + eh[:16]
         last = db.last_evaluation(conn, cur["experiment_id"])
         phash = policy.policy_hash()
-        if last and last["evidence_id"] == evidence_id and last["policy_hash"] == phash:
-            return {"unchanged": True, "totals": _bump(state, unchanged=1)}        # same snapshot, same policy: nothing new
+        # Gate G1 is the one reason that moves with the clock rather than with the payloads, so an unchanged
+        # snapshot can still cross `max_results_age_minutes`. Ask it separately, or a snapshot that stops
+        # advancing - the very case `guardian refresh` exists for - would keep its last trusted verdict for
+        # ever and never be re-judged as stale (D-I8-09).
+        stale_now = stats.results_stale(ev, policy)
+        if (last and last["evidence_id"] == evidence_id and last["policy_hash"] == phash
+                and stale_now == _was_stale(last)):
+            return {"unchanged": True, "totals": _bump(state, unchanged=1)}        # same snapshot, same policy, same age verdict
         same_evidence = bool(last and last["evidence_id"] == evidence_id)
         prior = (last["prior_consecutive"] if same_evidence else last["consecutive_count"]) if last else 0
         v = stats.evaluate(ev, policy, prior_consecutive=prior,

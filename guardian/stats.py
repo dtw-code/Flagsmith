@@ -75,6 +75,24 @@ def parse_ts(value: str) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+STALE_RESULTS = "stale_results"
+
+
+def results_stale(evidence: dict, policy: Policy) -> bool:
+    """Gate G1 asked on its own: is the snapshot older than the allowed age at `evidence["now"]`?
+
+    Every other reason in `evaluate` is a function of the three payloads, so an unchanged snapshot
+    gives an unchanged verdict. This one moves with the clock while the snapshot stands still, which
+    is exactly the case `guardian refresh` exists for - so the monitor's unchanged short-circuit has
+    to re-ask it each cycle instead of trusting the stored verdict (D-I8-09).
+    """
+    snap = mapping.to_evidence_snapshot(evidence)
+    if not snap.results_computed or not snap.results_as_of:
+        return False                      # `null_results` already blocks; staleness would add nothing
+    age = parse_ts(evidence["now"]) - parse_ts(snap.results_as_of)
+    return age > timedelta(minutes=policy.max_results_age_minutes)
+
+
 def evidence_hash(evidence: dict) -> str:
     body = {k: evidence.get(k) for k in ("experiment", "results", "exposures")}
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
@@ -148,7 +166,7 @@ def evaluate(
     as_of = parse_ts(snap.results_as_of)
     age = now - as_of
     if age > timedelta(minutes=policy.max_results_age_minutes):
-        add("stale_results", "results are older than the allowed age (gate G1)",
+        add(STALE_RESULTS, "results are older than the allowed age (gate G1)",
             age_minutes=age / timedelta(minutes=1), max_age_minutes=policy.max_results_age_minutes)
 
     parsed: list[dict] = []

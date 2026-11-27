@@ -340,3 +340,45 @@ def test_scan_does_not_match_longer_names(tmp_path):
     from guardian.flagscan import scan_repo
     (tmp_path / "a.py").write_text("a = 'checkout_cta'\nb = 'checkout_cta_v2'\nc = 'my_checkout_cta'\nd = 'checkout-cta-v2'\ne = 'checkout-cta'\n")
     assert [h["line"] for h in scan_repo(tmp_path, "checkout_cta")] == [1, 5]
+
+
+# ------------------------------------------------------------------------------------ gate G1 vs the unchanged short-circuit
+def _later(iso: str, minutes: int) -> str:
+    from datetime import timedelta
+    return (stats.parse_ts(iso) + timedelta(minutes=minutes)).isoformat()
+
+
+def test_a_frozen_snapshot_is_re_judged_as_stale(tmp_path):
+    """An experiment whose results stop advancing must still cross gate G1 (the case `guardian refresh` is for).
+
+    The evidence hash is a function of the payloads alone, so without the age check beside it the unchanged
+    short-circuit would keep the last trusted verdict for ever and `stale_results` could never fire.
+    """
+    rt, _, conn, source, _ = make_runtime(tmp_path)
+    run_monitor(rt)
+    first = conn.execute("SELECT COUNT(*) FROM evaluations").fetchone()[0]
+    assert last_eval(conn, 9001)["verdict"] == "WINNER"                       # trusted while the snapshot was fresh
+
+    frozen = source.now()                                                     # same snapshots, but hours pass
+    source.now = lambda: _later(frozen, 2 * 60)
+    state = run_monitor(rt)
+
+    # 13, not 14: the experiment whose results were never computed is already DATA_UNTRUSTED on `null_results`,
+    # and age says nothing about a snapshot that does not exist, so it rightly keeps short-circuiting.
+    assert state["totals"]["evaluated"] == 13 and state["totals"]["unchanged"] == 1
+    assert conn.execute("SELECT COUNT(*) FROM evaluations").fetchone()[0] == first + 13
+    row = last_eval(conn, 9001)
+    assert row["verdict"] == "DATA_UNTRUSTED"
+    assert stats.STALE_RESULTS in [r["code"] for r in json.loads(row["reasons_json"])]
+
+
+def test_a_snapshot_already_judged_stale_is_not_re_recorded(tmp_path):
+    """Once the stale verdict is on record the short-circuit takes over again: no row per cycle."""
+    rt, _, conn, source, _ = make_runtime(tmp_path)
+    frozen = source.now()
+    source.now = lambda: _later(frozen, 2 * 60)
+    run_monitor(rt)
+    after_first = conn.execute("SELECT COUNT(*) FROM evaluations").fetchone()[0]
+    state = run_monitor(rt)
+    assert state["totals"]["unchanged"] == 14 and state["totals"]["evaluated"] == 0
+    assert conn.execute("SELECT COUNT(*) FROM evaluations").fetchone()[0] == after_first
