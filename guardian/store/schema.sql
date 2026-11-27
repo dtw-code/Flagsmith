@@ -95,3 +95,21 @@ CREATE INDEX IF NOT EXISTS pending_asks_status ON pending_asks(status, id);
 
 -- What the runner is doing, readable by the UI and by the next process after a crash.
 CREATE TABLE IF NOT EXISTS runner_status (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+
+-- Outbound one-way notices (K1). Slack is a NOTIFICATION path and nothing more: there is no inbound
+-- route, so a message can never approve anything and carries no authority. A row is enqueued by the
+-- thing that happened and drained by the runner, so a Slack outage or a bad token can never block or
+-- fail a graph. The unique (kind, ref) index is what makes a restart send nothing twice.
+-- No secrets: `text` is scrubbed by the gateway redactor before it is stored.
+CREATE TABLE IF NOT EXISTS outbound_notices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,                        -- ask | alert | reminder | info
+  ref TEXT NOT NULL,                         -- dedupe key within the kind (e.g. the ask id)
+  proposal_id TEXT, text TEXT NOT NULL,
+  thread_ref TEXT,                           -- (kind,ref) of the notice to reply under, resolved to its ts at send
+  status TEXT NOT NULL CHECK (status IN ('pending','sent','failed')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, next_try_at TEXT, sent_at TEXT, message_ts TEXT, error TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS outbound_notices_ref ON outbound_notices(kind, ref);
+CREATE INDEX IF NOT EXISTS outbound_notices_due ON outbound_notices(status, next_try_at);
