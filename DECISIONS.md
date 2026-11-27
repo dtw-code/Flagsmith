@@ -1041,3 +1041,11 @@ The output gained a second state column for a reason. Reporting only the final s
 `PARTIAL` and a person re-running the command then verifies honestly. The fault table is evidence about behaviour,
 so it has to show the behaviour under the fault, not just the state after a human fixed it.
 
+`D-I12-04` **A line-ending "normalisation" destroyed two files, and the repository does not need it.** The pattern
+`open(p, "w").write(open(p).read())` truncates before it reads, because Python evaluates the `"w"` open first. It
+emptied `checkpoints/I11.md`, which was then committed at zero bytes, and `docs/ARCHITECTURE.md` on the day it was
+written; both were restored by hand. The real lesson is the other one: the whole exercise was pointless. Git
+normalises these files to LF on commit anyway - every such write printed "CRLF will be replaced by LF the next time
+Git touches it" - so converting working-copy endings achieved nothing and cost two files. Read into a variable first
+if a file must be rewritten in place, and do not rewrite one only to change its line endings.
+

@@ -65,9 +65,14 @@ one. For the fake world you need nothing but `APPROVAL_HMAC_SECRET`. Check the r
 .venv\Scripts\python.exe -m guardian doctor --fixtures
 ```
 
+## Three docs, three jobs
+| | |
+| --- | --- |
+| **[docs/RUNBOOK.md](docs/RUNBOOK.md)** | How to run it. Path A the fake world, Path B the live path with its irreversible steps marked, and a table of what each failure message means |
+| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | How it is built and where to change it. Layers, the gateway choke point, the decision ladder, durability, known gaps |
+| **[PROGRESS.md](PROGRESS.md)** | The resume point for a new session, and the facts worth not re-deriving |
+
 ## Prove it works: the scenarios
-**[docs/RUNBOOK.md](docs/RUNBOOK.md) is the step-by-step** — Path A for the fake world, Path B for
-the live path with its irreversible steps marked, and a table of what each failure message means.
 
 `guardian demo run` builds a private fake world for each scenario in `.guardian/demo/<scenario>/` (fresh database, fake flag store, a throwaway git repo, a local bare repo standing in for GitHub), drives the same graphs as the real commands with scripted decisions, and checks the pass condition. Real services are unreachable during it.
 
