@@ -113,7 +113,9 @@ Slack notices).** What a new session should know, in order of how likely it is t
    the wording, threading and the whole join from gate to message are proved live. What is left is only a
    notice raised by `guardian run` against live Flagsmith, which is part of the live-mode smoke still open for
    the web UI. `checkpoints/K1.md`, `K2.md`, `K3.md` and `D-K-01..09` are the reports. Slack is **off by
-   default** in a fresh checkout, so nothing changes for anyone else until it is turned on.
+   default** in a fresh checkout, so nothing changes for anyone else until it is turned on. The retry schedule
+   (30s to 480s, six attempts, then a dead letter; permanent errors fail on the first) is written out in
+   `docs/ARCHITECTURE.md` §11 under Notices — read it there rather than re-deriving it from `outbox.py`.
 1. **The whole loop has run once on real infrastructure.** Experiment 661 ended live at I8, a model-written cleanup
    diff was verified at I9, [PR 1](https://github.com/dtw-code/Flagsmith_dummy/pull/1) was merged by the user at I10,
    and the flag `payment_failure_guard` was deleted and confirmed absent. `checkpoints/I8.md`, `I9.md` and `I10.md`

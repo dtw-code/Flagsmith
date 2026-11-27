@@ -341,8 +341,18 @@ anything, and no message carries a token, hash, typed phrase or diff - only publ
 
 A notice is a row in `outbound_notices`, enqueued inside the transaction that recorded the gate and drained last in the
 runner tick, so a Slack outage can never block or fail a graph (`D-K-02`). `(kind, ref)` is unique, which is what makes a
-restart or a graph replay post nothing twice. A dead token is permanent and not retried; a 429 is retried after exactly
-as long as Slack says. A withdrawal replies in the ask's own thread, and one reminder follows an ask that waits longer
+restart or a graph replay post nothing twice.
+
+**Retries**, from `outbox._failed`: a failed send waits 30s, 60s, 120s, 240s, 480s - six attempts over about 15 minutes,
+then the row is `failed` for good, audited as `NOTICE_FAILED` and counted in red on the Runner card. Nothing retries a
+`failed` row; it is a dead letter, not a queue that quietly grows. Two things cut that short: a dead token or an
+uninvited bot is a `PermanentError` and fails on the **first** attempt, because retrying it for 15 minutes reaches the
+same answer; and a 429 waits exactly as long as `Retry-After` says (60s if the header is absent), which replaces the
+backoff slot rather than adding to it and does not reset the attempt count. An unexpected exception is treated as
+transient, so a bug in the sink backs off rather than losing the notice. `next_try_at` is a due time, not a timer: the
+drain runs once per tick, capped at 20 notices so a burst cannot starve the proposal passes, and a notice that comes due
+while `guardian run` is stopped goes out on the next tick after startup - which is the whole point of a row over an
+inline call. A withdrawal replies in the ask's own thread, and one reminder follows an ask that waits longer
 than `remind_after_minutes` - though an unanswered A1 is withdrawn and re-announced at its ttl instead (`D-K-07`). A
 notifier that cannot work says why on the Runner card rather than failing quietly.
 
