@@ -273,9 +273,10 @@ Said plainly, because a limit nobody wrote down is a limit somebody will meet.
   a check. Approving *from* Slack stays dropped, for the reason `Q7` gave at I0 — a callback needs a
   public HTTPS endpoint, which is a deployment problem rather than a code one (`D-K-01`).
   Off by default; turn it on with `slack.enabled` in `guardian.yaml` plus `SLACK_BOT_TOKEN`, or by
-  running `guardian setup --only slack`. **No notice has ever been posted to a real channel**: it is
-  proved against a recording sink and a fake HTTP opener, so expect the usual first-run surprises
-  (a bot that was never invited to the channel is the likely one).
+  running `guardian setup --only slack`. It has posted to a real channel: an ask, a threaded reminder
+  and a threaded withdrawal by hand, and then eight notices from a real `Runner.tick` on the fake
+  world. What has *not* been done is a notice raised by `guardian run` against live Flagsmith, which
+  is the same live-mode smoke still open for the web UI.
 - **The web channel is localhost-only with no authentication beyond CSRF.** Correct for one operator
   on one machine; it needs real authentication before it is exposed anywhere.
 - **Only the Python cleanup pack exists.** The Dart pack named in the original plan was dropped at

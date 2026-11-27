@@ -258,9 +258,11 @@ Ordered by what I would fix first.
 5. **Demo-calibrated policy**: metric 381's ceiling is 0.60 where realistic is ~0.02,
    `min_runtime_hours` is 0, and `allow_unknown_srm` is true — the last is forced, because
    `srm_p_value` is null on every experiment this instance returns.
-6. **Slack notices have never posted to a real channel.** Everything is proved against a recording
-   sink and a fake HTTP opener (`D-K-01..08`). Approval *from* Slack stays declined: there is no
-   inbound route, which is what keeps "nothing is ever auto-approved" true by construction.
+6. **Slack notices have posted to a real channel, but not from a live `guardian run`.** The token,
+   the channel, the wording and threading are proved live, as is a real `Runner.tick` on the fake
+   world (`D-K-01..09`). A notice raised while running against live Flagsmith is part of the
+   live-mode smoke that is still open. Approval *from* Slack stays declined: there is no inbound
+   route, which is what keeps "nothing is ever auto-approved" true by construction.
 7. **The kill-switch toggle and a blocked runner do not notify.** The toggle is a web route and the
    UI holds no outbox; `blocked` happens before the runtime exists, so there is no sink yet.
 
@@ -352,7 +354,8 @@ notifier that cannot work says why on the Runner card rather than failing quietl
 - No inbound notification route either: Slack can tell a person a gate is open and nothing more.
 - **Not built**: the results `refresh` before each cycle (evidence goes stale in 30 min; the cooldown answers 429), chaos for
   A2-A4 under `guardian run` and inside `guardian demo chaos` (the runner is killed at eight A1/apply nodes in
-  `tests/fixtures/test_runner_crash.py`), and live-mode smoke testing of the UI and of Slack.
+  `tests/fixtures/test_runner_crash.py`), and live-mode smoke testing of the UI and of a Slack notice
+  raised by `guardian run` itself (the sink and the wording have posted to a real channel).
 
 ---
 
@@ -366,5 +369,5 @@ notifier that cannot work says why on the Runner card rather than failing quietl
 | Per-milestone reports | `checkpoints/I*.md` |
 | Resume point for a new session | `PROGRESS.md` |
 | The service, asks and web UI | `guardian/runner/`, `guardian/web/ui.py`, `guardian/web/auth.py`; rulings `D-J-01..11` |
-| Slack notices | `guardian/notify/`; rulings `D-K-01..08` |
+| Slack notices | `guardian/notify/`; rulings `D-K-01..09` |
 | How to run or demo it | `docs/RUNBOOK.md` |

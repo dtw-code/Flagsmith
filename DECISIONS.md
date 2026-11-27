@@ -1222,3 +1222,12 @@ link, because there is nothing to go and do.
 `mcp_caller` takes the key (`D-I9-07` is the same shape of bug), and the step asks for the **channel id**, not the name:
 `#approvals` can be renamed or repointed, `C0123ABCD` cannot. The bot token stays out of the code that formats messages
 - `broker.optional` hands it over and registers the value with the redactor in the same move.
+
+`D-K-09` **Notices have posted to a real channel; the live-mode gap that is left is not about notices.** Proving this
+took two runs, because "it works" is two separate claims. Through the real `SlackSink`: an ask, a reminder and a
+withdrawal, all sent first try, with both replies resolving `thread_ref` to the ask's real `ts` - that covers the token,
+the channel id, threading and the wording in a real client, none of which a fake can tell you about. Through a real
+`Runner.tick` on the fake world: six A1 gates opened and eight notices went out, two alerts and one per gate, `sent 8,
+failed 0` - that covers the join from *a gate opens* to *a message appears*, which is the feature. What remains is a
+notice raised by `guardian run` against live Flagsmith, and that is a question about the monitor and the model rather
+than about notices, so it belongs to the live-mode smoke already open for the web UI, not to K.
