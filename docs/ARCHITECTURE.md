@@ -4,7 +4,10 @@ What the system is, how it is put together, and where to change it. [README.md](
 the front door and [docs/RUNBOOK.md](RUNBOOK.md) is the step-by-step; this file is for planning
 changes.
 
-~11,500 lines of Python in `guardian/`, plus 674 tests. Python 3.13, LangGraph 1.2, SQLite.
+~13,500 lines of Python in `guardian/`, plus ~720 tests. Python 3.13, LangGraph 1.2, SQLite, Starlette.
+
+`guardian run` (section 12) is the normal way to operate it: one process that monitors, drives every proposal to its next
+gate, and serves a web UI where a person answers every question.
 
 ---
 
@@ -62,9 +65,12 @@ These are not aspirations; most of the code exists because of them.
 ## 4. Layers
 
 ```
-  CLI  guardian/cli.py ---------------------------------- one process per command, no daemon
+  CLI  guardian/cli.py ---------------------------------- `guardian run` is the service; the other commands are one-shot
    |
-  Channels  channels/cli.py . web/channel.py . channels/scripted.py
+  Runner  runner/  (one worker thread: monitor when due, then each proposal via NEXT_STEP, oldest first)
+   |      web/ui.py + web/auth.py  (localhost web UI, optional GitHub login) <-> pending_asks table
+   |
+  Channels  runner/asks.py DbChannel . channels/cli.py . web/channel.py . channels/scripted.py
    |        (InteractionPort: notify + ask. The graphs never know which one is in use)
    |
   Graphs  graphs/monitor.py . graphs/proposal.py . cleanup_graph.py . finish_graph.py
@@ -135,6 +141,9 @@ Three mechanisms, independent on purpose.
    caller reads live state, and if the effect is already present the step is reconciled — recorded
    as succeeded, with no second call.
 
+Open questions to a person are state too: the `pending_asks` table (§12) survives a restart, so a kill in the middle of
+an approval loses nothing and creates no second ask.
+
 The audit log (`audit_events`) is hash-chained — each row carries the previous row's hash — so
 `guardian audit verify` detects tampering, and scenario S14 proves it does.
 
@@ -204,7 +213,7 @@ suite can prove behaviour without credentials.
 | Ending an experiment | simulated, labelled SIMULATED | Management API `complete/` |
 | GitHub | local bare repo plus a record of the `gh` command | `GITHUB_MODE=real` plus a fine-grained token |
 | Cleanup model | `ScriptedCoder` | OpenRouter |
-| Channel | `ScriptedChannel` | `CliChannel`, `WebChannel` |
+| Channel | `ScriptedChannel` | `CliChannel`, `WebChannel` (blocking, `--web`), `DbChannel` + web UI (`guardian run`) |
 
 `guardian demo run <scenario>` builds a private world per scenario under `.guardian/demo/<name>/`
 and **unsets the real credentials** while it runs, so a scenario cannot reach a real service even
@@ -214,7 +223,7 @@ by mistake.
 
 | Tier | Command | Cost | What it is |
 | --- | --- | --- | --- |
-| Fast | `pytest -q -m "unit or fixtures"` | ~1½ min, 540 tests | Every commit |
+| Fast | `pytest -q -m "unit or fixtures"` | ~2 min, 570 tests | Every commit |
 | Scenarios | `guardian demo run all` | ~2 min, 14 scenarios / 60 checks | **The real behavioural lock** |
 | Slow | `pytest -q -m slow -n 4 --dist loadfile` | ~10–14 min, 134 tests | Before a checkpoint. Real processes, real worktrees |
 | Chaos | `guardian demo chaos` | ~4 min | Faults plus 15 invariants |
@@ -239,9 +248,9 @@ Ordered by what I would fix first.
    body and the A3 gate both name the drop in bold (`D-I12-05`) — but it is not refused. Making it
    blocking is a one-line change in `compare`; the reason it has not been made is that the choice
    between blocking and warning is a judgement call, and that call is the operator's.
-2. **No scheduler.** See §12 — the system is a set of commands, not a service.
-3. **The web channel has no authentication** beyond CSRF and binds localhost only. Fine for one
-   operator; it needs real auth before being exposed.
+2. **Results are not refreshed before each runner cycle.** `guardian run` (§12) monitors continuously but does not call
+   `refresh`, so `stale_results` can produce `DATA_UNTRUSTED` while events are in fact arriving. Run `guardian refresh` or wire it in.
+3. **GitHub login is untested against github.com** (`D-J-11`), and the runner's crash tests cover A1 and the apply only.
 4. **One cleanup language pack** (Python). A pack is a `cleanup.yaml` plus the reference-finding
    rules; adding another is self-contained work.
 5. **Demo-calibrated policy**: metric 381's ceiling is 0.60 where realistic is ~0.02,
@@ -249,44 +258,80 @@ Ordered by what I would fix first.
    `srm_p_value` is null on every experiment this instance returns.
 6. **Slack is not built**, by decision at I0 (`Q7`, `D-I11-05`), not by omission.
 
-## 12. How execution actually works today
+## 12. How execution works: `guardian run`
 
-**There is no daemon and no scheduler.** Every command is one process that does a bounded amount of
-work and exits. That is deliberate — the system's whole value is that it stops and asks — but it
-means "run it continuously" is an external concern.
+`guardian run` is one process with three parts. The older one-shot commands (`watch`, `review`, `cleanup`, `finish`)
+still exist, call the same graph entry points, and the scenario suite uses them.
 
-- `guardian watch --cycles N` runs **N monitor cycles** in one process, sleeping
-  `poll_interval_seconds` (300s) between them, then exits. `--cycles 12` is roughly an hour.
-- A cycle discovers experiments, fetches evidence, reaches a verdict and creates proposals. **It
-  never applies anything** — applying needs `guardian review`, which blocks on a human.
-- All state is in SQLite, so a new process picks up exactly where the last one left off. Proposals
-  are deduplicated on `experiment_id|verdict|as_of` with a UNIQUE constraint behind it, so repeated
-  cycles over unchanged results do not pile up duplicates.
+```
+ guardian run
+   |-- startup: preflight (mode, source, credential NAMES, kill switch, policy) -> instance lock
+   |-- web server (Starlette, localhost)  <-->  browser
+   |       reads: proposals, experiments, trace, open asks     writes: an answer to an ask, the kill switch
+   '-- runner (one worker thread)
+           tick: monitor cycle if due -> for each proposal, oldest first: NEXT_STEP[state] -> resume that graph
+                 graph reaches a gate -> DbChannel records a pending ask -> runner moves on
+                 person answers in the UI -> next tick resumes the graph from its checkpoint
+```
 
-### Adding a scheduler (asked about, not built)
+### The runner (`guardian/runner/`)
 
-**Yes, this is possible, and the architecture already fits it.** An external scheduler — Windows
-Task Scheduler, cron, or a small supervisor — running `guardian watch --live --cycles 12` every
-hour is the natural shape, and it needs no change to the graphs: the monitor is read-only,
-idempotent across processes, and keeps all state in the database.
+- **`nextstep.py`** — `NEXT_STEP` maps every proposal state to the graph to resume (`review`, `cleanup`, `finish`) or to
+  nothing. It is derived from `db.STATES` and a unit test fails if a state is missing, so a new state forces a decision.
+  `CLEANUP_FAILED` maps to nothing: retrying a failed cleanup is a person's call, never a loop. `PR_RAISED` runs the finish
+  graph, whose first node is a read-only merge check (every 120 s); there is still no merge capability.
+- **`loop.py`** — one worker, proposals strictly one at a time (no SQLite writer contention). A proposal with an open ask
+  is skipped; a graph that errors is audited (`RUNNER_ERROR`), shown on the home page and retried with a capped backoff.
+  While the kill switch exists the monitor still reads but nothing is driven. Status lives in the `runner_status` table.
+- **`asks.py`** — the **`pending_asks`** table and `DbChannel`. The graphs already pause with `interrupt()` and checkpoint;
+  only the old driver blocked in `channel.ask`. `DbChannel.ask` records the question and raises `Waiting` (an `Abort`),
+  which the driver already treats as "nothing decided, state kept". So **no graph, the gateway or `review.py` changed**.
+- **`lock.py`, `preflight.py`, `service.py`** — one instance per database (pid + heartbeat, a dead owner's lock is taken over);
+  preflight prints and shows mode, source, target, credential names (never values), kill switch and policy, and if a needed
+  credential is missing the UI starts with a red banner and the runner does not.
 
-Four things to handle when it is built, none of them blocking:
+### How an ask is answered
 
-- **No process lock exists.** SQLite is in WAL mode with a busy timeout, and the dedupe constraint
-  stops duplicate proposals, so overlapping runs are unlikely to corrupt anything — but "unlikely"
-  is not "designed". A lock file or a single-instance check should come with the scheduler.
-- **Nothing will be applied.** The scheduler can monitor and propose around the clock; every write
-  still waits for a person. That is correct behaviour, not a limitation to engineer around. If
-  unattended action is ever wanted, that is a far larger decision than a scheduler.
-- **Credentials must be reachable non-interactively.** The broker fails closed when a secret is
-  missing and nobody can be asked, which is right — but a scheduled run needs `guardian setup`
-  already completed, and it should report that failure somewhere a person looks.
-- **Evidence staleness interacts with scheduling.** Results carry an `as_of` and go stale in 30
-  minutes; a scheduled cycle should `refresh` before it evaluates, and refresh has a ~120-second
-  per-experiment cooldown that answers 429.
+1. The row holds exactly what the person sees (the graph's ApprovalRequest: plan steps, evidence, A3 diff, hashes).
+   One open ask per (proposal, gate) is enforced by a unique index.
+2. `AskStore.answer` re-checks on the server: the ask is still `open`; for A1 the plan and evidence hashes still equal the
+   proposal's (else the ask is withdrawn and the person must look again); the typed phrase matches (`END <experiment id>`,
+   `DELETE <flag>`); and, at A3, the coverage-loss box is ticked when fewer tests pass than before (`D-I9-16`).
+3. It then builds the same channel-neutral decision the terminal would (`web.channel.build_decision`, shared with the
+   blocking channel, so hashes never come from the browser). **It mints nothing**: the gate in the graph mints the token as always.
+4. Double submit is a no-op. An answer is marked consumed only after the drive returns, so a crash in between replays the
+   same decision into a replay-safe graph rather than losing it. An answer the graph rejects becomes a fresh question with the reason.
+5. An ask whose proposal left the gate's state (superseded, expired, rejected) is withdrawn and disappears. An A1 ask older than
+   its own `ttl_minutes` is withdrawn and its graph restarted, so the person approves re-validated evidence. **Nothing is ever
+   auto-approved**; with nobody watching, a proposal waits at its gate and the home page shows how long.
 
-The honest summary: the loop is a dozen lines and a scheduler entry. The work is in deciding what
-happens when a scheduled run finds something and nobody is watching.
+### The web UI (`guardian/web/ui.py`)
+
+Server rendered HTML, no JS framework or build step. **Home** (open asks first, runner status and errors, DRY RUN / LIVE
+banner, kill switch), **Experiments** (verdict, whether the data is trusted and which gate failed, the deterministic reasons
+beside the worded message, stored metric numbers), **Proposals** (lifecycle strip, what each is waiting for, PR link), **Trace**
+(`audit_events` merged with `action_log`, newest first, filter by proposal and actor, gateway calls with step and
+SIMULATED/real, audit-chain indicator). Times show the operator's local clock with the UTC offset; the raw ISO is the tooltip.
+The kill switch creates or removes the file the gateway already honours, both audited. Every state-changing route calls `_guard`:
+`require_owner`, Host and Origin checks, CSRF token, then `current_approver()`; a test fails if a POST route skips it.
+
+### Login (`guardian/web/auth.py`, `--auth github`)
+
+Off by default and localhost only (`answered_by` is `local-operator`). On: OAuth web flow, and only a user whose own token
+sees `permissions.admin` on the target repository gets a session (HMAC-signed, expiring, HttpOnly cookie). The user's token is
+used for two reads and discarded. A middleware gates every route except `/login` and `/auth/*`; the GitHub login becomes
+`answered_by`, the approval actor (`human:<login>`) and the kill-switch audit actor. A non-local `--host` without login is
+refused, and a login config with a missing secret fails closed before anything listens. Only exercised against a fake GitHub
+API so far (`D-J-11`).
+
+### Still true, and still the point
+
+- Every write goes through `Gateway.write`; the UI and the runner never call Flagsmith, git or GitHub.
+- No merge capability, no auto-approve, no "approve all". `GUARDIAN_MODE=dry_run` stays the default and has no write backend,
+  so in dry run a proposal ends at `APPROVED` with the preview recorded.
+- **Not built**: the results `refresh` before each cycle (evidence goes stale in 30 min; the cooldown answers 429), chaos for
+  A2-A4 under `guardian run` and inside `guardian demo chaos` (the runner is killed at eight A1/apply nodes in
+  `tests/fixtures/test_runner_crash.py`), and live-mode smoke testing of the UI.
 
 ---
 
@@ -299,4 +344,5 @@ happens when a scheduled run finds something and nobody is watching.
 | Where each module came from | `INTEGRATION_MAP.md` |
 | Per-milestone reports | `checkpoints/I*.md` |
 | Resume point for a new session | `PROGRESS.md` |
+| The service, asks and web UI | `guardian/runner/`, `guardian/web/ui.py`, `guardian/web/auth.py`; rulings `D-J-01..11` |
 | How to run or demo it | `docs/RUNBOOK.md` |
