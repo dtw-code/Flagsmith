@@ -57,9 +57,12 @@ it without ever asking you to paste a key into a chat:
 .venv\Scripts\python.exe -m guardian setup
 ```
 
-Every step is skippable and skipping one disables only its own feature. `--only flagsmith|github|llm|metrics|slack|approval`
+Every step is skippable and skipping one disables only its own feature. It asks for everything it needs
+and nothing is pre-filled from another machine: where an answer has a shape worth seeing, the prompt
+shows an example rather than a default. `--only flagsmith|github|github-login|llm|metrics|slack|approval`
 re-runs a single step, `--check` lists which secrets are present by name, and `--rotate NAME` replaces
-one. For the fake world you need nothing but `APPROVAL_HMAC_SECRET`. Check the result:
+one. For the fake world you need nothing but `APPROVAL_HMAC_SECRET` — and even the `demo` profile still
+offers Slack notices and the web login, because both work against the fake world. Check the result:
 
 ```powershell
 .venv\Scripts\python.exe -m guardian doctor --fixtures
@@ -74,6 +77,23 @@ So **before** pointing this tool at a repository, run the prompt in
 **[docs/TEST_READINESS_PROMPT.md](docs/TEST_READINESS_PROMPT.md)** on it **once**, with any coding
 agent, and merge the suite it produces. It is a one-off per repository, not per cleanup. That
 document also states what readiness does and does not prove — worth reading before trusting it.
+
+### One command, and it turns on what you configured
+`guardian run` is meant to be the only thing you type. It reads `guardian.yaml` and `.env` and starts
+everything they describe:
+
+| Configured | What `guardian run` does with it |
+| --- | --- |
+| nothing | Fixture world, localhost UI, answers recorded as `local-operator` |
+| `slack.enabled` + `SLACK_BOT_TOKEN` | Posts a notice when a gate opens; startup prints `notices ready: ...` |
+| the three `GITHUB_OAUTH_*` / session values | **GitHub login is on, with no flag** — only owners and admins of the configured repository may approve |
+| `GITHUB_MODE=real` + `GITHUB_TOKEN` | A3 pushes a branch and opens a real pull request |
+
+Add `--live` to read real Flagsmith instead of fixtures. Login turning itself on is deliberate and
+one-directional: it only ever *narrows* who may approve, so it is safe to do silently, while
+`--auth github` still demands it and refuses to start if it cannot work. `--no-auth` is the way back
+to the local-operator UI. Startup prints one line each for the mode, the login and the notifier, so
+a wrong token shows up there rather than as silence hours later.
 
 ## Three docs, three jobs
 | | |
@@ -272,13 +292,15 @@ Said plainly, because a limit nobody wrote down is a limit somebody will meet.
   there is no inbound route, so "nothing is ever auto-approved" holds by construction rather than by
   a check. Approving *from* Slack stays dropped, for the reason `Q7` gave at I0 — a callback needs a
   public HTTPS endpoint, which is a deployment problem rather than a code one (`D-K-01`).
-  Off by default; turn it on with `slack.enabled` in `guardian.yaml` plus `SLACK_BOT_TOKEN`, or by
-  running `guardian setup --only slack`. It has posted to a real channel: an ask, a threaded reminder
+  Off by default; `guardian setup` offers it (in every profile, demo included) and `--only slack`
+  re-runs just that step. Once it is configured, `guardian run` picks it up with no flag. It has posted to a real channel: an ask, a threaded reminder
   and a threaded withdrawal by hand, and then eight notices from a real `Runner.tick` on the fake
   world. What has *not* been done is a notice raised by `guardian run` against live Flagsmith, which
   is the same live-mode smoke still open for the web UI.
-- **The web channel is localhost-only with no authentication beyond CSRF.** Correct for one operator
-  on one machine; it needs real authentication before it is exposed anywhere.
+- **The web channel has a login, but it has never met github.com.** Without it the UI is localhost only
+  and answers are recorded as `local-operator`; with it, only owners and admins of the configured
+  repository may approve, and a non-local `--host` is refused outright unless it is on. The OAuth flow
+  is exercised against a fake GitHub API only (`D-J-11`), so the first real login is still untested.
 - **Only the Python cleanup pack exists.** The Dart pack named in the original plan was dropped at
   I0, because the demo app is Python and Streamlit (`V3`).
 - **A cleanup can turn passing tests into skipped ones and still read green** (`D-I9-16`). The real

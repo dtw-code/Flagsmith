@@ -20,6 +20,9 @@ SECRET_NAMES = (
     "GITHUB_TOKEN",                 # fine-grained PAT, repo-scoped
     "OPENROUTER_API_KEY",
     "SLACK_BOT_TOKEN",
+    "GITHUB_OAUTH_CLIENT_ID",       # web UI login (J5): the OAuth app, not the PAT above
+    "GITHUB_OAUTH_CLIENT_SECRET",
+    "GUARDIAN_SESSION_SECRET",      # generated, never asked for: signs the session cookie
     "APPROVAL_HMAC_SECRET",         # generated, never asked for (wizard step 11)
 )
 # Which wizard group each secret belongs to, so a missing one can name its own `--only` flag.
@@ -27,6 +30,8 @@ SECRET_GROUP = {
     "FLAGSMITH_API_KEY": "flagsmith", "FLAGSMITH_CLIENT_ENV_KEY": "flagsmith",
     "GITHUB_TOKEN": "github", "OPENROUTER_API_KEY": "llm",
     "SLACK_BOT_TOKEN": "slack", "APPROVAL_HMAC_SECRET": "approval",
+    "GITHUB_OAUTH_CLIENT_ID": "github-login", "GITHUB_OAUTH_CLIENT_SECRET": "github-login",
+    "GUARDIAN_SESSION_SECRET": "github-login",
 }
 LINE = re.compile(r"^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$")
 
@@ -143,9 +148,21 @@ class SecretStore:
                 where = None
         if where is None:
             self._write_env_file({name: value})
-            where = str(self.path)
+            where = self.display_path()
         os.environ[name] = value
         return where
+
+    def display_path(self) -> str:
+        """The store's path as a reader should see it: relative to where they are standing.
+
+        Setup prints this, and an absolute path is both noise and a detail of one machine - a
+        transcript or a screenshot of someone's install should not carry their home directory.
+        """
+        try:
+            rel = os.path.relpath(self.path, Path.cwd())
+        except (ValueError, OSError):                 # different drive on Windows, or no cwd
+            return self.path.name
+        return self.path.name if rel.startswith("..") else rel.replace(os.sep, "/")
 
     def names_present(self) -> list[str]:
         """Names only - never values. This is what `doctor` and the wizard summary print."""

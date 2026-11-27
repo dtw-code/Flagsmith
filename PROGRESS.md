@@ -104,10 +104,22 @@ nothing** — the contended resource is process creation, which is the very thin
 
 ## 5. Resume point — what to do next
 
-**Every milestone I0–I12 is done, plus J (the `guardian run` service, web UI, GitHub login) and K (one-way
-Slack notices).** What a new session should know, in order of how likely it is to matter:
+**Every milestone I0–I12 is done, plus J (the `guardian run` service, web UI, GitHub login), K (one-way
+Slack notices) and L (setup and `guardian run` usable by someone who did not build this).** What a new
+session should know, in order of how likely it is to matter:
+0. **L made this clone-and-use, and found three separate bugs doing it.** `guardian setup` no longer answers
+   anything on the operator's behalf: no default target repository (the old `fixtures/demo_app` default was a folder
+   inside this project, which the validator rejects — and would have pointed a cleanup at the guardian itself if it
+   had passed), no absolute paths in its output, no prompt when an experiment has one metric, and `allowed_environments`
+   is drafted from the environment picked instead of inheriting one person's `[119158]`. The web login had **no setup
+   step at all** because its three secrets were never in `SECRET_NAMES`, so `SecretStore.set` refused them by name —
+   J5 shipped a login whose only route in was editing `.env` by hand. And `guardian run` now turns on what is
+   configured: login comes up with no flag when the three values and a repository are there (`--no-auth` to opt out,
+   `--auth github` still demands it), and startup prints a line each for mode, login and notices. The `demo` profile
+   offers Slack and the login too — which is probably why a demo run "never asked about Slack". `checkpoints/L1.md`
+   and `D-L-01..06` are the report.
 
-0. **K is done and has posted to a real Slack channel.** A bot token is in `.env` and the channel id is in
+1. **K is done and has posted to a real Slack channel.** A bot token is in `.env` and the channel id is in
    `guardian.yaml`; an ask, a threaded reminder and a threaded withdrawal went out by hand, and then eight
    notices (two alerts, six A1 asks) from a real `Runner.tick` on the fake world — so the token, the channel,
    the wording, threading and the whole join from gate to message are proved live. What is left is only a
@@ -116,16 +128,16 @@ Slack notices).** What a new session should know, in order of how likely it is t
    default** in a fresh checkout, so nothing changes for anyone else until it is turned on. The retry schedule
    (30s to 480s, six attempts, then a dead letter; permanent errors fail on the first) is written out in
    `docs/ARCHITECTURE.md` §11 under Notices — read it there rather than re-deriving it from `outbox.py`.
-1. **The whole loop has run once on real infrastructure.** Experiment 661 ended live at I8, a model-written cleanup
+2. **The whole loop has run once on real infrastructure.** Experiment 661 ended live at I8, a model-written cleanup
    diff was verified at I9, [PR 1](https://github.com/dtw-code/Flagsmith_dummy/pull/1) was merged by the user at I10,
    and the flag `payment_failure_guard` was deleted and confirmed absent. `checkpoints/I8.md`, `I9.md` and `I10.md`
    are the reports.
-2. **Start from `README.md` and `docs/RUNBOOK.md`**, not from this file, if the task is to run or show the system.
+3. **Start from `README.md` and `docs/RUNBOOK.md`**, not from this file, if the task is to run or show the system.
    The runbook has Path A (the fake world, safe and repeatable) and Path B (the live path, with the irreversible
    steps marked), plus a table of what each failure message means.
-3. **One real thing is still open and it is the operator's call**: `D-I9-16`, a cleanup that turns passing tests into
+4. **One real thing is still open and it is the operator's call**: `D-I9-16`, a cleanup that turns passing tests into
    skips still reads green. It is the first thing to fix if the project continues.
-4. **The live demo's flag is gone.** Any further live rollout, rollback or cleanup demo needs a NEW experiment
+5. **The live demo's flag is gone.** Any further live rollout, rollback or cleanup demo needs a NEW experiment
    created in the Flagsmith UI on a fresh `guardian_demo_*` flag, plus a `primary_metric_map` entry or it can never
    reach WINNER. 657 (the A/A noise check) is still running and untouched.
 

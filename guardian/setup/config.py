@@ -115,7 +115,7 @@ class Config:
     profile: str = "demo"
     flagsmith: Flagsmith = field(default_factory=Flagsmith)
     github: Github = field(default_factory=Github)
-    target_repo_path: str = "fixtures/demo_app"
+    target_repo_path: str = ""              # no default: it is one path on one machine (D-L-01)
     llm: Llm = field(default_factory=Llm)
     slack: Slack = field(default_factory=Slack)
     # Where a notice tells a person to go. The default is this machine, which is right while the UI is

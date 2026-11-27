@@ -35,8 +35,9 @@ class NotAuthorised(AuthError):
 
 def check_bind(host: str, auth_enabled: bool) -> None:
     if host not in LOCAL_HOSTS and not auth_enabled:
-        raise AuthError(f"refusing to bind {host}: the UI has no login on this bind. Turn GitHub login on "
-                        "(--auth github) or bind 127.0.0.1")
+        raise AuthError(f"refusing to bind {host}: the UI has no login on this bind. Configure GitHub login "
+                        "(`guardian setup --only github-login`, or GITHUB_OAUTH_CLIENT_ID, "
+                        "GITHUB_OAUTH_CLIENT_SECRET and GUARDIAN_SESSION_SECRET in .env) or bind 127.0.0.1")
 
 
 @dataclass(frozen=True)

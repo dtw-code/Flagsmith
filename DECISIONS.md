@@ -1231,3 +1231,53 @@ the channel id, threading and the wording in a real client, none of which a fake
 failed 0` - that covers the join from *a gate opens* to *a message appears*, which is the feature. What remains is a
 notice raised by `guardian run` against live Flagsmith, and that is a question about the monitor and the model rather
 than about notices, so it belongs to the live-mode smoke already open for the web UI, not to K.
+
+## D-L — setup for someone else's machine, and one command that starts everything
+
+`D-L-01` **No default target repository.** `target_repo_path` defaulted to `fixtures/demo_app`, which is not a
+repository at all: it is a template folder inside this project, so `git rev-parse --show-toplevel` on it answers with
+*this* project and step 7's validator rejects it. The first Enter was therefore always wrong, and would have been worse
+if it had passed - a cleanup pointed at the outer repository means a model editing the guardian itself. The default is
+now empty and the prompt shows a built example path for the platform instead. A hint teaches the shape; a default
+answers for the person.
+
+`D-L-02` **The web login had no setup step, because its secrets were not registered.** `SECRET_NAMES` never listed
+`GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` or `GUARDIAN_SESSION_SECRET`, and `SecretStore.set` refuses a
+name it does not know - so no step could have stored them even if one had existed. J5 shipped a login whose only route
+in was editing `.env` by hand after reading the source. All three are registered now, with a `github-login` group and a
+step that generates the session secret rather than asking for it, the same reasoning as the approval secret: a person
+typing 32 random characters types a weak one. Nothing is verified by calling GitHub, because an OAuth app cannot be
+checked without a browser round trip through a real redirect; `guardian run` says on startup whether login came up.
+
+`D-L-03` **`allowed_environments` is drafted from the environment the operator picked.** It was the one policy value a
+clone could not discover: a new install inherited `[119158]`, one environment in one person's Flagsmith organisation, and
+the gateway then refused every write without that being the stated reason. Step 9 now drafts it alongside the metrics,
+holding the sandbox environment only - a target environment stays a hand edit, because widening where a write may land
+is not a thing setup should do quietly.
+
+`D-L-04` **`guardian run` turns on what is configured; it does not wait to be told.** GitHub login needed
+`--auth github`, so an operator who had set up a login got a UI without one and no indication why. Login is now on
+whenever the three values are present and a repository is known. Doing this silently is sound in one direction only:
+turning login on *narrows* who may approve - from anyone reaching the port to owners and admins of the repository - so
+it can never widen access by surprise. `--auth github` still demands it and refuses to start when it cannot work,
+because someone who asked for a login must never be handed an open UI, and `--no-auth` is the way back. A half-configured
+login reports which value is missing, by name, and starts without it, the same way a broken notifier does (`D-K-06`).
+
+`D-L-05` **The demo profile offers Slack and the login.** It used to skip steps 2 to 10 wholesale, so the one install a
+newcomer tries first was the one that could never tell them a gate had opened. Notices need no Flagsmith or GitHub
+credential, and the fake world opens real gates: a real `Runner.tick` on it posted eight notices to a real channel
+(`D-K-09`). The same holds for the login, since the UI is the same UI.
+
+`D-L-06` **Setup prints a relative path for the secret store, and asks nothing it can answer itself.** `SecretStore.set`
+reported an absolute path, so every transcript of a setup run carried the operator's home directory; it now reports the
+path relative to where they are standing. Step 9 also stopped prompting for a primary metric when an experiment has only
+one - rich rendered the same string as both the only choice and the default, which reads as a question with no answer.
+
+
+`D-L-07` **`guardian.yaml` is not tracked.** It is per-install config - one organisation and project id, one environment
+id, one Slack channel id, one local repository path - and tracking it meant a clone started holding somebody else's
+install with nothing to say so, which is the same class of problem as `D-L-03` but across every field at once. It is
+gitignored now, along with `policy.draft.yaml`. This is safe because `load()` has always worked with no file present
+(its own docstring says so, and the whole suite passed with the file absent), and `guardian setup` writes one. What
+stays tracked is `policy.yaml`, because thresholds are *approved* values that belong in review - a clone edits the live
+half of it or drafts a replacement with `--only metrics`.

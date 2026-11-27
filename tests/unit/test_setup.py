@@ -108,6 +108,21 @@ def good_mcp(tool: str, args: dict, key: str | None = None):
             "list_project_environments": ENVS}[tool]
 
 
+
+def metrics_mcp(one_metric: bool = True):
+    """`good_mcp` plus the two calls step 9 makes. `one_metric` is the case that used to prompt."""
+    two = [{"metric": 9104, "metric_name": "payment_failure", "expected_direction": "decrease"},
+           {"metric": 9105, "metric_name": "ticket_rate", "expected_direction": "decrease"}]
+    one = two[:1]
+
+    def call(tool: str, args: dict, key: str | None = None):
+        if tool == "list_experiments":
+            return {"result": [{"id": 9004, "name": "checkout experiment"}]}
+        if tool == "get_experiment":
+            return {"metrics": one if one_metric else two}
+        return good_mcp(tool, args, key)
+    return call
+
 # =========================================================================== config
 def test_config_round_trips_and_refuses_unknown_keys(tmp_path):
     cfg = C.Config(profile="sandbox")
@@ -813,3 +828,110 @@ def test_setup_warns_when_no_test_command_was_accepted(tmp_path):
     w._say = lambda m: said.append(m)
     w._write_cleanup_yaml({"lint": [["python", "-m", "compileall", "-q", "."]]})
     assert any("will refuse this repository" in m and "TEST_READINESS_PROMPT" in m for m in said)
+
+
+# --------------------------------------------------------------------------- L: portable setup
+def test_no_default_target_repository_path(tmp_path):
+    """`fixtures/demo_app` is a folder INSIDE this project, so offering it as the default meant the
+    first Enter named a path the validator rejects - and, had it passed, a cleanup editing the
+    guardian itself (`D-L-01`)."""
+    assert C.Config().target_repo_path == ""
+
+
+def test_the_target_repository_prompt_shows_an_example_rather_than_a_default(tmp_path):
+    ch = ScriptedSetupChannel(texts=[""])
+    r = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path).step7_target_repo()
+    assert r.status == SKIPPED
+    said = "\n".join(ch.said)
+    assert "example:" in said and "git top level" in said
+    assert "KIIT" not in said and "Desktop" not in said          # no path from whoever built this
+
+
+def test_the_secret_store_reports_a_relative_path_not_a_home_directory(tmp_path, monkeypatch):
+    """Every transcript of a setup run used to carry the operator's home directory (`D-L-06`)."""
+    monkeypatch.chdir(tmp_path)
+    where = SecretStore(path=tmp_path / ".env").set("FLAGSMITH_API_KEY", FAKE_MASTER)
+    assert where in (".env", "keyring")
+    assert str(tmp_path) not in where
+
+
+def _metrics_wizard(tmp_path, ch, one_metric=True):
+    w = Wizard(ch, keyed_store(tmp_path), Probes(mcp_call=metrics_mcp(one_metric)), root=tmp_path)
+    w.cfg.flagsmith.sandbox_environment = C.EnvRef(id=119158, name="Development")
+    w._env_payload = [{"id": 119158, "name": "Development", "api_key": FAKE_CLIENT}]
+    return w
+
+
+def test_one_metric_is_not_a_question(tmp_path):
+    """Rich rendered the only choice as both the choices and the default, so the prompt read as a
+    question with no possible answer (`D-L-06`). The metric's own `kind` is still asked."""
+    ch = ScriptedSetupChannel(choices=["standard"], confirms=[False])
+    r = _metrics_wizard(tmp_path, ch, one_metric=True).step9_metrics()
+    assert r.status == OK
+    assert ch.choices == []                                      # one ask: the kind, not the metric
+    assert any("one metric" in s for s in ch.said)               # and it says what it took
+
+
+def test_two_metrics_are_still_a_question(tmp_path):
+    """The prompt must not disappear when there is a real choice to make."""
+    ch = ScriptedSetupChannel(choices=["9104 payment_failure", "standard", "standard"], confirms=[False, False])
+    r = _metrics_wizard(tmp_path, ch, one_metric=False).step9_metrics()
+    assert r.status == OK and ch.choices == []                   # the primary metric WAS asked
+
+
+def test_the_policy_draft_carries_the_chosen_environment(tmp_path):
+    """A clone inherited one person's environment id and every write was then refused (`D-L-03`)."""
+    import yaml as _yaml
+    ch = ScriptedSetupChannel(choices=["standard"], confirms=[False])
+    r = _metrics_wizard(tmp_path, ch, one_metric=True).step9_metrics()
+    assert r.status == OK
+    body = _yaml.safe_load((tmp_path / "policy.draft.yaml").read_text(encoding="utf-8"))
+    assert body["allowed_environments"] == [119158]               # the sandbox only
+    assert body["primary_metric_map"] == {"9004": "9104"}
+
+
+# --------------------------------------------------------------------------- L: the login step
+def test_the_three_login_secrets_are_storable_at_all(tmp_path):
+    """They were absent from SECRET_NAMES, so `set` refused them by name and no step could exist
+    (`D-L-02`). This is the test that would have caught J5 shipping a login with no way in."""
+    for name in ("GITHUB_OAUTH_CLIENT_ID", "GITHUB_OAUTH_CLIENT_SECRET", "GUARDIAN_SESSION_SECRET"):
+        assert name in SECRET_NAMES
+        SecretStore(path=tmp_path / ".env").set(name, "x" * 40)
+
+
+def test_github_login_step_generates_the_session_secret(tmp_path):
+    ch = ScriptedSetupChannel(secrets=["oauth_client_secret_FAKE"], texts=["Iv1.FAKE0123456789"], confirms=[True])
+    s = store_at(tmp_path)
+    w = Wizard(ch, s, Probes(), root=tmp_path)
+    w.cfg.github.repo = "acme/app"
+    r = w.step10b_github_login()
+    assert r.status == OK and "acme/app" in r.detail
+    assert s.get("GITHUB_OAUTH_CLIENT_ID") == "Iv1.FAKE0123456789"
+    assert len(s.get("GUARDIAN_SESSION_SECRET") or "") >= 32      # generated, never typed
+    assert "oauth_client_secret_FAKE" not in r.detail             # the value never reaches a report
+
+
+def test_github_login_is_off_on_a_bare_enter(tmp_path):
+    ch = ScriptedSetupChannel(confirms=[False])
+    r = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path).step10b_github_login()
+    assert r.status == SKIPPED
+    assert SecretStore(path=tmp_path / ".env").get("GITHUB_OAUTH_CLIENT_ID") is None
+
+
+def test_github_login_without_a_repository_is_a_failure_not_a_quiet_success(tmp_path):
+    """Nothing can decide who may log in without a repository to check them against."""
+    ch = ScriptedSetupChannel(secrets=["oauth_secret_FAKE"], texts=["Iv1.FAKE"], confirms=[True])
+    r = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path).step10b_github_login()
+    assert r.status == FAILED and "repositor" in r.detail.lower()
+
+
+def test_the_demo_profile_still_offers_slack_and_the_login(tmp_path):
+    """The install a newcomer tries first was the one that could never tell them a gate had
+    opened (`D-L-05`)."""
+    ch = ScriptedSetupChannel(confirms=[False, False])
+    w = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path)
+    w.run(profile="demo")
+    names = {r.name: r for r in w.results}
+    assert names["slack"].detail == "not requested"               # offered, and declined
+    assert names["github_login"].detail == "not requested"
+    assert names["flagsmith_key"].detail == "demo profile"        # still skipped wholesale

@@ -171,3 +171,81 @@ def test_every_post_route_goes_through_the_owner_check():
     src = inspect.getsource(build_ui)
     guard = src[src.index("async def _guard"):src.index("async def home")]
     assert "require_owner(request)" in guard and guard.index("require_owner(request)") < guard.index("await request.form()")
+
+
+# --------------------------------------------------------------------------- L: login resolution
+def _auth_env(monkeypatch, tmp_path, *, client_id="Iv1.FAKE", secret="shh_FAKE", session="s" * 40, repo="acme/app"):
+    """Point `resolve_auth` at a throwaway .env and config, with nothing inherited from the machine."""
+    from guardian.runner import service as svc
+    cfg = type("C", (), {"github": type("G", (), {"repo": repo})()})()
+    store = {"GITHUB_OAUTH_CLIENT_ID": client_id, "GITHUB_OAUTH_CLIENT_SECRET": secret,
+             "GUARDIAN_SESSION_SECRET": session}
+
+    def fake_config(host, port, base_url):
+        from guardian.web import auth as a
+        return a.AuthConfig(client_id=store.get("GITHUB_OAUTH_CLIENT_ID", ""),
+                            client_secret=store.get("GITHUB_OAUTH_CLIENT_SECRET", ""),
+                            session_secret=store.get("GUARDIAN_SESSION_SECRET", ""),
+                            repo=cfg.github.repo, base_url=base_url or f"http://{host}:{port}")
+    monkeypatch.setattr(svc, "auth_config", fake_config)
+    return svc, store, cfg
+
+
+def test_login_is_on_when_it_is_configured_with_no_flag(monkeypatch, tmp_path):
+    """An operator who set up a login used to get a UI without one, because they had not also
+    remembered `--auth github` (`D-L-04`)."""
+    svc, _, _ = _auth_env(monkeypatch, tmp_path)
+    auth, why = svc.resolve_auth("127.0.0.1", 8765, None, None)
+    assert auth is not None
+    assert "acme/app" in why and "on by default" in why
+
+
+def test_login_turning_itself_on_only_ever_narrows_who_may_approve(monkeypatch, tmp_path):
+    """The reason it is safe to do silently: the alternative is anyone who can reach the port."""
+    svc, _, _ = _auth_env(monkeypatch, tmp_path)
+    auth, _ = svc.resolve_auth("127.0.0.1", 8765, None, None)
+    assert auth.cfg.repo == "acme/app"                       # owners and admins of this, nobody else
+
+
+def test_a_half_configured_login_reports_the_missing_name_and_starts_without_it(monkeypatch, tmp_path):
+    svc, store, _ = _auth_env(monkeypatch, tmp_path)
+    store["GITHUB_OAUTH_CLIENT_SECRET"] = ""
+    auth, why = svc.resolve_auth("127.0.0.1", 8765, None, None)
+    assert auth is None
+    assert "GITHUB_OAUTH_CLIENT_SECRET" in why               # the NAME, never a value
+    assert "local-operator" in why
+
+
+def test_a_login_that_was_asked_for_and_cannot_work_refuses_to_start(monkeypatch, tmp_path):
+    """Someone who asked for a login must never be handed an open UI instead."""
+    from guardian.web.auth import AuthError
+    svc, store, _ = _auth_env(monkeypatch, tmp_path)
+    store["GUARDIAN_SESSION_SECRET"] = "too-short"
+    with pytest.raises(AuthError) as e:
+        svc.resolve_auth("127.0.0.1", 8765, None, "github")
+    assert "GUARDIAN_SESSION_SECRET" in str(e.value)
+
+
+def test_no_auth_turns_it_off_even_when_everything_is_configured(monkeypatch, tmp_path):
+    svc, _, _ = _auth_env(monkeypatch, tmp_path)
+    auth, why = svc.resolve_auth("127.0.0.1", 8765, None, "none")
+    assert auth is None and "--no-auth" in why
+
+
+def test_an_unknown_auth_mode_is_refused(monkeypatch, tmp_path):
+    from guardian.web.auth import AuthError
+    svc, _, _ = _auth_env(monkeypatch, tmp_path)
+    with pytest.raises(AuthError):
+        svc.resolve_auth("127.0.0.1", 8765, None, "basic")
+
+
+def test_a_public_bind_still_needs_a_login(monkeypatch, tmp_path):
+    """Automatic login must not become a way to bind 0.0.0.0 by accident."""
+    from guardian.web.auth import AuthError, check_bind
+    svc, store, _ = _auth_env(monkeypatch, tmp_path)
+    auth, _ = svc.resolve_auth("0.0.0.0", 8765, "http://example.test", None)
+    check_bind("0.0.0.0", auth is not None)                  # configured: allowed
+    store["GITHUB_OAUTH_CLIENT_ID"] = ""
+    auth, _ = svc.resolve_auth("0.0.0.0", 8765, "http://example.test", None)
+    with pytest.raises(AuthError):
+        check_bind("0.0.0.0", auth is not None)

@@ -323,9 +323,16 @@ SIMULATED/real, audit-chain indicator). Times show the operator's local clock wi
 The kill switch creates or removes the file the gateway already honours, both audited. Every state-changing route calls `_guard`:
 `require_owner`, Host and Origin checks, CSRF token, then `current_approver()`; a test fails if a POST route skips it.
 
-### Login (`guardian/web/auth.py`, `--auth github`)
+### Login (`guardian/web/auth.py`, configured rather than flagged)
 
-Off by default and localhost only (`answered_by` is `local-operator`). On: OAuth web flow, and only a user whose own token
+**On whenever it is configured** - the three `GITHUB_OAUTH_*`/session values plus a known repository - because
+`guardian run` is meant to be the only command typed (`D-L-04`). Doing that silently is sound in one direction
+only: login *narrows* who may approve, from anyone reaching the port to owners and admins of the repository, so it
+cannot widen access by surprise. `--auth github` demands it and refuses to start when it cannot work; `--no-auth`
+returns to the local-operator UI; a half-configured login names the missing value and starts without it, like a
+broken notifier (`D-K-06`). `guardian setup --only github-login` collects it and generates the session secret.
+
+Off, the UI is localhost only (`answered_by` is `local-operator`). On: OAuth web flow, and only a user whose own token
 sees `permissions.admin` on the target repository gets a session (HMAC-signed, expiring, HttpOnly cookie). The user's token is
 used for two reads and discarded. A middleware gates every route except `/login` and `/auth/*`; the GitHub login becomes
 `answered_by`, the approval actor (`human:<login>`) and the kill-switch audit actor. A non-local `--host` without login is

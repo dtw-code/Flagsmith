@@ -39,6 +39,7 @@ DISABLES = {
     "llm":           ["model-written cleanup diffs (cleanup becomes report-only)", "the model narrator (templates are used)"],
     "metrics":       ["per-experiment primary metrics; policy keeps its placeholders until I5"],
     "slack":         ["the Slack channel"],
+    "github_login":  ["GitHub login for the web UI (answers are recorded as `local-operator`)"],
 }
 
 
@@ -75,6 +76,12 @@ REQUIRED_MGMT_PATHS = [
 ]
 
 
+def _path_example() -> str:
+    """An example target-repository path for this platform. Generic on purpose: no real user name."""
+    import os
+    return "C:/code/my-app" if os.name == "nt" else "/home/you/code/my-app"
+
+
 DRAFT_HEADER = (
     "# DRAFT written by `guardian setup`. NOTHING here is approved.\n"
     "#\n"
@@ -85,6 +92,10 @@ DRAFT_HEADER = (
     "# A ceiling is compared against the Wilson LOWER bound, and a ceiling the CONTROL arm\n"
     "# breaches yields SYSTEMIC_FAILURE - which routes to notify_only and produces no rollback\n"
     "# proposal. Check a candidate ceiling against live control rates before approving it.\n"
+    "#\n"
+    "# `allowed_environments` is the sandbox environment you chose. It is the gateway's own list of\n"
+    "# places a write may land, so until policy.yaml names YOUR environment every write is refused.\n"
+    "# It deliberately holds the sandbox only: add a target environment by hand, never by setup.\n"
 )
 
 
@@ -288,6 +299,10 @@ class Wizard:
                   "  tests there is nothing to judge it by, and `guardian cleanup` will refuse the repository.\n"
                   "  If it has none yet: run the prompt in docs/TEST_READINESS_PROMPT.md on it ONCE, with any coding\n"
                   "  agent, before pointing this tool at it. That is a one-off; you do not repeat it per cleanup.")
+        self._say("  Give the repository's own folder - its own git top level, whose `origin` is the GitHub repo\n"
+                  "  named in the previous step. A folder inside another repository is refused, because a cleanup\n"
+                  "  would then be editing the outer one.\n"
+                  f"  example: {_path_example()}")
         path = self.ch.ask_text("Local path of the repository to clean up (empty to skip)",
                                 self.cfg.target_repo_path or "")
         if not path.strip():
@@ -352,7 +367,12 @@ class Wizard:
             exps = V._results(self._mcp("list_experiments", {"environment_api_key": env_key}))
         except Exception as e:
             return self._record("metrics", FAILED, f"{type(e).__name__}: {e}")
-        draft: dict[str, Any] = {"primary_metric_map": {}, "metrics": {}}
+        # The environment ids come first: a clone inherits policy.yaml with somebody else's
+        # environment in `allowed_environments`, and the gateway then refuses every write in
+        # the new install without saying that this is why (D-L-03).
+        env_id = self.cfg.flagsmith.sandbox_environment.id
+        draft: dict[str, Any] = {"allowed_environments": [env_id] if env_id else [],
+                                 "primary_metric_map": {}, "metrics": {}}
         for exp in exps:
             eid = exp.get("id")
             try:
@@ -367,8 +387,14 @@ class Wizard:
             if not metrics:
                 continue
             labels = [f"{mid} {name}" for mid, name, _ in metrics]
-            chosen = self.ch.ask_choice(f"Experiment {eid} ({exp.get('name')}) primary metric",
-                                        labels, labels[0])
+            if len(labels) == 1:
+                # Nothing to decide. Prompting would print the same string as the only choice and
+                # as the default, and wait for an answer that cannot differ.
+                chosen = labels[0]
+                self._say(f"Experiment {eid} ({exp.get('name')}): one metric, {chosen} - taken as primary")
+            else:
+                chosen = self.ch.ask_choice(f"Experiment {eid} ({exp.get('name')}) primary metric",
+                                            labels, labels[0])
             draft["primary_metric_map"][str(eid)] = chosen.split(" ", 1)[0]
             for mid, name, direction in metrics:
                 if mid in draft["metrics"]:
@@ -390,6 +416,7 @@ class Wizard:
         p = self.root / "policy.draft.yaml"
         p.write_text(DRAFT_HEADER + yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
         return self._record("metrics", OK,
+                            f"allowed_environments {draft['allowed_environments']}, "
                             f"{len(draft['primary_metric_map'])} experiment(s) and "
                             f"{len(draft['metrics'])} metric(s) drafted into {p.name}; "
                             "nothing is approved until a person merges it into policy.yaml")
@@ -411,6 +438,12 @@ class Wizard:
         token = self._ask_secret("SLACK_BOT_TOKEN", "A bot token (xoxb-...) that may post to the review channel.")
         if not token:
             return self._record("slack", SKIPPED, "no token")
+        self._say("  The channel ID, not its name: `#approvals` can be renamed or repointed later and notices\n"
+                  "  would follow it silently. In Slack, right-click the channel -> View channel details, and it\n"
+                  "  is the last line of that panel. It starts with C (or G for a private channel).\n"
+                  "  The bot must also be invited to the channel: `/invite @your-app` in it. A bot that was never\n"
+                  "  invited gets `not_in_channel`, which is permanent and not retried.\n"
+                  "  example: C0123ABCD")
         channel = (self.ch.ask_text("Channel ID (not the name, e.g. C0123ABCD)") or "").strip()
         if not channel:
             return self._record("slack", SKIPPED, "no channel")
@@ -423,6 +456,45 @@ class Wizard:
         self.cfg.slack.channel = channel
         return self._record("slack", OK, f"stored in {where} ({tail(token)}); notices to {channel}: "
                                          + ", ".join(self.cfg.slack.notify))
+
+    def step10b_github_login(self) -> StepResult:
+        """The web UI's GitHub login (J5). Optional, and off on a bare Enter like every other extra.
+
+        This step did not exist until L: `guardian run --auth github` read three values that nothing
+        ever asked for, so the only way to get a login was to edit `.env` by hand after reading the
+        source. The session secret is GENERATED here rather than asked for, the same reasoning as the
+        approval secret - a person typing 32 random characters types a weak one.
+
+        Nothing is verified by calling GitHub: an OAuth app cannot be checked without a browser
+        round trip through a real redirect, so this stores what it is given and `guardian run` says
+        on startup whether login came up. The client secret is never echoed.
+        """
+        self._say("Optional. The UI is localhost-only and records answers as `local-operator` without it.\n"
+                  "  With it, only owners and admins of the configured repository may approve, and every\n"
+                  "  approval carries the GitHub login that gave it.\n"
+                  "  You need an OAuth app: github.com/settings/developers -> New OAuth App. Its callback URL\n"
+                  "  must be exactly <base url>/auth/callback - for a local run that is\n"
+                  "  http://127.0.0.1:8765/auth/callback.\n"
+                  "  Once these are set, `guardian run` turns login on by itself; no flag is needed.")
+        if not self.ch.confirm("Set up GitHub login for the web UI? (off by default)"):
+            return self._record("github_login", SKIPPED, "not requested")
+        client_id = (self.ch.ask_text("GITHUB_OAUTH_CLIENT_ID (e.g. Iv1.0123456789abcdef, empty to skip)", "") or "").strip()
+        if not client_id:
+            return self._record("github_login", SKIPPED, "no client id")
+        secret = self._ask_secret("GITHUB_OAUTH_CLIENT_SECRET", "The OAuth app's client secret. Not the fine-grained PAT from the GitHub step.")
+        if not secret:
+            return self._record("github_login", SKIPPED, "no client secret")
+        self.store.set("GITHUB_OAUTH_CLIENT_ID", client_id)
+        where = self.store.set("GITHUB_OAUTH_CLIENT_SECRET", secret)
+        made = ""
+        if not self.store.get("GUARDIAN_SESSION_SECRET"):
+            self.store.set("GUARDIAN_SESSION_SECRET", _secrets.token_hex(32))
+            made = "; session secret generated"
+        repo = self.cfg.github.repo
+        note = f"logins checked against {repo}" if repo else ("no repository is configured yet, so nothing can be "
+                                                              "checked: run the github step, or set GITHUB_REPO")
+        return self._record("github_login", OK if repo else FAILED,
+                            f"stored in {where} ({tail(secret)}){made}; {note}")
 
     def step11_approval_secret(self) -> StepResult:
         """GENERATED, never asked for. The one secret the person does not choose."""
@@ -467,6 +539,7 @@ class Wizard:
             "llm": [self.step8_llm],
             "metrics": [self.step9_metrics],
             "slack": [self.step10_slack],
+            "github-login": [self.step10b_github_login],
             "approval": [self.step11_approval_secret],
         }
         if only:
@@ -480,17 +553,21 @@ class Wizard:
 
         self.step1_profile(profile)
         if self.cfg.profile == "demo":
-            self._say("demo profile: steps 2 to 10 are skipped entirely and everything runs fake.")
+            self._say("demo profile: the Flagsmith, GitHub, LLM and metrics steps are skipped and everything\n"
+                      "  runs fake. Slack notices are still offered: they need no Flagsmith or GitHub credential,\n"
+                      "  and the fake world opens real gates worth being told about.")
             for name in ("flagsmith_key", "targets", "client_key", "management_api",
-                         "github", "target_repo", "llm", "metrics", "slack"):
+                         "github", "target_repo", "llm", "metrics"):
                 self._record(name, SKIPPED, "demo profile")
+            self.step10_slack()
+            self.step10b_github_login()
             self.step11_approval_secret()
             self.step12_summary()
-            return 0
+            return 0 if all(r.status != FAILED for r in self.results) else 1
         for step in (self.step2_flagsmith_key, self.step3_targets, self.step4_client_key,
                      self.step5_management_api, self.step6_github, self.step7_target_repo,
                      self.step8_llm, self.step9_metrics, self.step10_slack,
-                     self.step11_approval_secret):
+                     self.step10b_github_login, self.step11_approval_secret):
             step()
         self.step12_summary()
         return 0 if all(r.status != FAILED for r in self.results) else 1
