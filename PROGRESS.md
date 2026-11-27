@@ -99,14 +99,19 @@ nothing** — the contended resource is process creation, which is the very thin
 | **I8** | Real end experiment and traffic shift in the sandbox | **Yes** | **DONE - 661 really ended live 17:24:42Z, probe 20/20 control. Rollback proven live; rollout only against a stub (`D-I8-12`)** |
 | **I9** | Cleanup on the real target repo, no push | **Yes** | **DONE** - real diff on a local branch of `dtw-code/Flagsmith_dummy`, verified green, A3 not given |
 | **I10** | Real PR, `guardian finish`, flag deletion | **Yes** | **DONE - PR 1 merged, flag `payment_failure_guard` really deleted 2026-11-27, confirmed absent** |
-| **I11** | Web channel, optional Slack channel | no | **DONE — `--web` on review/cleanup/finish. Slack stays dropped (`Q7`, `D-I11-05`)** |
+| **I11** | Web channel, optional Slack channel | no | **DONE — `--web` on review/cleanup/finish. Slack dropped at the time (`D-I11-05`), built later as one-way notices (K, `D-K-01`)** |
 | **I12** | Hardening, chaos, README, demo runbook | **Yes** (final) | **DONE — finish-path chaos found `D-I12-01`; README and `docs/RUNBOOK.md` written** |
 
 ## 5. Resume point — what to do next
 
-**Every milestone I0–I12 is done.** There is no next one. What a new session should know, in order of how
-likely it is to matter:
+**Every milestone I0–I12 is done, plus J (the `guardian run` service, web UI, GitHub login) and K (one-way
+Slack notices).** What a new session should know, in order of how likely it is to matter:
 
+0. **K is code-complete but has never posted to a real Slack channel.** The one thing left is a live smoke
+   test: put a bot token in `.env` and a channel id in `guardian.yaml` (or run `guardian setup --only slack`),
+   start `guardian run`, and check that an open gate produces a message. Expect a first-run surprise or two —
+   a bot that was never invited to the channel is the usual one. `checkpoints/K1.md`, `K2.md`, `K3.md` and
+   `D-K-01..08` are the reports. Slack is **off by default**, so nothing changes until it is turned on.
 1. **The whole loop has run once on real infrastructure.** Experiment 661 ended live at I8, a model-written cleanup
    diff was verified at I9, [PR 1](https://github.com/dtw-code/Flagsmith_dummy/pull/1) was merged by the user at I10,
    and the flag `payment_failure_guard` was deleted and confirmed absent. `checkpoints/I8.md`, `I9.md` and `I10.md`

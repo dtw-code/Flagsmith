@@ -21,6 +21,15 @@ llm:
   narrator_model: nvidia/nemotron-3.5-lightning:free
   coder_model: nvidia/nemotron-3.5-lightning:free
   llm_for_code: true
+slack:
+  enabled: true
+  channel: C0CM2K5NGK1
+  notify:
+  - ask
+  - alert
+  - reminder
+  remind_after_minutes: 240
+public_url: http://127.0.0.1:8765
 channels:
 - cli
 adapters: {}
@@ -56,6 +65,8 @@ completed_steps:
 - llm
 - summary
 - github
+- summary
+- slack
 - summary
 skipped_steps:
 - flagsmith_key

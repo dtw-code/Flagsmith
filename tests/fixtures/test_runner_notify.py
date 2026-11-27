@@ -102,6 +102,86 @@ def test_nothing_is_sent_when_every_kind_is_off(tmp_path):
     assert w.conn.execute("SELECT COUNT(*) n FROM outbound_notices").fetchone()["n"] == 0
 
 
+def backdate(conn, minutes):
+    """Make every open ask look as though it has been waiting that long."""
+    from datetime import datetime, timedelta, timezone
+    when = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+    conn.execute("UPDATE pending_asks SET created_at=? WHERE status='open'", (when,))
+
+
+def test_a_gate_nobody_answers_is_reminded_once(tmp_path):
+    """Nothing is ever auto-approved, so an unanswered gate waits for as long as it takes. One
+    reminder, in the ask's own thread - not a nag on every tick.
+
+    The ask ttl is pushed out of the way here so the A1 ask survives to be reminded about; the test
+    below covers what happens at the default ttl, which is the more common path.
+    """
+    w = World(tmp_path)
+    w.runner.ask_ttl_minutes = 10 ** 6
+    w.notices.remind_after_minutes = 60
+    w.tick()
+    sent = len(w.sink.posts)
+    backdate(w.conn, 90)
+    w.tick()
+    reminders = [p for p in w.sink.posts[sent:] if "still waiting" in p["text"]]
+    assert len(reminders) == len(AskStore(w.conn).open_asks())
+    assert all(p["thread_ts"] is not None for p in reminders)       # replies under the original notice
+    assert all("Nothing has been changed" in p["text"] for p in reminders)
+    after = len(w.sink.posts)
+    for _ in range(3):
+        w.tick()
+    assert len(w.sink.posts) == after                               # and never again
+
+
+def test_an_unanswered_a1_is_re_announced_rather_than_reminded(tmp_path):
+    """What an operator actually sees at the default ttl, and it is worth knowing.
+
+    An A1 ask that ages past its own ttl is withdrawn and the graph asks again with re-validated
+    evidence (`_refresh_if_old`). So the channel gets a withdrawal reply and a fresh notice, not a
+    reminder: the question really is a new one, about numbers that were checked again. Reminders
+    therefore mostly serve A2-A4, which do not expire.
+    """
+    w = World(tmp_path)
+    w.notices.remind_after_minutes = 60
+    w.tick()
+    sent = len(w.sink.posts)
+    backdate(w.conn, 120)                                            # past the A1 ttl and the reminder wait
+    w.tick()
+    w.tick()                                                         # the withdrawn graph asks again
+    fresh = [p["text"] for p in w.sink.posts[sent:]]
+    assert any("withdrawn" in t for t in fresh)
+    assert any("approval needed" in t for t in fresh)
+    assert not any("still waiting" in t for t in fresh)
+
+
+def test_no_reminder_before_the_wait_has_passed(tmp_path):
+    w = World(tmp_path)
+    w.notices.remind_after_minutes = 240
+    w.tick()
+    backdate(w.conn, 30)
+    w.tick()
+    assert not any("still waiting" in t for t in w.texts())
+
+
+def test_reminders_can_be_switched_off(tmp_path):
+    w = World(tmp_path, kinds=("ask", "alert"))
+    w.notices.remind_after_minutes = 60
+    w.tick()
+    backdate(w.conn, 999)
+    w.tick()
+    assert not any("still waiting" in t for t in w.texts())
+
+
+def test_zero_minutes_means_no_reminders_rather_than_every_tick(tmp_path):
+    """A misread of this setting as "remind immediately" would turn every tick into a message."""
+    w = World(tmp_path)
+    w.notices.remind_after_minutes = 0
+    w.tick()
+    backdate(w.conn, 999)
+    w.tick()
+    assert not any("still waiting" in t for t in w.texts())
+
+
 def test_the_runner_records_the_notifier_state_for_the_home_page(tmp_path):
     w = World(tmp_path)
     w.tick()

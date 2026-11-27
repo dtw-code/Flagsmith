@@ -5,96 +5,55 @@ whether that edit was safe by **running your own tests before and after it**. If
 no tests, that check has nothing to measure and the safety net is theatre. `guardian cleanup`
 therefore refuses outright on a repository that is not ready (see §3 below).
 
-If it refuses, the fix is to add tests first. Below is a prompt you can paste into any coding agent
-— Claude Code, Cursor, Copilot, Codex, whatever you use — pointed at the repository that needs them.
-It is deliberately generic: no mention of flags, Guardian, or this project.
+If it refuses, the fix is better tests. Below is a prompt you can paste into any coding agent
+— Claude Code, Cursor, Copilot, Codex, whatever you use — pointed at the repository (with or without existing tests).
+It names no product and works on any repository; the flag rules are there because a cleanup is judged by them.
 
 ---
 
 ## 1. The prompt
 
-> You are adding an automated test suite to this repository. It currently has little or no test
-> coverage, and the goal is a suite that would **fail loudly if someone changed this code's
-> behaviour by mistake**. That is the only thing I care about. I do not want a high coverage
-> percentage achieved with tests that cannot fail.
+> Make this repository's automated tests good enough to **fail loudly if someone changed its behaviour
+> by mistake**. Coverage percentage does not matter; a test that cannot fail is worse than none.
 >
-> **First, before writing anything, survey and report back:**
+> **1. Survey, then wait for my approval.** Keep it under about 40 lines and do not paste files.
+> Report: language and test runner (reuse any existing one, never add a second); entry points (page,
+> handler, CLI); the behaviours this code is responsible for, as a short list; every feature flag key
+> the code reads and the values or branches it acts on; anything that makes testing hard (network or
+> SDK calls at import time, global state). **If tests already exist, run them and judge them: keep
+> every one that passes and checks real behaviour, and list any that are tautological, skip
+> themselves or are broken.** Then propose only the gaps to fill.
 >
-> 1. The language, version, package manager and build system.
-> 2. Whether a test framework and a test runner already exist. If one does, use it; do not
->    introduce a second.
-> 3. The entry points: what actually runs — CLI commands, HTTP handlers, exported functions, a UI,
->    scheduled jobs.
-> 4. The **behaviour this code is responsible for**, in your own words, as a short list. Not a list
->    of files — a list of things that are supposed to happen.
-> 5. Anything that makes testing hard right now: network calls at import time, global state, a
->    database or third-party SDK constructed at module level, hard-coded credentials, no dependency
->    injection, functions that both compute and print.
-> 6. Any existing CI configuration, and whether it currently runs tests.
+> **2. After approval, add or fix tests to these rules:**
+> - Test behaviour, not implementation. One behaviour per test, named after it.
+> - Cover unhappy paths: empty, missing or wrong-type input, boundaries, a failing dependency.
+> - Give every flag value or branch a test through the real entry point (page, handler, CLI), with the
+>   flag faked where the SDK is read. If the entry point runs at import or script level (Streamlit,
+>   for example), use the framework's test harness. Tracking calls (`track`, `track_event`) get a test
+>   that they fire once.
+> - No network, clock, real credentials or files outside a temp dir; fake those boundaries.
+>   Deterministic: no sleeps, fixed seeds. Ask before changing production code for testability.
+> - Never skip, self-skip or weaken a test to make it pass. If the code looks wrong, tell me.
+> - Prove tests can fail: for every flag-branch test and one test per file, break the code slightly,
+>   see the test fail, then restore it with `git checkout -- <file>`.
+> - Work on a new branch from a clean tree. While iterating run only the new tests; run the whole
+>   suite at the end. Put timeouts on commands, and stop and report after three failed attempts at
+>   one problem.
+> - One command runs the suite (`pytest.ini` or equivalent), exits non-zero on failure, takes under a
+>   minute and passes on a clean checkout.
 >
-> Show me that survey and your proposed plan, including which behaviours you will cover first, and
-> **wait for my approval before writing code**.
->
-> **Then, once I approve, write the tests to these rules:**
->
-> - **Test behaviour, not implementation.** Assert on what a function returns or what a request
->   answers, not on which internal helper it called. A test that breaks when I rename a private
->   method is a liability.
-> - **Every test must be able to fail.** After writing each one, verify this: deliberately break the
->   code it covers, confirm the test fails, then restore the code and confirm it passes. Tell me
->   about any test you could not make fail this way, and delete it or fix it.
-> - **No test may depend on the network, the clock, the filesystem outside a temp directory,
->   or real credentials.** Inject or fake those boundaries. If a module makes network calls at
->   import time, say so — that is a code change I need to approve, not something to work around with
->   a mock of the whole module.
-> - **Cover the unhappy paths.** Empty input, missing keys, wrong types, boundary values, a
->   dependency that fails or times out. Error handling is where untested code actually hurts.
-> - **Each test asserts one behaviour** and its name says what that behaviour is. Prefer
->   `test_rejects_an_order_with_no_items` over `test_order_2`.
-> - **Never weaken a test to make it pass.** If the code looks wrong, stop and tell me; do not
->   adjust the assertion to match the bug.
-> - **Deterministic.** No `sleep`, no randomness without a fixed seed, no dependence on test
->   execution order, no shared mutable state between tests. Run the suite three times and confirm
->   the same result.
-> - **Avoid skips, and never write a test that skips itself.** A skipped test reads as a passing
->   test in most reports. In particular: do **not** write helpers or fixtures that skip when the
->   thing under test is missing — no `if not hasattr(mod, "f"): skip()`, no
->   `pytest.importorskip` on this repository's own modules, no `try: import x except: skip`. A test
->   whose subject has disappeared must **fail**, because its disappearance is the news. If something
->   genuinely cannot be tested yet, do not write a skipping placeholder — list it in your summary
->   instead.
->
-> **Also do these, because they are what make the suite usable:**
->
-> - Make the whole suite runnable by **one command**, exactly as it would run on a clean checkout,
->   and tell me that command. It must exit non-zero when a test fails.
-> - Keep the whole suite fast — aim for under a minute. Put anything genuinely slow behind a
->   separate marker or tag and tell me how to run it.
-> - Add a `pytest.ini` / `package.json` script / equivalent so the command needs no arguments.
-> - Make sure the suite passes on a clean checkout with only the documented install step. Pin any
->   new test dependency.
->
-> **Finally, report back with:**
->
-> - The one command to run the suite, and the counts it produces: how many tests pass, fail and
->   skip.
-> - **A table of the behaviours from your survey against the tests that now cover each**, and
->   plainly, which behaviours are still uncovered.
-> - Which tests you verified can fail, by breaking the code, and any you could not.
-> - Any bug you found in the code while writing tests. Do not fix it unless I ask — tell me.
-> - Any change to production code you had to make for testability, and why.
+> **Report:** that command and the pass/fail/skip counts; a table of behaviours and flag branches
+> against the tests covering them, naming what is uncovered; which existing tests you kept and which
+> you changed; any bug you found (do not fix it); any production change you made.
 
 ---
 
-## 2. Two things worth adding to that prompt for this workflow
+## 2. Why the prompt asks about flags and tracking
 
-If the repository is going to be a Guardian cleanup target, add these two lines:
-
-> - This repository has feature flags in it. For each flag, make sure **both** sides of the branch
->   are covered: the behaviour when the flag is on and the behaviour when it is off. Name those
->   tests after the behaviour, not after the flag.
-> - Conversion or analytics tracking calls must have a test that asserts they happen. They must
->   survive a flag being removed, and a test is how that gets noticed.
+These rules used to be an optional add-on, and a trial run on a small Streamlit app showed the cost: the
+agent produced 40 passing tests, all for helper functions, and none exercised the flag-gated branches in
+the page code, so removing a losing arm could not have failed any test. They are now part of the prompt
+(the survey of flag keys, the flag and tracking rules, and the per-branch rows in the report).
 
 Why: a cleanup removes the losing branch and keeps the winning one. If only the winning path was
 tested, the removal looks free. If only the losing path was tested, the test dies with the branch
@@ -108,7 +67,9 @@ The prompt gives you the suite. A target repository also needs a **`cleanup.yaml
 `test:` command**, because that is how the system learns how to run your tests. `guardian setup`
 step 7 writes one for you — into the repository, in the schema the loader accepts, and it never
 overwrites an existing file (`D-I12-07`). Check it afterwards: `commands.test` must be the command
-that really runs your suite from a clean checkout.
+that really runs your suite from a clean checkout. Also check `sdk_calls`: it must list the functions your
+code actually reads flags through (setup guesses `get_feature_value` and `is_feature_enabled`). If it does
+not, the guard that stops a cleanup touching other flags silently finds nothing.
 
 Without it, readiness refuses with `no_test_command` even though the tests exist.
 

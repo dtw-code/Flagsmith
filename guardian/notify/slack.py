@@ -106,6 +106,20 @@ def reminder_text(req: dict, ask_id: int | str, *, public_url: str, waiting_minu
     ])
 
 
+def withdrawn_text(req: dict, ask_id: int | str, reason: str) -> str:
+    """Sent when an ask is withdrawn, as a reply under the message that announced it.
+
+    Without this, a notice is a link to a page that no longer has a question on it, and the reader is
+    left to guess whether they missed their chance or something went wrong. It carries no link, on
+    purpose: there is nothing to go and do.
+    """
+    return "\n".join([
+        f"*{req.get('gate') or '?'} withdrawn* - {req.get('headline') or 'the approval is no longer open'}",
+        f"Reason: {str(reason).strip()}" if reason else "",
+        "Nothing was changed. If this still needs doing, it will be asked again.",
+    ]).replace("\n\n", "\n")
+
+
 def alert_text(title: str, body: str = "", *, proposal_id: str | None = None, public_url: str = "") -> str:
     """A graph alert, a runner error or a kill-switch change. No link unless there is one worth giving."""
     lines = [f"*{str(title).strip()}*"]

@@ -98,11 +98,15 @@ def test_a_withdrawn_and_reopened_ask_is_a_new_notice():
     ch, outbox, notices = wired(conn)
     with pytest.raises(Waiting):
         ch.ask(request(pid))
+    first = ch.store.open_asks()[0]["id"]
     db.update_proposal_fields(conn, pid, evidence_hash="f" * 64)
     with pytest.raises(Waiting):
         ch.ask(request(pid, evidence_hash="f" * 64))
-    assert conn.execute("SELECT COUNT(*) n FROM outbound_notices WHERE kind='ask'").fetchone()["n"] == 2
-    assert outbox.drain(notices.sink)["sent"] == 2
+    second = ch.store.open_asks()[0]["id"]
+    # Three messages tell the whole story: the question, that it was withdrawn, and the new question.
+    assert sorted(r["ref"] for r in conn.execute("SELECT ref FROM outbound_notices WHERE kind='ask'")) \
+        == sorted([str(first), f"{first}:withdrawn", str(second)])
+    assert outbox.drain(notices.sink)["sent"] == 3
 
 
 def test_the_notice_never_carries_the_typed_phrase_or_the_hashes():
@@ -259,6 +263,55 @@ def test_alerts_are_still_audited_when_slack_is_off():
     conn, pid = make_world()
     DbChannel(conn).notify(Message("alert", "Proposal failed read-back", "x", pid, 1))
     assert conn.execute("SELECT COUNT(*) n FROM audit_events WHERE event_type='NOTICE'").fetchone()["n"] == 1
+
+
+# --------------------------------------------------------------------------- withdrawal replies
+def test_withdrawing_an_ask_replies_in_its_thread():
+    """A notice whose page no longer has a question on it leaves the reader guessing whether they
+    missed their chance."""
+    conn, pid = make_world()
+    ch, outbox, notices = wired(conn)
+    with pytest.raises(Waiting):
+        ch.ask(request(pid))
+    ask_id = ch.store.open_asks()[0]["id"]
+    assert outbox.drain(notices.sink)["sent"] == 1
+    ch.store.withdraw(ask_id, "the evidence moved after you were shown it")
+    row = outbox.get("ask", f"{ask_id}:withdrawn")
+    assert row is not None and "withdrawn" in row["text"]
+    assert "the evidence moved" in row["text"] and "Nothing was changed" in row["text"]
+    assert outbox.drain(notices.sink)["sent"] == 1
+    assert notices.sink.posts[-1]["thread_ts"] is not None          # a reply, not a new message
+
+
+def test_a_withdrawal_notice_carries_no_link():
+    """There is nothing to go and do, so a link would only invite a wasted click."""
+    conn, pid = make_world()
+    ch, outbox, _ = wired(conn)
+    with pytest.raises(Waiting):
+        ch.ask(request(pid))
+    ask_id = ch.store.open_asks()[0]["id"]
+    ch.store.withdraw(ask_id, "superseded")
+    assert "/asks/" not in outbox.get("ask", f"{ask_id}:withdrawn")["text"]
+
+
+def test_withdrawing_twice_replies_once():
+    conn, pid = make_world()
+    ch, outbox, _ = wired(conn)
+    with pytest.raises(Waiting):
+        ch.ask(request(pid))
+    ask_id = ch.store.open_asks()[0]["id"]
+    assert ch.store.withdraw(ask_id, "superseded") is True
+    assert ch.store.withdraw(ask_id, "superseded again") is False   # already withdrawn: no row, no notice
+    assert conn.execute("SELECT COUNT(*) n FROM outbound_notices WHERE ref LIKE '%withdrawn'").fetchone()["n"] == 1
+
+
+def test_withdrawing_notifies_nothing_when_slack_is_off():
+    conn, pid = make_world()
+    ch = DbChannel(conn)
+    with pytest.raises(Waiting):
+        ch.ask(request(pid))
+    ch.store.withdraw(ch.store.open_asks()[0]["id"], "superseded")
+    assert conn.execute("SELECT COUNT(*) n FROM outbound_notices").fetchone()["n"] == 0
 
 
 # --------------------------------------------------------------------------- the home page line

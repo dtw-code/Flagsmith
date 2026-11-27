@@ -114,7 +114,23 @@ class AskStore:
                 row = self.get(ask_id)
                 audit.append(self.conn, "ASK_WITHDRAWN", "runner", proposal_id=row["proposal_id"],
                              payload={"ask_id": ask_id, "gate": row["gate"], "reason": reason})
+                self._notify_withdrawn(row, reason)
             return bool(cur.rowcount)
+
+    def _notify_withdrawn(self, row: sqlite3.Row, reason: str) -> None:
+        """A reply under the notice that announced the ask.
+
+        Without it the channel holds a link to a page with no question on it, and the reader cannot
+        tell whether they missed their chance or something broke. It rides the `ask` kind rather than
+        `info`, because it is part of the same question's life, not a nice-to-know.
+        """
+        if self.outbox is None or self.notices is None:
+            return
+        from ..notify import slack
+        req = json.loads(row["payload_json"])
+        self.outbox.enqueue("ask", f"{row['id']}:withdrawn",
+                            slack.withdrawn_text(req, row["id"], reason),
+                            proposal_id=row["proposal_id"], thread_ref=("ask", str(row["id"])))
 
     def consume(self, ask_id: int) -> None:
         self.conn.execute("UPDATE pending_asks SET consumed_at=? WHERE id=? AND consumed_at IS NULL", (db.now_iso(), ask_id))

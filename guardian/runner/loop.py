@@ -128,6 +128,7 @@ class Runner:
             if not moved:
                 break
             self.asks.withdraw_orphans()
+        self._remind()
         # Last, so a gate this tick opened is announced in the same tick. Draining earlier left an
         # ask's notice sitting until the next one, which is a needless delay on the one message the
         # whole feature exists to send.
@@ -145,6 +146,33 @@ class Runner:
         except Exception as e:  # noqa: BLE001
             self.next_monitor = time.monotonic() + min(interval, BACKOFF_FIRST)
             self._error("monitor", e)
+
+    def _remind(self) -> None:
+        """One reminder per ask that has waited longer than `remind_after_minutes`.
+
+        The ref is the ask id, so this is once per question and never a nag loop. It exists because
+        nothing is ever auto-approved: a gate nobody answers simply sits there, indefinitely, and the
+        only thing that moves it is a person. The reminder is the one repeating-ish message, and it
+        replies in the ask's own thread rather than starting a new one.
+
+        Note that an unanswered **A1** rarely reaches this: `_refresh_if_old` withdraws it at its own
+        ttl and the graph asks again with re-validated evidence, which is a new ask and a new notice.
+        So A1 is effectively re-announced every ttl, and this mostly serves A2-A4, which do not expire.
+        """
+        if self.outbox is None or "reminder" not in self.notices.kinds:
+            return
+        after = float(self.notices.remind_after_minutes or 0)
+        if after <= 0:
+            return
+        from ..notify import slack
+        for a in self.asks.open_asks():
+            waited = (time.time() - _parse(a["created_at"])) / 60
+            if waited < after:
+                continue
+            self.outbox.enqueue("reminder", str(a["id"]),
+                                slack.reminder_text(json.loads(a["payload_json"]), a["id"],
+                                                    public_url=self.notices.public_url, waiting_minutes=waited),
+                                proposal_id=a["proposal_id"], thread_ref=("ask", str(a["id"])))
 
     def _drain(self) -> None:
         """Send whatever is queued. Wrapped because a tick that fails to notify must still drive proposals."""

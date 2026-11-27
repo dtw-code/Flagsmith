@@ -1007,6 +1007,8 @@ run open with an irreversible plan approved-but-unexecuted, which is the worst s
 `D-I11-05` **Slack stays dropped**, as `Q7` ruled at I0. The status board's "optional Slack channel" was that option;
 it is declined, not deferred. `cfg.channels` still accepts `"slack"` and `config.py` still requires
 `SLACK_BOT_TOKEN` when it is listed, but nothing reads it, and the wizard's step 10 remains a skip path.
+**Superseded in part by `D-K-01`**: one-way notices are built. Approval *from* Slack is still declined, for the reason
+given here.
 
 ## D-I12: built during I12
 
@@ -1169,3 +1171,54 @@ a login config with a missing secret fails closed before anything listens. Needs
 It makes the one transition the cleanup graph already makes on its own retry (`CLEANUP_FAILED -> CLEANUP_OFFERED`), as a named
 human and audited; the runner then drives the unchanged graph, which asks A2 and A3 again. `NEXT_STEP` is unchanged, so a
 failed cleanup is still never retried automatically. Any other state answers 409 and changes nothing.
+
+## D-K: built during K (Slack notices)
+
+`D-K-01` **Slack is built, one way only, which supersedes `D-I11-05` without reversing its reasoning.** `Q7` dropped
+Slack at I0 because an approval *from* Slack needs a public HTTPS callback and a second place where a decision can be
+made. That is still true and still declined. What K builds is a notification: a message says a gate is open and links to
+the web UI, where the person answers under the login, Host, Origin and CSRF checks that already exist. **There is no
+inbound route at all**, so "nothing is ever auto-approved" holds by construction and not by a check. A message carries
+no token, hash, typed phrase or diff; the typed phrase especially, because it is the thing that proves a person looked
+at the real page, and a channel is a place other people can read.
+
+`D-K-02` **A notice is a queued row drained by the runner, never an HTTP call where the thing happened.** `AskStore.open`
+runs inside the transaction that records a gate; a call there could block the worker on a socket timeout, or fail and
+roll the ask back, so the system would be unable to ask a person **because Slack was down**. The enqueue is a local
+INSERT inside that same transaction (a notice cannot outlive an ask that rolled back) and `Outbox.drain` never raises.
+`(kind, ref)` is unique, so a restart or a graph replay cannot send the same thing twice: the database remembers, not
+the process - the same reasoning as the action log's idempotency key.
+
+`D-K-03` **The drain is last in the runner tick, and the killed path drains before its early return.** Draining first
+left a gate's notice waiting for the next tick, a needless delay on the one message the feature exists to send. The kill
+switch refuses *writes to the experiment system*; a notice is neither a write nor reversible harm, and a stopped system
+is when a person most needs telling.
+
+`D-K-04` **`ok: false` on an HTTP 200 is a failure** (architecture rule 7, again). Slack answers 200 for a dead token or
+a missing channel, so the body decides. `invalid_auth`, `channel_not_found`, `not_in_channel` and friends are permanent
+and are not retried; a 429's `Retry-After` goes straight into the backoff rather than the ladder. Six tries, then the
+row is `failed` and the home page says so.
+
+`D-K-05` **An alert's ref is a hash of the alert itself, so a replay announces it once.** A graph re-states its alerts
+whenever it resumes, and a runner error recurs on every backoff. The cost is that a genuinely recurring alert is
+announced once; the alternative is a channel that cries wolf after every restart, which gets muted, and a muted channel
+is the actual failure mode.
+
+`D-K-06` **A broken notifier is reported, never raised.** `notify.setup.build` returns `off`, `incomplete` or `broken`
+with a reason and empty `kinds`, so nothing queues and `guardian run` starts exactly as before. The Runner card shows
+the reason in red. An operator who believes Slack will tell them about a gate when a revoked token means it will not is
+worse off than one with no Slack at all. `Notices.reason` carries an exception's **type** and not its message, because
+that string reaches `runner_status` and the startup audit payload and nothing redacts it on that path.
+
+`D-K-07` **An unanswered A1 is re-announced, not reminded.** `_refresh_if_old` withdraws an A1 ask at its own ttl and
+the graph asks again with re-validated evidence, so the channel gets a withdrawal reply and a fresh notice roughly every
+`approval_ttl_minutes`. That is correct - it is a new question about numbers that were checked again - and it means
+`remind_after_minutes` mostly serves A2-A4, which do not expire. A withdrawal replies in the ask's thread and carries no
+link, because there is nothing to go and do.
+
+`D-K-08` **Step 10 verifies the token before storing it.** It used to store a bot token unverified: `cli.py` builds
+`live_probes` with no Slack arguments and the poster was only wired when they were passed, so `slack_post` was always
+`None` in a real run and the validator never ran. The poster now takes the token and channel as arguments, the way
+`mcp_caller` takes the key (`D-I9-07` is the same shape of bug), and the step asks for the **channel id**, not the name:
+`#approvals` can be renamed or repointed, `C0123ABCD` cannot. The bot token stays out of the code that formats messages
+- `broker.optional` hands it over and registers the value with the redactor in the same move.

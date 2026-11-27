@@ -15,7 +15,7 @@ Two rules shape it:
   is plain; the web UI's login, CSRF and Host checks still decide who may answer.
 """
 from .outbox import KINDS, Outbox, PermanentError, SendError, Sent
-from .slack import RecordingSink, SlackSink, alert_text, ask_text, reminder_text
+from .slack import RecordingSink, SlackSink, alert_text, ask_text, reminder_text, withdrawn_text
 
 __all__ = ["KINDS", "Outbox", "PermanentError", "RecordingSink", "SendError", "Sent", "SlackSink",
-           "alert_text", "ask_text", "reminder_text"]
+           "alert_text", "ask_text", "reminder_text", "withdrawn_text"]

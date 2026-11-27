@@ -4,7 +4,7 @@ What the system is, how it is put together, and where to change it. [README.md](
 the front door and [docs/RUNBOOK.md](RUNBOOK.md) is the step-by-step; this file is for planning
 changes.
 
-~13,500 lines of Python in `guardian/`, plus ~720 tests. Python 3.13, LangGraph 1.2, SQLite, Starlette.
+~13,800 lines of Python in `guardian/`, plus ~800 tests. Python 3.13, LangGraph 1.2, SQLite, Starlette.
 
 `guardian run` (section 12) is the normal way to operate it: one process that monitors, drives every proposal to its next
 gate, and serves a web UI where a person answers every question.
@@ -72,6 +72,7 @@ These are not aspirations; most of the code exists because of them.
    |
   Channels  runner/asks.py DbChannel . channels/cli.py . web/channel.py . channels/scripted.py
    |        (InteractionPort: notify + ask. The graphs never know which one is in use)
+   |        notify/  one-way Slack notices: a queued row, drained by the runner. No inbound route
    |
   Graphs  graphs/monitor.py . graphs/proposal.py . cleanup_graph.py . finish_graph.py
    |      (LangGraph state machines, checkpointed to SQLite, resumable after kill -9)
@@ -214,6 +215,7 @@ suite can prove behaviour without credentials.
 | GitHub | local bare repo plus a record of the `gh` command | `GITHUB_MODE=real` plus a fine-grained token |
 | Cleanup model | `ScriptedCoder` | OpenRouter |
 | Channel | `ScriptedChannel` | `CliChannel`, `WebChannel` (blocking, `--web`), `DbChannel` + web UI (`guardian run`) |
+| Slack notices | `RecordingSink` | `SlackSink` (`slack.enabled`, plus `SLACK_BOT_TOKEN`) |
 
 `guardian demo run <scenario>` builds a private world per scenario under `.guardian/demo/<name>/`
 and **unsets the real credentials** while it runs, so a scenario cannot reach a real service even
@@ -256,7 +258,11 @@ Ordered by what I would fix first.
 5. **Demo-calibrated policy**: metric 381's ceiling is 0.60 where realistic is ~0.02,
    `min_runtime_hours` is 0, and `allow_unknown_srm` is true — the last is forced, because
    `srm_p_value` is null on every experiment this instance returns.
-6. **Slack is not built**, by decision at I0 (`Q7`, `D-I11-05`), not by omission.
+6. **Slack notices have never posted to a real channel.** Everything is proved against a recording
+   sink and a fake HTTP opener (`D-K-01..08`). Approval *from* Slack stays declined: there is no
+   inbound route, which is what keeps "nothing is ever auto-approved" true by construction.
+7. **The kill-switch toggle and a blocked runner do not notify.** The toggle is a web route and the
+   UI holds no outbox; `blocked` happens before the runtime exists, so there is no sink yet.
 
 ## 12. How execution works: `guardian run`
 
@@ -324,14 +330,29 @@ used for two reads and discarded. A middleware gates every route except `/login`
 refused, and a login config with a missing secret fails closed before anything listens. Only exercised against a fake GitHub
 API so far (`D-J-11`).
 
+### Notices (`guardian/notify/`, `slack.enabled`)
+
+Off by default. On, a message goes out when a gate opens, when a graph raises an alert and when the runner errors; the
+person reads it and answers in the web UI. **There is no inbound route**, so Slack cannot approve, reject or defer
+anything, and no message carries a token, hash, typed phrase or diff - only public facts about the experiment and a plain
+`{public_url}/asks/<id>` link that still meets login, Host, Origin and CSRF.
+
+A notice is a row in `outbound_notices`, enqueued inside the transaction that recorded the gate and drained last in the
+runner tick, so a Slack outage can never block or fail a graph (`D-K-02`). `(kind, ref)` is unique, which is what makes a
+restart or a graph replay post nothing twice. A dead token is permanent and not retried; a 429 is retried after exactly
+as long as Slack says. A withdrawal replies in the ask's own thread, and one reminder follows an ask that waits longer
+than `remind_after_minutes` - though an unanswered A1 is withdrawn and re-announced at its ttl instead (`D-K-07`). A
+notifier that cannot work says why on the Runner card rather than failing quietly.
+
 ### Still true, and still the point
 
 - Every write goes through `Gateway.write`; the UI and the runner never call Flagsmith, git or GitHub.
 - No merge capability, no auto-approve, no "approve all". `GUARDIAN_MODE=dry_run` stays the default and has no write backend,
   so in dry run a proposal ends at `APPROVED` with the preview recorded.
+- No inbound notification route either: Slack can tell a person a gate is open and nothing more.
 - **Not built**: the results `refresh` before each cycle (evidence goes stale in 30 min; the cooldown answers 429), chaos for
   A2-A4 under `guardian run` and inside `guardian demo chaos` (the runner is killed at eight A1/apply nodes in
-  `tests/fixtures/test_runner_crash.py`), and live-mode smoke testing of the UI.
+  `tests/fixtures/test_runner_crash.py`), and live-mode smoke testing of the UI and of Slack.
 
 ---
 
@@ -345,4 +366,5 @@ API so far (`D-J-11`).
 | Per-milestone reports | `checkpoints/I*.md` |
 | Resume point for a new session | `PROGRESS.md` |
 | The service, asks and web UI | `guardian/runner/`, `guardian/web/ui.py`, `guardian/web/auth.py`; rulings `D-J-01..11` |
+| Slack notices | `guardian/notify/`; rulings `D-K-01..08` |
 | How to run or demo it | `docs/RUNBOOK.md` |

@@ -268,11 +268,14 @@ parametrises six of them, so the full lock is `guardian demo run all` (`D-I1-05`
 ## Known limits
 Said plainly, because a limit nobody wrote down is a limit somebody will meet.
 
-- **Slack is not built, and that is a decision, not an omission.** `Q7` dropped it at I0, before any
-  code was written; the plan's own section 10 puts it after submission. The setup wizard can still
-  store and verify a Slack bot token, but nothing reads it: there is no `SlackChannel`
-  (`D-I11-05`). The hard part was never Slack, it is that a callback needs a public HTTPS endpoint,
-  which is a deployment problem rather than a code one.
+- **Slack can tell you a gate is open; it can never answer one.** Notices are one way, by design:
+  there is no inbound route, so "nothing is ever auto-approved" holds by construction rather than by
+  a check. Approving *from* Slack stays dropped, for the reason `Q7` gave at I0 — a callback needs a
+  public HTTPS endpoint, which is a deployment problem rather than a code one (`D-K-01`).
+  Off by default; turn it on with `slack.enabled` in `guardian.yaml` plus `SLACK_BOT_TOKEN`, or by
+  running `guardian setup --only slack`. **No notice has ever been posted to a real channel**: it is
+  proved against a recording sink and a fake HTTP opener, so expect the usual first-run surprises
+  (a bot that was never invited to the channel is the likely one).
 - **The web channel is localhost-only with no authentication beyond CSRF.** Correct for one operator
   on one machine; it needs real authentication before it is exposed anywhere.
 - **Only the Python cleanup pack exists.** The Dart pack named in the original plan was dropped at

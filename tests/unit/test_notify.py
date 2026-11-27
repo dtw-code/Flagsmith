@@ -15,7 +15,7 @@ from guardian.gateway.redact import Redactor
 from guardian.notify import outbox as ob
 from guardian.notify.outbox import Outbox, PermanentError, SendError
 from guardian.notify.slack import (FOOTER, RecordingSink, SlackSink, alert_text, ask_text, plan_summary,
-                                   reminder_text)
+                                   reminder_text, withdrawn_text)
 from guardian.setup import config as cfg_mod
 from guardian.store import db
 
@@ -303,6 +303,18 @@ def test_reminder_says_nothing_has_changed():
     assert "Nothing has been changed" in text
     assert "http://h/asks/17" in text
     assert "30 min" in reminder_text(request(), 1, public_url="http://h", waiting_minutes=30)
+
+
+def test_withdrawn_says_why_and_that_nothing_changed():
+    text = withdrawn_text(request(), 17, "the plan or the evidence changed after this was shown")
+    assert "A1 withdrawn" in text and "Roll back checkout_cta" in text
+    assert "the plan or the evidence changed" in text
+    assert "Nothing was changed" in text and "asked again" in text
+    assert "/asks/" not in text                                      # nothing to go and do
+
+
+def test_withdrawn_without_a_reason_still_reads():
+    assert "Nothing was changed" in withdrawn_text(request(), 1, "")
 
 
 def test_alert_text_is_a_title_and_a_body():
