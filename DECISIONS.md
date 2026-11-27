@@ -1007,3 +1007,37 @@ run open with an irreversible plan approved-but-unexecuted, which is the worst s
 `D-I11-05` **Slack stays dropped**, as `Q7` ruled at I0. The status board's "optional Slack channel" was that option;
 it is declined, not deferred. `cfg.channels` still accepts `"slack"` and `config.py` still requires
 `SLACK_BOT_TOKEN` when it is listed, but nothing reads it, and the wizard's step 10 remains a skip path.
+
+## D-I12: built during I12
+
+`D-I12-01` **A delete whose answer was lost is not a failed delete.** The chaos runner's first full pass over the
+finish path found it: inject a 500 *after* `feature_delete` takes effect, and the flag is really gone while the
+proposal sits at `PR_MERGED` with `delete_failed`. That state is permanent, not transient - a retry deletes nothing,
+gets a 404 and fails again, so the database and the project disagree for good. `delete_flag` now does on the error
+path what it already did on the success path: it looks. If the flag is still listed the error stands and the flag
+stays; if it is gone, the call took effect and only the response was lost, so the step is reconciled (no second
+call) and the proposal reaches FLAG_DELETED, audited as `DELETE_RECONCILED`. This is the same rule I8 settled for
+the apply path - trust the read-back, never the call's own answer - applied to the one irreversible call that had
+been missed. Two tests pin both sides, because a chaos finding that is not also a test is a finding that can come
+back.
+
+`D-I12-02` **`verdicts.py` is NOT folded into `report.py`, although the carried-forward table said I12 would.**
+The table itself calls the move "cosmetic": the two files are 141 and 134 lines, `report.py` already delegates to
+`verdicts` in four places, and nothing is duplicated between them. Against zero behavioural gain stands the fact
+that this is the code path producing every verdict a person is shown, and that the merge would land in the final
+milestone with no time to live with it. This project's own rule of thumb says anything that decides a number gets
+the most care; the most careful thing available here is not to touch it. Recorded as declined, not forgotten.
+
+`D-I12-03` **Chaos now covers the finish path, and the table reports where a fault LEFT things.** The eight apply
+invariants only ever watched A1, where traffic moves; A4 is where the irreversible call lives, and I9 and I10 found
+ten bugs between them by running those paths for real. Seven more invariants now hold over `finish`: no delete
+without an A4 approval recorded first, at most one effect, database and project agreeing on whether the flag exists,
+never deleted while the pull request is unmerged, exactly one A4 approval row, a non-deleting run always saying why,
+and the audit and secret checks. Each run builds a real worktree and a real pull request, so the default is every
+fault once (`--finish-runs`), not thirty.
+
+The output gained a second state column for a reason. Reporting only the final state made `probe_liar` read as
+"VERIFIED 3", which looks like a lying probe being believed; what actually happens is that it fails closed to
+`PARTIAL` and a person re-running the command then verifies honestly. The fault table is evidence about behaviour,
+so it has to show the behaviour under the fault, not just the state after a human fixed it.
+

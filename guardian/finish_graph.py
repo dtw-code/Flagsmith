@@ -284,7 +284,15 @@ def build_finish_graph(rt: Runtime, checkpointer):
                 else:
                     gw.write(**kw, resume=True)
         except (Refused, GatewayError) as e:
-            return {"outcome": "delete_failed", "reason": f"{e.code}: {e.message}"[:300]}
+            # The call may have taken effect and lost its answer. Trust the read-back, not the error (`D-I12-01`):
+            # a 500 after the delete left the flag really gone, and returning "failed" here stranded the proposal at
+            # PR_MERGED for good, because a retry then deletes nothing and fails again. Found by chaos, not by a test.
+            if listed(row["feature_name"], pk):
+                return {"outcome": "delete_failed", "reason": f"{e.code}: {e.message}"[:300]}
+            gw.reconcile(proposal_id=pid, step_no=A4_STEPS[0], tool_name="mgmt:feature_delete",
+                         note=f"the call answered {e.code} but the flag is gone: the response was lost, not the delete")
+            audit.append(conn, "DELETE_RECONCILED", "system", run_id=run_id, proposal_id=pid, node="delete_flag",
+                         payload={"error": f"{e.code}: {e.message}"[:200], "confirmed_by": "list_project_features returned no match"})
         still = listed(row["feature_name"], pk)
         if still:
             rt.channel.notify(messages_alert(row, f"Flag {row['feature_name']} still listed", "The delete call succeeded but the flag is still in the project's feature list. Check Flagsmith."))

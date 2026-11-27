@@ -394,3 +394,27 @@ def test_s12_the_delete_names_the_configured_project_not_the_first_listed(tmp_pa
     assert finish(rt, pid, tmp_path, [DELETE])["outcome"] == "deleted"
     args = [a["args_redacted_json"] for a in actions(conn) if a["tool"] == "mgmt:feature_delete" and a["args_redacted_json"]]
     assert json.loads(args[0])["project_pk"] == source.project_id == 55611
+
+
+def test_s12_a_delete_whose_answer_was_lost_is_not_called_failed(tmp_path):
+    """`D-I12-01`: the call took effect and the response was lost. The read-back decides, not the error, or the
+    proposal is stranded at PR_MERGED for good - a retry would delete nothing and fail again. Found by chaos."""
+    rt, conn, source, store, repo, pid = raised(tmp_path)
+    rt.github.fake_merge(1)
+    store.inject("feature_delete", 500, after_effect=True)
+    res = finish(rt, pid, tmp_path, [DELETE])
+    assert res["outcome"] == "deleted" and status(conn, pid) == "FLAG_DELETED"
+    assert store.deleted == {db.get_proposal(conn, pid)["feature_id"]}
+    assert store.effects.get("feature_delete") == 1                            # it happened once, not twice
+    types_seen = [e["type"] for e in audit.show(conn, pid)]
+    assert "DELETE_RECONCILED" in types_seen and "STATE_FLAG_DELETED" in types_seen
+
+
+def test_s12_a_delete_that_really_failed_is_still_a_failure(tmp_path):
+    """The other side of `D-I12-01`: the flag is still listed, so the error stands and the flag stays."""
+    rt, conn, source, store, repo, pid = raised(tmp_path)
+    rt.github.fake_merge(1)
+    store.inject("feature_delete", 500)
+    res = finish(rt, pid, tmp_path, [DELETE])
+    assert res["outcome"] == "delete_failed" and status(conn, pid) == "PR_MERGED"
+    assert store.deleted == set() and "DELETE_RECONCILED" not in [e["type"] for e in audit.show(conn, pid)]

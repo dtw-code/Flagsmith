@@ -9,15 +9,29 @@ something needs a human approval, and the agent can never merge.**
 monitor (reads, decides, proposes)  ->  review (A1: rollout or rollback)  ->  cleanup (A2: working copy, A3: PR)  ->  you merge  ->  finish (A4: delete the flag)
 ```
 
-**Build state: I1 of I0–I12.** This repository integrates two finished sub-projects — the Phase 2b
-decision slice (graphs, store, safety machinery) and Mini-Graph 1 (the live Flagsmith read path).
+**Build state: I12 of I0–I12 — complete.** This repository integrates two finished sub-projects
+— the Phase 2b decision slice (graphs, store, safety machinery) and Mini-Graph 1 (the live
+Flagsmith read path) — and then ran the whole loop once against real infrastructure.
 **[PROGRESS.md](PROGRESS.md) is the resume point**: status board, how to run, and the facts worth
-not re-deriving. Results still come from fixtures; the live read path arrives in I3 and
-`guardian setup` in I2. Anything listed as not built is never shown as working.
+not re-deriving. Anything listed as not built is never shown as working.
+
+## It has actually been run, once, for real
+Not a demo of a demo. On a real Flagsmith project and a real GitHub repository:
+
+| | |
+| --- | --- |
+| **The experiment really ended** | Experiment 661 `payment_failure_guard`, a harmful variant, ended live at 17:24:42Z via `POST /environments/{key}/experiments/{id}/complete/`. 20 of 20 probed identities were then served `control` |
+| **The cleanup diff was written by a model and policed by code** | `app.py` +7 − 89, the dead branch and the flag read gone, the conversion tracking kept, lint and build green |
+| **A real pull request** | [dtw-code/Flagsmith_dummy#1](https://github.com/dtw-code/Flagsmith_dummy/pull/1), opened only after the A3 approval, head verified against GitHub, **merged by a person** — this code has no merge call |
+| **The flag was really deleted** | After the merge, `payment_failure_guard` (305596) was deleted with its evaluation data, behind a typed `DELETE payment_failure_guard`, and confirmed absent by listing the project's features |
+
+Running it for real is what found most of the bugs worth finding: ten of them across I9 and I10,
+each recorded in [DECISIONS.md](DECISIONS.md). `checkpoints/I8.md`, `I9.md` and `I10.md` are the
+reports.
 
 ## Rules that never bend
 1. No Flagsmith write, push or PR without an approval token bound to the exact plan and evidence a person saw. The agent has no merge call and never deletes a flag by itself.
-2. Default `GUARDIAN_MODE=dry_run`. `live` currently means a **fake** flag world, or the **sandbox** (throwaway `guardian_demo_*` flags in the Development environment 119158 only). Production (119157) is refused by the gateway if any plan step names it.
+2. Default `GUARDIAN_MODE=dry_run`, which has no write backend at all — not a disabled one, none. `live` reaches the real Management API, and even then only the Development environment 119158: Production (119157) is refused by the gateway if **any** step of a plan names it, by id and by name marker.
 3. Verdicts come from `stats.py`, never from a model. The model only words messages and proposes cleanup edits, which plain code then accepts or refuses.
 4. Anything not verified against the real service is marked `UNVERIFIED` and takes the no-action branch.
 5. No secret in graph state, the database, logs, prompts, commits or PR text.
@@ -36,16 +50,25 @@ python -m venv .venv
 copy .env.example .env
 ```
 
-Edit `.env`: set `APPROVAL_HMAC_SECRET` to any random string of 16 characters or more. That is all
-the fake world needs. The other keys are only for the sandbox and real GitHub (below). From I2 this
-is replaced by `guardian setup`, which prompts for each value, checks it with a real call and never
-asks you to paste a key into a chat. Check the setup:
+Then run the wizard, which prompts for each credential, **checks it with a real call**, and stores
+it without ever asking you to paste a key into a chat:
+
+```powershell
+.venv\Scripts\python.exe -m guardian setup
+```
+
+Every step is skippable and skipping one disables only its own feature. `--only flagsmith|github|llm|metrics|slack|approval`
+re-runs a single step, `--check` lists which secrets are present by name, and `--rotate NAME` replaces
+one. For the fake world you need nothing but `APPROVAL_HMAC_SECRET`. Check the result:
 
 ```powershell
 .venv\Scripts\python.exe -m guardian doctor --fixtures
 ```
 
 ## Prove it works: the scenarios
+**[docs/RUNBOOK.md](docs/RUNBOOK.md) is the step-by-step** — Path A for the fake world, Path B for
+the live path with its irreversible steps marked, and a table of what each failure message means.
+
 `guardian demo run` builds a private fake world for each scenario in `.guardian/demo/<scenario>/` (fresh database, fake flag store, a throwaway git repo, a local bare repo standing in for GitHub), drives the same graphs as the real commands with scripted decisions, and checks the pass condition. Real services are unreachable during it.
 
 ```powershell
@@ -77,11 +100,34 @@ asks you to paste a key into a chat. Check the setup:
 | S13 | crash_safety | `kill -9` through the real command line, resume: one approval, one write |
 | S14 | audit | one story from evidence to deletion; tampering is detected |
 
-**Chaos:** random faults (failing calls, lost responses, silent no-ops, the process dying, a kill switch, a lying probe, an expired approval) thrown at the apply path, then eight invariants checked: no write without an earlier approval, no write took effect twice, never stuck half way, VERIFIED is true, a non-verified proposal is never silent, only Development appears, one approval, audit chain and secrets. The same seed replays the same faults.
+**Chaos:** random faults thrown at the two paths that change things, then the invariants checked on
+whatever state was left. The same seed replays the same faults.
 
 ```powershell
-.venv\Scripts\python.exe -m guardian demo chaos --runs 60 --seed 1
+.venv\Scripts\python.exe -m guardian demo chaos --runs 30 --seed 1
 ```
+
+The faults are: a failing call, a response lost *after* the call took effect, a call that answers ok
+and does nothing, the process dying before or after a write, a kill switch between steps, a probe
+that lies, and an approval that expires before the retry. On the **apply path** (A1, where traffic
+moves) eight invariants hold: no write without an earlier approval, no write took effect twice,
+never stuck half way once resumed, VERIFIED is true against an independent probe, a non-verified
+proposal is never silent, only Development ever appears in the action log, exactly one approval row,
+and the audit chain verifies with no secret in any database file. On the **finish path**
+(A4, the only irreversible call) seven more: the flag is never deleted without an A4 approval
+recorded first, the delete took effect at most once, the database and the project agree on whether
+the flag exists, the flag is never deleted while the pull request is unmerged, exactly one A4
+approval row, a run that did not delete always says why, and the same audit and secret checks.
+`--path apply|finish|all` picks a path.
+
+The table it prints has two state columns on purpose: **where the fault left things** and **after a
+resume**. The first is the one that matters — a lying probe and a kill switch both stop at `PARTIAL`
+rather than claiming success, and only a person re-running the command moves them on. A silent
+no-op and an expired approval stay `PARTIAL`, because neither can be fixed without a human.
+
+This is not decoration. The finish-path invariants were added at I12 and the first full run found a
+real bug on its first pass: a delete whose response was lost had really happened, but the proposal
+was left at `PR_MERGED` for good, since a retry would delete nothing and fail again (`D-I12-01`).
 
 ## Day to day, by hand
 In the fake world nothing is real, so this is safe to explore. `guardian demo init-repo` makes the throwaway repository the cleanup works on.
@@ -134,6 +180,13 @@ In the fake world nothing is real, so this is safe to explore. `guardian demo in
 .venv\Scripts\python.exe -m guardian fixtures reset
 ```
 
+Any of `review`, `cleanup` and `finish` takes **`--web`** instead, which serves the same approval on
+`http://127.0.0.1:8765/` and blocks exactly where the terminal prompt would. The page is rendered by
+this process and nothing that *binds* a decision comes back from the browser: the evidence hash and
+the plan hash are not form fields at all, so a forged or stale post has nothing to say with
+(`D-I11-02`). It is localhost-only and has no authentication beyond a CSRF token, which is right for
+one operator on one machine and wrong for anything shared.
+
 In order: one monitoring cycle over the dummy experiments; open proposals, HIGH first; A1 (read it,
 approve by typing END and the experiment id, then it is applied and verified); A2 then A3 (working
 copy, edits, checks, then the exact diff); fake mode only, standing in for **you** merging the PR;
@@ -142,9 +195,10 @@ the starting state.
 
 `verdicts --live` runs the same ladder over experiments read from Flagsmith now, and
 `--detail` adds the per-metric numbers behind each verdict - the thresholds, the Wilson
-bounds and the ceiling each rate was compared against. That detail view is the artefact a
-person approves at the I5 checkpoint: a threshold nobody can point at in that output is a
-threshold nobody has approved. Without `--live` both commands read the recorded fixtures.
+bounds and the ceiling each rate was compared against. That detail view is the artefact the
+thresholds were approved against at I5, and the standard it sets still holds: a threshold nobody
+can point at in that output is a threshold nobody has approved. Without `--live` both commands read
+the recorded fixtures.
 
 Other commands: `verdicts` and `verdicts-detail` (the decision table over every fixture),
 `flags stale --repo <path>` (read-only: rolled-out flags still referenced in code),
@@ -154,8 +208,8 @@ Other commands: `verdicts` and `verdicts-detail` (the decision table over every 
 ## What is fake and what is real
 | Piece | Default (fake) | Real option |
 | --- | --- | --- |
-| Experiment results | `fixtures/dummy/*.json`, same shapes as the recorded real payloads in `fixtures/real/` | **I3**: the live MCP read path |
-| Ending the experiment | simulated (the dummy experiments do not exist in Flagsmith), labelled SIMULATED | the Management API route is verified in `SPIKE_FINDINGS.md`; wired in **I8** |
+| Experiment results | `fixtures/dummy/*.json`, same shapes as the recorded real payloads in `fixtures/real/` | `RESULTS_SOURCE=mcp`: the live MCP read path, used in anger since I3 |
+| Ending the experiment | simulated (the dummy experiments do not exist in Flagsmith), labelled SIMULATED | real since I8: the Management API `complete/` route, which ends the experiment **and** redirects traffic in one irreversible call |
 | Flag state, identity probe | `FakeFlagStore` (a model of a running experiment, drafts and publishing) | `FLAG_BACKEND=sandbox` after `guardian sandbox seed`: real throwaway flags in Development |
 | git | real git, on a throwaway repo | the same |
 | GitHub | a local bare repo plus a record of the `gh` command it would run | `GITHUB_MODE=real` with `GITHUB_REPO` and a fine-grained `GITHUB_TOKEN` (see `docs/phase2b/B8.md`) |
@@ -186,16 +240,41 @@ Before every milestone checkpoint, the slow tier and the full scenario lock as w
 .venv\Scripts\python.exe -m pytest -q -m slow
 ```
 
-Measured on this machine: the fast gate is about 45 seconds, `demo run all` about 2 minutes, and the
-slow pytest tier about 15 minutes — it kills real processes at node boundaries and runs a real
-`git` worktree per cleanup test. Note that `tests/test_scenarios.py` alone does **not** cover
-S1–S14: it parametrises six of them, so the full lock is `guardian demo run all` (`D-I1-05`).
+Run the slow tier as `-m slow -n 4 --dist loadfile`: more workers do not help, because what these
+tests contend on is process creation, which is the very thing they do (`D-I2-09`).
+
+Measured on this machine: the fast gate **540 passed / 1 skipped** in about 1½ minutes,
+`demo run all` **14/14 scenarios, 60 checks** in about 2 minutes, and the slow tier **134 passed**
+in 10 to 14 minutes — it kills real processes at node boundaries and builds a real `git` worktree
+per cleanup test. Note that `tests/fixtures/test_scenarios.py` alone does **not** cover S1–S14: it
+parametrises six of them, so the full lock is `guardian demo run all` (`D-I1-05`).
 
 ## Known limits
-Results come from fixtures; the live read path and `guardian report` arrive in I3, and
-`guardian setup` with its credential broker in I2. The real MCP read transport, the GitHub REST
-calls and the sandbox flag calls are tested against stubs shaped from recorded payloads and
-documentation; the first real run of each is the proof. `gh` is not installed on this machine, so
-GitHub uses a fine-grained token. A failed first step of a rollout fails the proposal (nothing
-changed); the monitor then proposes again and a new approval is needed. Only the Python cleanup pack
-exists. The web and Slack channels (I11) are not built.
+Said plainly, because a limit nobody wrote down is a limit somebody will meet.
+
+- **Slack is not built, and that is a decision, not an omission.** `Q7` dropped it at I0, before any
+  code was written; the plan's own section 10 puts it after submission. The setup wizard can still
+  store and verify a `SLACK_BOT_TOKEN`, but nothing reads it: there is no `SlackChannel`
+  (`D-I11-05`). The hard part was never Slack, it is that a callback needs a public HTTPS endpoint,
+  which is a deployment problem rather than a code one.
+- **The web channel is localhost-only with no authentication beyond CSRF.** Correct for one operator
+  on one machine; it needs real authentication before it is exposed anywhere.
+- **Only the Python cleanup pack exists.** The Dart pack named in the original plan was dropped at
+  I0, because the demo app is Python and Streamlit (`V3`).
+- **A cleanup can turn passing tests into skipped ones and still read green** (`D-I9-16`). The real
+  run went from 12 passing to 2 passing and 8 skipped; `cleanup.compare` only looks for new failures
+  and for "no tests at all", so coverage loss is invisible to it. It is stated in the pull request
+  body, and it blocks nothing. Open, and deliberately so: the decision is the operator's.
+- **Metric 381's ceiling (0.60) is demo-calibrated** (`D-I5-02`). A realistic 0.02 makes CONTROL
+  itself breach, which is the correct verdict for that data and makes the demo show nothing. Put it
+  back before any real payment traffic.
+- **`min_runtime_hours: 0` and `allow_unknown_srm: true`** are demo settings. The second is not a
+  choice: `srm_p_value` is null on every experiment this Flagsmith instance returns, so the strict
+  setting would make the whole project DATA_UNTRUSTED.
+- **A failed first step of a rollout fails the proposal** (nothing changed); the monitor proposes
+  again and a new approval is needed. That is deliberate — a half-applied plan is never silently
+  continued.
+- **The flag the live demo used is gone**, deleted at I10. Reproducing the live path end to end
+  needs a new experiment created in the Flagsmith UI on a fresh `guardian_demo_*` flag, with a
+  `primary_metric_map` entry, or it can never reach WINNER. See `docs/RUNBOOK.md`.
+- **One environment, one project.** Everything is scoped to Development 119158 of project 55611.
