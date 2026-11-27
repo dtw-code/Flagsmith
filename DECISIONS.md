@@ -1164,3 +1164,8 @@ a login config with a missing secret fails closed before anything listens. Needs
 `GITHUB_OAUTH_CLIENT_SECRET`, `GUARDIAN_SESSION_SECRET` (>= 32 chars) in `.env` or the environment, and the callback URL
 `<base-url>/auth/callback` registered on the OAuth app. Scope `repo` is needed to read permissions on a private repo.
 **Not verified against github.com**: tests use a fake API; the real round trip needs an OAuth app and a person's browser.
+
+`D-J-12` **"Retry cleanup" button** on a `CLEANUP_FAILED` proposal (`POST /proposals/<id>/retry-cleanup`, behind `_guard`).
+It makes the one transition the cleanup graph already makes on its own retry (`CLEANUP_FAILED -> CLEANUP_OFFERED`), as a named
+human and audited; the runner then drives the unchanged graph, which asks A2 and A3 again. `NEXT_STEP` is unchanged, so a
+failed cleanup is still never retried automatically. Any other state answers 409 and changes nothing.

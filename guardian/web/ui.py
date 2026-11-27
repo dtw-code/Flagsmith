@@ -395,6 +395,27 @@ def build_ui(ui: Ui):
         audit.append(c, "KILL_SWITCH_ON" if on else "KILL_SWITCH_OFF", "human:" + who, payload={"file": str(ui.kill_switch)})
         return RedirectResponse("/", status_code=303)
 
+    async def retry_cleanup(request):
+        """A failed code cleanup is retryable by design (`D-I9-09`), but never automatically: a person asks for it here.
+
+        It makes exactly the transition the cleanup graph itself makes on a retry (CLEANUP_FAILED -> CLEANUP_OFFERED), as
+        a named human and audited. The runner then resumes the cleanup graph, which still asks A2 and A3 as usual.
+        """
+        g = await _guard(request)
+        if isinstance(g, Response):
+            return g
+        _form, who = g
+        pid = request.path_params["pid"]
+        c = ui.conn()
+        try:
+            db.transition(c, pid, "CLEANUP_OFFERED", actor="human:" + who, node="retry_cleanup", payload={"retry": True, "requested_by": who})
+        except (db.InvalidTransition, db.StoreError):
+            row = db.get_proposal(c, pid)
+            return Response(f"cannot retry: proposal is {row['status'] if row else 'unknown'}, not CLEANUP_FAILED", status_code=409)
+        if ui.wake:
+            ui.wake.set()
+        return RedirectResponse("/proposals", status_code=303)
+
     async def exp_list(request):
         c = ui.conn()
         rows = experiments(c)
@@ -449,6 +470,14 @@ def build_ui(ui: Ui):
                 extra = f" <a href='{_esc(pr['pr_url'])}' target=_blank rel=noopener>open on GitHub</a>" if pr and pr["pr_url"] and str(pr["pr_url"]).startswith("https://") else ""
             if ask and ask["status"] == "open":
                 extra += f" <a class=btn href='/asks/{ask['id']}'>answer</a>"
+            if p["status"] == "CLEANUP_FAILED":
+                why = c.execute("SELECT payload_json FROM audit_events WHERE proposal_id=? AND event_type='NOTICE' ORDER BY event_id DESC LIMIT 1",
+                                (p["proposal_id"],)).fetchone()
+                reason = (json.loads(why["payload_json"]).get("title") if why else None) or "the cleanup stopped"
+                extra += (f"<div class=warnbox>{_esc(reason)}. Fix the cause (for the target repository: a committed cleanup.yaml with a test command), then retry. "
+                          f"Nothing is retried automatically.</div>"
+                          f"<form method=post action='/proposals/{_esc(p['proposal_id'])}/retry-cleanup'>"
+                          f"<input type=hidden name=csrf_token value='{_esc(ui.csrf)}'><button class=sec type=submit>Retry cleanup</button></form>")
             if p["status"] == "APPROVED" and (runner_loop.get_status(c).get("mode") or ui.mode) == "dry_run":
                 wait = "nothing: dry run records the preview and writes nothing"
             out.append(f"<div class=card><div class=row><strong>{_esc(p['feature_name'])}</strong> {_pill(p['verdict'])} {_pill(p['status'])} "
@@ -546,5 +575,5 @@ def build_ui(ui: Ui):
         Route("/login", login), Route("/auth/start", auth_start), Route("/auth/callback", auth_callback),
         Route("/logout", logout, methods=["POST"]),
         Route("/", home), Route("/asks/{ask_id:int}", ask_page), Route("/asks/{ask_id:int}/answer", ask_answer, methods=["POST"]),
-        Route("/killswitch/{state}", kill, methods=["POST"]), Route("/experiments", exp_list), Route("/experiments/{eid:int}", exp_detail),
+        Route("/killswitch/{state}", kill, methods=["POST"]), Route("/proposals/{pid}/retry-cleanup", retry_cleanup, methods=["POST"]), Route("/experiments", exp_list), Route("/experiments/{eid:int}", exp_detail),
         Route("/proposals", prop_list), Route("/trace", trace), Route("/api/version", version)])

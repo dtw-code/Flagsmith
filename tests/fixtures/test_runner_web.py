@@ -205,3 +205,29 @@ def test_trace_is_newest_first_and_dates_are_readable(w):
     assert re.search(r"\d{2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}:\d{2} \(UTC", exp)   # e.g. 27 Nov 2026, 19:35:09 (UTC+05:30)
     detail = w.client.get("/experiments/9001").text
     assert "evaluated <time" in detail and "results as of <time" in detail
+
+
+def test_retry_cleanup_button_only_for_a_failed_cleanup_and_audited(w):
+    w.tick()
+    pid = w.pid()
+    w.post(w.ask("A1", pid), decision="approve", typed_phrase="END 9001")
+    w.tick()
+    assert w.status(pid) == "CLEANUP_OFFERED"
+    url = f"/proposals/{pid}/retry-cleanup"
+    assert "Retry cleanup" not in w.client.get("/proposals").text
+    assert w.client.post(url, data={"csrf_token": w.ui.csrf}).status_code == 409           # not failed: refused, nothing changes
+    assert w.status(pid) == "CLEANUP_OFFERED"
+    db.transition(w.conn, pid, "CLEANUP_FAILED", actor="system", node="baseline")           # e.g. no_test_command
+    w.runner.asks.withdraw_orphans()
+    w.tick()
+    assert w.status(pid) == "CLEANUP_FAILED"                                                # the runner never retries on its own
+    page = w.client.get("/proposals").text
+    assert "Retry cleanup" in page and "Nothing is retried automatically" in page
+    assert w.client.post(url, data={}).status_code == 403                                   # no CSRF token
+    r = w.client.post(url, data={"csrf_token": w.ui.csrf}, follow_redirects=False)
+    assert r.status_code == 303 and w.status(pid) == "CLEANUP_OFFERED"
+    ev = [e for e in audit.show(w.conn, pid) if e["type"] == "STATE_CLEANUP_OFFERED" and e["actor"] == "human:local-operator"]
+    assert len(ev) == 1
+    w.tick()                                                                                # the cleanup graph resumes and asks again
+    assert w.ask("A2", pid) is not None or w.ask("A3", pid) is not None
+    assert w.client.post(url, data={"csrf_token": w.ui.csrf}).status_code == 409           # a second click does nothing
