@@ -22,7 +22,7 @@ from ..runner.asks import AskRefused, AskStore, ack_required, current_approver
 from ..runner.nextstep import NEXT_STEP, TERMINAL, WAITING_FOR
 from ..store import audit, db
 from . import auth as authmod
-from .channel import DIFF_LINES, FOOTER, STYLE, _diff_html, _esc
+from .channel import DIFF_LINES, FOOTER, _diff_html, _esc
 
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]", "::1", "testserver")
 MAIN_PATH = [("PENDING_APPROVAL", "A1 ask"), ("APPROVED", "approved"), ("SHIFTING", "applying"), ("VERIFIED", "verified"),
@@ -36,20 +36,150 @@ MONITOR_NODES = {"init_run", "bootstrap_clients", "discover_experiments", "selec
                  "notify_only", "record_no_decision", "wrap_up_cycle", "wait_and_loop"}
 MONITOR_EVENTS = {"EVALUATED", "PROPOSAL_CREATED", "CYCLE_DONE", "INBOX_ENTRY", "NOTIFIED", "FETCH_FAILED", "SKIPPED_COMPLETED",
                   "VERDICT_CHANGED_WHILE_ACTIVE", "RUN_STARTED"}
-EXTRA_CSS = """
-.banner{padding:8px 16px;font-weight:700;letter-spacing:.04em;text-align:center}.dry{background:#1b5e8a;color:#fff}
-.live{background:#b00020;color:#fff}.red{background:#b00020;color:#fff;padding:10px 16px;margin-bottom:12px;border-radius:6px}
-nav{display:flex;gap:16px;flex-wrap:wrap;margin:0 0 20px;padding-bottom:10px;border-bottom:1px solid var(--line)}
-nav a{color:var(--fg);text-decoration:none;font-weight:600}nav a.on{border-bottom:2px solid var(--fg)}
-table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
-th{color:var(--mut);font-weight:600}.mut{color:var(--mut)}.pill{display:inline-block;padding:1px 8px;border-radius:10px;border:1px solid var(--line);font-size:12px}
-.pill.bad{border-color:var(--warn);color:var(--warn)}.pill.good{border-color:var(--ok);color:var(--ok)}
-.strip{display:flex;gap:4px;flex-wrap:wrap}.strip span{font-size:11px;padding:2px 6px;border:1px solid var(--line);border-radius:4px;color:var(--mut)}
-.strip span.here{background:var(--fg);color:var(--bg);border-color:var(--fg)}main{max-width:1100px}
-a{color:inherit}.btn{display:inline-block;padding:8px 14px;border:1px solid var(--line);border-radius:6px;text-decoration:none;font-weight:600;background:var(--card)}
-.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}button.rej{background:var(--bg);color:var(--warn);border-color:var(--warn)}
-button.sec{background:var(--bg);color:var(--fg)}.warnbox{border:1px solid var(--warn);color:var(--warn);padding:10px;border-radius:6px;margin:10px 0}
+CSS = """
+:root{color-scheme:light;--bg:#f5f6f8;--surface:#fff;--surface2:#f0f2f5;--fg:#161a20;--mut:#5f6878;--line:#e3e6eb;--line2:#d2d6dd;
+--accent:#3451d1;--accent-fg:#fff;--accent-bg:#eaeefc;--ok:#18794e;--ok-bg:#e4f4eb;--warn:#9a4d00;--warn-bg:#fff1dd;--bad:#c4282f;--bad-bg:#fdeceb;
+--info:#1d5c96;--info-bg:#e6f0fa;--on-solid:#fff;--shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.07);--r:10px;
+--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0e1014;--surface:#161920;--surface2:#1d212a;--fg:#e7e9ee;--mut:#98a1b0;--line:#272c36;--line2:#363c48;
+--accent:#8197ff;--accent-fg:#0e1014;--accent-bg:rgba(129,151,255,.14);--ok:#4ccb8f;--ok-bg:rgba(76,203,143,.13);--warn:#f2a640;--warn-bg:rgba(242,166,64,.13);
+--bad:#ff7070;--bad-bg:rgba(255,112,112,.13);--info:#6db3ff;--info-bg:rgba(109,179,255,.13);--on-solid:#0e1014;--shadow:0 1px 2px rgba(0,0,0,.45)}}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14.5px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+main{max-width:1120px;margin:0 auto;padding:28px 20px 64px}
+h1{font-size:22px;line-height:1.3;margin:0;letter-spacing:-.01em}h2{font-size:15px;margin:0}h3{font-size:15.5px;margin:0;line-height:1.35}
+p{margin:8px 0}.mut{color:var(--mut)}.sub{color:var(--mut);font-size:13px;margin:6px 0 0}
+code{font:12.5px var(--mono);background:var(--surface2);border:1px solid var(--line);border-radius:5px;padding:1px 6px;overflow-wrap:anywhere}
+ul,ol{margin:8px 0;padding-left:20px}li{margin:3px 0}
+/* mode bar + top bar */
+.banner{display:inline-flex;align-items:center;gap:7px;padding:2px 10px;border-radius:999px;font-size:11.5px;font-weight:700;letter-spacing:.05em;white-space:nowrap}
+.banner .long{font-weight:500;letter-spacing:0;text-transform:none}
+.banner::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.dry{background:var(--info-bg);color:var(--info)}.live{background:var(--bad-bg);color:var(--bad)}.live::before{animation:pulse 1.6s ease-in-out infinite}
+@media(max-width:1000px){.banner .long{display:none}}
+@keyframes pulse{50%{opacity:.25}}@media(prefers-reduced-motion:reduce){.live::before{animation:none}}
+.top{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--surface) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.bar{max-width:1120px;margin:0 auto;padding:0 20px;display:flex;align-items:center;gap:24px;min-height:56px}
+.brand{display:flex;align-items:center;gap:9px;color:var(--fg);font-weight:700;font-size:15px;white-space:nowrap}.brand:hover{text-decoration:none}
+.brand svg{color:var(--accent)}
+nav{display:flex;gap:2px;align-self:stretch;overflow-x:auto;scrollbar-width:none}nav::-webkit-scrollbar{display:none}
+nav a{display:flex;align-items:center;gap:7px;padding:0 12px;color:var(--mut);font-weight:600;font-size:14px;border-bottom:2px solid transparent;white-space:nowrap}
+nav a:hover{color:var(--fg);text-decoration:none}nav a.on{color:var(--fg);border-bottom-color:var(--accent)}
+.count{min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:var(--bad);color:#fff;font-size:11.5px;display:inline-flex;align-items:center;justify-content:center}
+.who{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:13px;white-space:nowrap}
+.avatar{width:26px;height:26px;border-radius:50%;background:var(--accent-bg);color:var(--accent);display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:12px}
+/* alerts */
+.red{display:flex;gap:10px;align-items:flex-start;background:var(--bad-bg);color:var(--bad);border:1px solid color-mix(in srgb,var(--bad) 35%,transparent);padding:12px 14px;margin-bottom:14px;border-radius:var(--r)}
+.red strong{color:var(--bad)}
+.warnbox{background:var(--warn-bg);border:1px solid color-mix(in srgb,var(--warn) 35%,transparent);color:var(--warn);padding:12px 14px;border-radius:8px;margin:12px 0}
+.flash{background:var(--ok-bg);border:1px solid color-mix(in srgb,var(--ok) 35%,transparent);color:var(--ok);padding:12px 14px;border-radius:var(--r);margin-bottom:16px;font-weight:600}
+.callout{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:8px;margin:14px 0 0;font-size:13.5px}
+.callout.danger{background:var(--bad-bg)}.callout.calm{background:var(--surface2)}
+.irr{color:var(--bad);font-weight:600}.rev{color:var(--mut)}
+/* surfaces */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:18px 20px;margin-bottom:16px;box-shadow:var(--shadow)}
+.card.flush{padding:0;overflow:hidden}.card-title{display:flex;align-items:center;gap:10px;font-weight:700;margin:0 0 10px}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin:0 0 22px}
+.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:30px 0 12px}
+.section-head h2{font-size:13px;text-transform:uppercase;letter-spacing:.07em;color:var(--mut)}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}.grid2 .card{margin:0}
+.back{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--mut);margin-bottom:14px}.back:hover{color:var(--fg)}
+.empty{text-align:center;padding:36px 20px}.empty .ico{width:44px;height:44px;border-radius:50%;background:var(--ok-bg);color:var(--ok);display:inline-flex;align-items:center;justify-content:center;margin-bottom:10px}
+/* pills + chips */
+.pill{display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border-radius:999px;background:var(--surface2);border:1px solid var(--line);color:var(--mut);font-size:11.5px;font-weight:600;letter-spacing:.02em;white-space:nowrap;line-height:1.7}
+.pill.good{background:var(--ok-bg);border-color:transparent;color:var(--ok)}.pill.bad{background:var(--bad-bg);border-color:transparent;color:var(--bad)}
+.pill.warn{background:var(--warn-bg);border-color:transparent;color:var(--warn)}.pill.info{background:var(--info-bg);border-color:transparent;color:var(--info)}
+.pill.accent{background:var(--accent-bg);border-color:transparent;color:var(--accent)}.pill.dot::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.tags{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+/* ask cards */
+.asks{display:grid;gap:12px}
+.ask{position:relative;display:flex;align-items:center;gap:20px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px 20px 16px 24px;box-shadow:var(--shadow);overflow:hidden;transition:border-color .15s,box-shadow .15s}
+.ask:hover{border-color:var(--line2);box-shadow:0 4px 14px rgba(16,24,40,.08)}
+.ask::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--ok)}.ask.k-rollback::before{background:var(--bad)}
+.ask-main{flex:1;min-width:0}.ask h3{margin:8px 0 4px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ask .meta{margin:0;font-size:13px;color:var(--mut)}.ask .btn{flex:none}
+.new{color:var(--accent);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.07em}
+/* key/value + stats */
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:4px 0 12px;font-size:13.5px}.kv dt{color:var(--mut)}.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:4px 0 14px}
+.stat{background:var(--surface2);border-radius:8px;padding:10px 12px}.stat .k{font-size:11.5px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px}
+.stat .v{font-weight:600;font-size:14px}
+/* plan steps */
+.steps{list-style:none;padding:0;margin:4px 0 0;counter-reset:s}
+.steps li{counter-increment:s;display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}.steps li:first-child{border-top:0}
+.steps li::before{content:counter(s);flex:none;width:24px;height:24px;border-radius:50%;background:var(--surface2);border:1px solid var(--line);font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.steps .txt{flex:1}.steps .tags{margin-top:6px}
+/* stepper */
+.strip{display:flex;flex-wrap:wrap;gap:4px 0;margin:12px 0 4px}
+.strip span{position:relative;font-size:11.5px;padding:3px 10px;margin-right:14px;border-radius:999px;border:1px solid var(--line);color:var(--mut);background:var(--surface);white-space:nowrap}
+.strip span:not(:last-child)::after{content:"";position:absolute;right:-15px;top:50%;width:14px;height:1px;background:var(--line2)}
+.strip span.done{color:var(--ok);border-color:transparent;background:var(--ok-bg)}.strip span.done::before{content:"\\2713  "}
+.strip span.here{background:var(--accent);color:var(--accent-fg);border-color:var(--accent);font-weight:700}
+.strip span.here.off{background:var(--surface2);color:var(--fg);border-color:var(--line2)}
+.card.needs{border-left:4px solid var(--warn)}.prop-head{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}.prop-head .tags{margin-left:auto}
+.prop-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0 0;padding-top:12px;border-top:1px solid var(--line);font-size:13.5px}
+.prop-foot .grow{flex:1;min-width:200px}
+/* tables */
+.tablewrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:9px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+th{position:sticky;top:0;background:var(--surface2);color:var(--mut);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap}
+tr:last-child td{border-bottom:0}tbody tr:hover td,table tr:hover td{background:color-mix(in srgb,var(--surface2) 60%,transparent)}
+td.nw{white-space:nowrap}td.mono,.mono{font-family:var(--mono);font-size:12px}td.when .mut{display:block;font-size:12px}
+.ev{font-weight:600}.evd{color:var(--mut);overflow-wrap:anywhere}
+.act{display:inline-block;padding:0 7px;border-radius:5px;font-size:11.5px;font-weight:600;background:var(--surface2);color:var(--mut);white-space:nowrap}
+.act.human{background:var(--accent-bg);color:var(--accent)}.act.runner{background:var(--info-bg);color:var(--info)}.act.gateway{background:var(--warn-bg);color:var(--warn)}
+.act.monitor{background:var(--ok-bg);color:var(--ok)}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line)}
+.toolbar input[type=text]{width:220px}.toolbar select{width:160px}
+/* forms */
+label{display:block;margin:14px 0 6px;font-weight:600;font-size:13px}
+input,select,textarea{width:100%;padding:9px 11px;background:var(--surface);color:var(--fg);border:1px solid var(--line2);border-radius:8px;font:inherit}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+input[type=checkbox]{width:auto;accent-color:var(--accent)}
+.check{display:flex;gap:8px;align-items:center;font-weight:400;margin:0}
+button,.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:9px 16px;border:1px solid var(--accent);border-radius:8px;background:var(--accent);color:var(--accent-fg);font:inherit;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;white-space:nowrap;transition:filter .15s,background .15s}
+button:hover,.btn:hover{filter:brightness(1.08);text-decoration:none}
+button.sec,.btn.sec{background:var(--surface);color:var(--fg);border-color:var(--line2)}button.sec:hover,.btn.sec:hover{background:var(--surface2);filter:none}
+button.rej{background:var(--surface);color:var(--bad);border-color:color-mix(in srgb,var(--bad) 55%,transparent)}button.rej:hover{background:var(--bad-bg);filter:none}
+button.danger{background:var(--bad);border-color:var(--bad);color:var(--on-solid)}
+button.approve{background:var(--ok);border-color:var(--ok);color:var(--on-solid)}
+.btn.sm,button.sm{padding:5px 11px;font-size:13px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.actions{margin-top:18px}
+.foot{color:var(--mut);font-size:12px;margin-top:12px}.foot.err,.err{color:var(--bad)}
+/* diff + json */
+pre{overflow-x:auto;background:var(--surface2);border:1px solid var(--line);border-radius:8px;padding:12px;font:12px/1.5 var(--mono);margin:8px 0 0}
+pre span{display:block;white-space:pre}.add{color:var(--ok);background:var(--ok-bg)}.del{color:var(--bad);background:var(--bad-bg)}.ctx{color:var(--mut)}
+details summary{cursor:pointer;font-weight:700;list-style:none;display:flex;align-items:center;gap:8px}details summary::-webkit-details-marker{display:none}
+details summary::before{content:"\\25B8";color:var(--mut);transition:transform .15s}details[open] summary::before{transform:rotate(90deg)}
+/* login */
+.login{max-width:420px;margin:8vh auto 0;text-align:center}.login .card{padding:28px}.login .brandmark{color:var(--accent);margin-bottom:10px}
+@media(max-width:720px){main{padding:20px 16px 48px}.bar{padding:0 16px;gap:12px;flex-wrap:wrap;min-height:0;padding-top:10px}
+nav{order:3;width:100%;margin:0 -12px}nav a{padding:10px 12px}.who .name{display:none}
+.ask{flex-direction:column;align-items:stretch;gap:12px}.ask .btn{width:100%}h1{font-size:20px}
+.toolbar input[type=text],.toolbar select{width:100%}.kv{grid-template-columns:1fr}.kv dt{margin-top:6px}}
 """
+ICON_SHIELD = ("<svg width=22 height=22 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round aria-hidden=true>"
+               "<path d='M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z'/><path d='M8.5 12l2.5 2.5 4.5-5'/></svg>")
+ICON_ALERT = ("<svg width=18 height=18 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round aria-hidden=true style='flex:none;margin-top:2px'>"
+              "<path d='M12 9v4M12 17h.01'/><path d='M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z'/></svg>")
+ICON_CHECK = ("<svg width=22 height=22 viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2.5 stroke-linecap=round stroke-linejoin=round aria-hidden=true>"
+              "<path d='M5 12.5l4.5 4.5L19 7.5'/></svg>")
+BAD_VERDICTS = ("HARMFUL_VARIANT", "SEVERE_HARM", "SYSTEMIC_FAILURE")
+ASK_STATES = ("PENDING_APPROVAL", "CLEANUP_OFFERED", "PR_PENDING_APPROVAL", "PR_MERGED")
+
+
+def verdict_kind(v: str | None) -> str:
+    v = v or ""
+    return "bad" if v in BAD_VERDICTS else "good" if v.startswith("WINNER") else "warn" if v == "DATA_UNTRUSTED" else ""
+
+
+def status_kind(s: str | None) -> str:
+    s = s or ""
+    return ("warn" if s in ASK_STATES else "bad" if s.endswith("FAILED") else "good" if s in ("FLAG_DELETED", "VERIFIED")
+            else "" if s in TERMINAL else "info")
 POLL_JS = """(function(){var v=null;function dirty(){var a=document.activeElement;if(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName))return true;
 var f=document.querySelectorAll('form[data-ask] input[type=text],form[data-ask] textarea');for(var i=0;i<f.length;i++){if(f[i].value)return true}return false}
 function tick(){fetch('/api/version',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
@@ -119,30 +249,48 @@ class Ui:
 def layout(ui: Ui, conn, title: str, body: str, active: str, *, poll: bool = True) -> str:
     st = runner_loop.get_status(conn)
     live = (st.get("mode") or ui.mode) == "live"
-    banner = ('<div class="banner live">LIVE &mdash; approvals write to the real service</div>' if live
-              else '<div class="banner dry">DRY RUN &mdash; nothing can be written</div>')
+    banner = ('<span class="banner live" title="LIVE: approvals write to the real service">LIVE<span class=long> &mdash; approvals write to the real service</span></span>'
+              if live else '<span class="banner dry" title="DRY RUN: nothing can be written">DRY RUN<span class=long> &mdash; nothing can be written</span></span>')
     notes = ""
     if ui.preflight is not None and not ui.preflight.ok:
-        notes += '<div class="red"><strong>Not running.</strong> ' + "; ".join(_esc(c.detail) for c in ui.preflight.failures) + "</div>"
+        notes += f'<div class="red">{ICON_ALERT}<div><strong>Not running.</strong> ' + "; ".join(_esc(c.detail) for c in ui.preflight.failures) + "</div></div>"
     if st.get("state") == "blocked":
-        notes += '<div class="red"><strong>Runner blocked:</strong> ' + _esc(st.get("message")) + "</div>"
+        notes += f'<div class="red">{ICON_ALERT}<div><strong>Runner blocked:</strong> ' + _esc(st.get("message")) + "</div></div>"
     if ui.kill_switch.exists():
-        notes += '<div class="red"><strong>Kill switch is ON.</strong> The gateway refuses every write and the runner drives nothing.</div>'
-    nav = "".join(f'<a href="{h}" class="{"on" if k == active else ""}">{t}</a>' for k, h, t in
-                  (("home", "/", "Home"), ("exp", "/experiments", "Experiments"), ("prop", "/proposals", "Proposals"),
-                   ("trace", "/trace", "Trace")))
+        notes += (f'<div class="red">{ICON_ALERT}<div><strong>Kill switch is ON.</strong> The gateway refuses every write and the runner '
+                  'drives nothing.</div></div>')
     who = _USER.get()
+    signed_out = ui.auth is not None and not who          # the login pages: no navigation into a site you cannot reach yet
+    nav, right = "", ""
+    if not signed_out:
+        try:
+            waiting = len(AskStore(conn).open_asks())
+        except Exception:                                  # a badge is never worth a broken page
+            waiting = 0
+        badge = {"home": f" <span class=count title='{waiting} waiting for you'>{waiting}</span>" if waiting else ""}
+        nav = "<nav aria-label=Main>" + "".join(
+            f'<a href="{h}" class="{"on" if k == active else ""}"' + (' aria-current=page' if k == active else "") + f'>{t}{badge.get(k, "")}</a>'
+            for k, h, t in (("home", "/", "Home"), ("exp", "/experiments", "Experiments"), ("prop", "/proposals", "Proposals"),
+                            ("trace", "/trace", "Trace"))) + "</nav>"
     if ui.auth is not None and who:
-        nav += (f"<span class=mut style='margin-left:auto'>signed in as <strong>{_esc(who)}</strong></span>"
-                f"<form method=post action=/logout style='margin:0'><input type=hidden name=csrf_token value='{_esc(ui.csrf)}'>"
-                "<button class=sec type=submit style='margin:0;padding:2px 10px'>Log out</button></form>")
+        right = (f"<span class=avatar aria-hidden=true>{_esc(who[:1].upper())}</span>"
+                 f"<span class='mut name'>signed in as <strong style='color:var(--fg)'>{_esc(who)}</strong></span>"
+                 f"<form method=post action=/logout style='margin:0'><input type=hidden name=csrf_token value='{_esc(ui.csrf)}'>"
+                 "<button class='sec sm' type=submit>Log out</button></form>")
+    top = (f"<header class=top><div class=bar><a class=brand href=/>{ICON_SHIELD}<span>Experiment Guardian</span></a>{nav}"
+           f"<div class=who>{banner}{right}</div></div></header>")
     return ("<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-            f"<title>{_esc(title)} - Experiment Guardian</title><style>{STYLE}{EXTRA_CSS}</style></head><body>{banner}<main>"
-            f"<nav>{nav}</nav>{notes}{body}</main>" + (f"<script>{POLL_JS}</script>" if poll else "") + "</body></html>")
+            f"<title>{_esc(title)} - Experiment Guardian</title><style>{CSS}</style></head><body>{top}<main>"
+            f"{notes}{body}</main>" + (f"<script>{POLL_JS}</script>" if poll else "") + "</body></html>")
 
 
 def _pill(text: str, kind: str = "") -> str:
     return f'<span class="pill {kind}">{_esc(text)}</span>'
+
+
+def _fresh(iso, minutes: int = 10) -> bool:
+    d = _parse(iso)
+    return d is not None and (time.time() - d.timestamp()) < minutes * 60
 
 
 def notices_line(st: dict) -> str:
@@ -170,11 +318,15 @@ def notices_line(st: dict) -> str:
 
 def ask_summary(a) -> str:
     req = json.loads(a["payload_json"])
-    return (f'<div class=card><div class=row><strong>{_esc(req["headline"])}</strong> <code>{_esc(req["feature_name"])}</code> {_pill(a["gate"] + " " + a["kind"])}'
-            f' <span class=mut>waiting {_ago(a["created_at"])[:-4] or "0s"}</span></div>'
-            f'<p class=mut>{_esc(req["mode"])} &middot; experiment {_esc(req["experiment_id"])} &middot; proposal {_esc(a["proposal_id"])}</p>'
+    kind = a["kind"]
+    new = "<span class=new>&bull; new</span>" if _fresh(a["created_at"]) else ""
+    return (f'<article class="ask k-{_esc(kind)}"><div class=ask-main>'
+            f'<div class=tags>{_pill("Gate " + a["gate"], "accent")}{_pill(kind, "bad" if kind == "rollback" else "good")}'
+            f'<span class=mut style="font-size:12.5px">waiting {_ago(a["created_at"])[:-4] or "0s"}</span>{new}</div>'
+            f'<h3>{_esc(req["headline"])} <code>{_esc(req["feature_name"])}</code></h3>'
+            f'<p class=meta>{_esc(req["mode"])} &middot; experiment {_esc(req["experiment_id"])} &middot; proposal <span class=mono>{_esc(a["proposal_id"])}</span></p>'
             + (f'<p class="foot err">{_esc(a["note"])}</p>' if a["note"] else "")
-            + f'<a class=btn href="/asks/{a["id"]}">Review and decide</a></div>')
+            + f'</div><a class=btn href="/asks/{a["id"]}">Review and decide &rarr;</a></article>')
 
 
 def ask_card(ui: Ui, a, error: str = "", flash: str = "") -> str:
@@ -182,26 +334,35 @@ def ask_card(ui: Ui, a, error: str = "", flash: str = "") -> str:
     gate = req["gate"]
     steps = []
     for s in req["steps"]:
-        tag = '<span class=mut>reversible</span>' if s["reversible"] else '<span class=irr>IRREVERSIBLE</span>'
-        sim = " <em>simulated (dummy experiment, no Flagsmith call)</em>" if s.get("simulated") else ""
-        steps.append(f"<li>{_esc(s['text'])} &mdash; {tag}{sim}</li>")
+        tag = _pill("reversible") if s["reversible"] else '<span class="pill bad irr">IRREVERSIBLE</span>'
+        sim = (" " + _pill("simulated", "info") + " <em class=mut style='font-size:12.5px'>simulated (dummy experiment, no Flagsmith call)</em>"
+               if s.get("simulated") else "")
+        steps.append(f"<li><div class=txt>{_esc(s['text'])}<div class=tags>{tag}{sim}</div></div></li>")
     ev = "".join(f"<li>{_esc(x)}</li>" for x in req["evidence_lines"] if str(x).strip())
     status = ""
     if a["status"] == "answered":
         d = json.loads(a["answer_json"])
-        status = f'<div class="card">Answered: <strong>{_esc(d["decision"])}</strong> by {_esc(a["answered_by"])} {_ago(a["answered_at"])}. The runner takes it from here.</div>'
+        status = (f'<div class="card" style="border-left:4px solid var(--ok)">Answered: <strong>{_esc(d["decision"])}</strong> by {_esc(a["answered_by"])} '
+                  f'{_ago(a["answered_at"])}. The runner takes it from here.</div>')
     elif a["status"] == "withdrawn":
         status = f'<div class="warnbox">This question was withdrawn: {_esc(a["note"])}. A new one appears on the home page if it still applies.</div>'
-    head = (f"<h1>{_esc(req['headline'])}</h1><p class=sub>Gate {_esc(gate)} &middot; {_esc(a['kind'])} &middot; priority {_esc(req['priority'])} "
-            f"&middot; proposal {_esc(a['proposal_id'])} &middot; mode {_esc(req['mode'])}</p>")
-    irr = f'<p class=irr>{_esc(IRREVERSIBLE.get(gate, ""))}</p>' if gate != "A2" else f'<p class=mut>{_esc(IRREVERSIBLE["A2"])}</p>'
-    what = (f"<div class=card>Experiment {_esc(req['experiment_id'])} ({_esc(req['experiment_name'])}), feature {_esc(req['feature_name'])}, "
-            f"environment {_esc(req['environment_id'])}<ul>{ev}</ul>{irr}</div>")
-    plan = f"<div class=card><strong>Plan &mdash; exactly what runs once you approve</strong><ol>{''.join(steps)}</ol></div>"
+    kind = a["kind"]
+    head = (f"<a class=back href=/>&larr; All waiting decisions</a><div class=page-head><div>"
+            f"<div class=tags style='margin-bottom:10px'>{_pill('Gate ' + gate, 'accent')}{_pill(kind, 'bad' if kind == 'rollback' else 'good')}"
+            f"{_pill('priority ' + str(req['priority']))}{_pill('mode ' + str(req['mode']), 'bad' if req['mode'] == 'live' else 'info')}</div>"
+            f"<h1>{_esc(req['headline'])}</h1><p class=sub>Gate {_esc(gate)} &middot; {_esc(kind)} &middot; proposal "
+            f"<span class=mono>{_esc(a['proposal_id'])}</span></p></div></div>")
+    irr = (f'<div class="callout danger">{ICON_ALERT}<p class=irr style="margin:0">{_esc(IRREVERSIBLE.get(gate, ""))}</p></div>' if gate != "A2"
+           else f'<div class="callout calm"><p class=mut style="margin:0">{_esc(IRREVERSIBLE["A2"])}</p></div>')
+    what = (f"<div class=card><div class=card-title>Evidence</div><dl class=kv>"
+            f"<dt>Experiment</dt><dd>{_esc(req['experiment_id'])} ({_esc(req['experiment_name'])})</dd>"
+            f"<dt>Feature</dt><dd><code>{_esc(req['feature_name'])}</code></dd><dt>Environment</dt><dd>{_esc(req['environment_id'])}</dd></dl>"
+            f"<ul>{ev}</ul>{irr}</div>")
+    plan = f"<div class=card><div class=card-title>Plan &mdash; exactly what runs once you approve</div><ol class=steps>{''.join(steps)}</ol></div>"
     diff = ""
     if req.get("diff"):
         n = len(req["diff"].splitlines())
-        diff = ("<div class=card><strong>Diff &mdash; exactly what the pull request will contain</strong><pre>" + _diff_html(req["diff"])
+        diff = ("<div class=card><div class=card-title>Diff &mdash; exactly what the pull request will contain</div><pre>" + _diff_html(req["diff"])
                 + "</pre>" + (f"<p class=foot>First {DIFF_LINES} of {n} lines shown.</p>" if n > DIFF_LINES else "") + "</div>")
     note = f'<div class=warnbox>Your previous answer was not accepted: {_esc(a["note"])}</div>' if a["note"] and a["status"] == "open" else ""
     form = ""
@@ -217,26 +378,32 @@ def ask_card(ui: Ui, a, error: str = "", flash: str = "") -> str:
         ack = ""
         if ack_required(req):
             ack = ('<div class=warnbox><strong>Fewer tests pass after this change.</strong> Lost coverage, not a regression. '
-                   '<label style="display:flex;gap:8px;align-items:center;font-weight:400"><input style="width:auto" type=checkbox name=ack value=1> '
+                   '<label class=check style="margin-top:8px"><input type=checkbox name=ack value=1> '
                    "I have read this and approve anyway</label></div>")
-        form = (f"<div class=card><form method=post action=/asks/{a['id']}/answer data-ask=1>"
+        form = (f"<div class=card id=decide style='border-top:3px solid var(--accent)'><div class=card-title>Your decision</div>"
+                f"<form method=post action=/asks/{a['id']}/answer data-ask=1>"
                 f"<input type=hidden name=csrf_token value='{_esc(ui.csrf)}'>"
                 f"<input type=hidden name=proposal_id value='{_esc(a['proposal_id'])}'><input type=hidden name=gate value='{_esc(gate)}'>"
-                + (f"<p class='foot err'>{_esc(error)}</p>" if error else "") + choose + typed + ack
+                + (f"<div class=red>{ICON_ALERT}<p class='err' style='margin:0'>{_esc(error)}</p></div>" if error else "") + choose + typed + ack
                 + "<label for=cm>Comment (optional)</label><textarea id=cm name=comment rows=2></textarea>"
-                  "<div class=row><button type=submit name=decision value=approve>Approve</button>"
+                  "<div class='row actions'><button class=approve type=submit name=decision value=approve>Approve</button>"
                   "<button class=rej type=submit name=decision value=reject>Reject</button></div>"
                   f"<p class=foot>Answering as {_esc(current_approver())} &middot; plan {_esc(_short(a['plan_hash']))} &middot; "
                   f"evidence {_esc(_short(a['evidence_hash']))} &middot; {_esc(FOOTER.get(gate, ''))} "
                   "If the plan or the evidence changes, this approval is void and you are asked again.</p></form></div>")
-    return layout(ui, ui.conn(), req["headline"], (f'<div class="card">{_esc(flash)}</div>' if flash else "") + status + head + note + what + plan + diff + form, "home")
+    return layout(ui, ui.conn(), req["headline"], (f'<div class="flash">{_esc(flash)}</div>' if flash else "") + head + status + note + what + plan + diff + form, "home")
 
 
 def strip(status: str) -> str:
+    """The main path as a stepper: steps already passed are ticked, the current one is filled."""
     here = GROUP.get(status, status)
-    out = "".join(f'<span class="{"here" if k == here else ""}">{_esc(t)}</span>' for k, t in MAIN_PATH)
-    if status in TERMINAL and status != "FLAG_DELETED":
-        out += f'<span class="here">{_esc(status)}</span>'
+    keys = [k for k, _t in MAIN_PATH]
+    at = keys.index(here) if here in keys else -1
+    done_all = status == "FLAG_DELETED"
+    out = "".join(f'<span class="{"done" if i < at or done_all else "here" if i == at else ""}"'
+                  + (' aria-current=step' if i == at else "") + f'>{_esc(t)}</span>' for i, (k, t) in enumerate(MAIN_PATH))
+    if (status in TERMINAL and status != "FLAG_DELETED") or (at < 0 and status not in TERMINAL):
+        out += f'<span class="here off">{_esc(status)}</span>'
     return f'<div class=strip>{out}</div>'
 
 
@@ -289,14 +456,28 @@ def _t(iso) -> str:
 
 def trace_table(rows: list[dict]) -> str:
     if not rows:
-        return "<p class=mut>Nothing recorded yet.</p>"
+        return "<p class=mut style='padding:18px 20px;margin:0'>Nothing recorded yet.</p>"
+
+    def what(s: str) -> str:
+        head, _sp, rest = s.partition(" ")
+        return f"<span class=ev>{_esc(head)}</span>" + (f" <span class=evd>{_esc(rest)}</span>" if rest else "")
+
+    def outcome(o: str) -> str:
+        if not o:
+            return ""
+        bad = o.startswith("FAILED") or "RECONCILE" in o or o in ("reject", "HARMFUL_VARIANT", "SEVERE_HARM", "SYSTEMIC_FAILURE")
+        good = o in ("SUCCEEDED", "approve", "OK") or o.startswith("WINNER")
+        return _pill(o, "bad" if bad else "good" if good else "")
+
     body = "".join(
-        f"<tr><td style='white-space:nowrap'><time datetime='{_esc(r['ts'])}' title='{_esc(r['ts'])}'>{_esc(_t(r['ts']))}</time></td><td><a href='/trace?proposal={quote(str(r['proposal']))}'>{_esc(r['proposal'] or '')}</a></td>"
-        f"<td>{_esc(r['actor'])}</td><td>{_esc(r['what'])}</td><td>{_esc(r['step'])}</td>"
-        f"<td>{_pill(r['outcome'], 'bad' if r['outcome'].startswith('FAILED') or 'RECONCILE' in r['outcome'] else '') if r['outcome'] else ''}</td>"
-        f"<td class=mut>{_esc(r['sim'])}</td></tr>" for r in rows)
-    return ("<table><tr><th>when (newest first)</th><th>proposal</th><th>actor</th><th>what happened</th><th>step</th><th>outcome</th><th></th></tr>"
-            + body + "</table>")
+        f"<tr><td class=nw><time datetime='{_esc(r['ts'])}' title='{_esc(r['ts'])}'>{_esc(_t(r['ts']))}</time></td>"
+        f"<td class='mono nw'><a href='/trace?proposal={quote(str(r['proposal']))}'>{_esc(r['proposal'] or '')}</a></td>"
+        f"<td><span class='act {_esc(r['actor'].split(':')[0])}'>{_esc(r['actor'])}</span></td><td>{what(r['what'])}</td><td>{_esc(r['step'])}</td>"
+        f"<td>{outcome(r['outcome'])}</td>"
+        f"<td>{_pill('SIMULATED', 'info') if r['sim'] == 'SIMULATED' else _esc(r['sim']) and '<span class=mut>' + _esc(r['sim']) + '</span>'}</td></tr>"
+        for r in rows)
+    return ("<div class=tablewrap><table><tr><th>when (newest first)</th><th>proposal</th><th>actor</th><th>what happened</th><th>step</th><th>outcome</th><th></th></tr>"
+            + body + "</table></div>")
 
 
 def experiments(conn) -> list[dict]:
@@ -363,21 +544,34 @@ def build_ui(ui: Ui):
         c = ui.conn()
         asks = AskStore(c).open_asks()
         st = runner_loop.get_status(c)
-        runner = (f"<div class=card><strong>Runner</strong> {_pill(st.get('state', 'not started'), 'bad' if st.get('state') in ('blocked', 'killed') else 'good')}"
-                  f"<p class=mut>last cycle {_ago(st.get('last_cycle'))} &middot; cycles {st.get('cycles', 0)} &middot; polls every {st.get('poll_interval', '?')} s "
-                  f"&middot; last tick {_ago(st.get('last_tick'))}</p>"
+        state = st.get("state", "not started")
+        runner = (f"<div class=card><div class=card-title>Runner {_pill(state, 'bad dot' if state in ('blocked', 'killed') else 'good dot')}</div>"
+                  f"<div class=stats><div class=stat><div class=k>Last cycle</div><div class=v>{_esc(_ago(st.get('last_cycle')))}</div></div>"
+                  f"<div class=stat><div class=k>Cycles</div><div class=v>{_esc(st.get('cycles', 0))}</div></div>"
+                  f"<div class=stat><div class=k>Polls every</div><div class=v>{_esc(st.get('poll_interval', '?'))} s</div></div>"
+                  f"<div class=stat><div class=k>Last tick</div><div class=v>{_esc(_ago(st.get('last_tick')))}</div></div></div>"
                   + (f"<p class='foot err'>{_esc(st.get('last_error'))}</p>" if st.get("last_error") else "")
-                  + "".join(f"<p class='mut'>{_esc(e['at'][11:19])} {_esc(e['where'])}: {_esc(e['error'])}</p>" for e in (st.get("errors") or [])[-3:])
+                  + "".join(f"<p class='mut' style='font-size:12.5px'><span class=mono>{_esc(e['at'][11:19])}</span> {_esc(e['where'])}: {_esc(e['error'])}</p>"
+                            for e in (st.get("errors") or [])[-3:])
                   + notices_line(st) + "</div>")
         on = ui.kill_switch.exists()
-        kill = ("<div class=card><strong>Kill switch</strong> " + _pill("ON" if on else "off", "bad" if on else "good")
-                + f"<p class=mut>Creates or removes <code>{_esc(ui.kill_switch)}</code>, which the gateway already honours. Both are audited.</p>"
-                f"<form method=post action=/killswitch/{'off' if on else 'on'}><input type=hidden name=csrf_token value='{_esc(ui.csrf)}'>"
+        kill = (f"<div class=card{' style=border-color:var(--bad)' if on else ''}><div class=card-title>Kill switch "
+                + _pill("ON" if on else "off", "bad dot" if on else "good dot") + "</div>"
+                + f"<p class=mut style='font-size:13.5px'>Creates or removes <code>{_esc(ui.kill_switch)}</code>, which the gateway already honours. Both are audited.</p>"
+                f"<form method=post action=/killswitch/{'off' if on else 'on'} style='margin-top:14px'><input type=hidden name=csrf_token value='{_esc(ui.csrf)}'>"
                 f"<button class={'sec' if on else 'rej'} type=submit>{'Remove kill switch' if on else 'Turn kill switch ON'}</button></form></div>")
-        head = f"<h1>{len(asks)} waiting for you</h1>" if asks else "<h1>Nothing is waiting for you</h1>"
+        if asks:
+            head = (f"<div class=page-head><div><h1>{len(asks)} waiting for you</h1><p class=sub>Each one is a gate the runner will not pass "
+                    "without a person.</p></div></div>"
+                    "<section class=asks>" + "".join(ask_summary(a) for a in asks) + "</section>")
+        else:
+            head = (f"<div class='card empty'><div class=ico>{ICON_CHECK}</div><h1>Nothing is waiting for you</h1>"
+                    "<p class=sub>The runner keeps watching. A new question appears here, and this page refreshes on its own.</p></div>")
         recent = trace_table(trace_rows(c, limit=10))
-        return html(request, layout(ui, c, "Home", head + "".join(ask_summary(a) for a in asks) + runner + kill
-                                    + "<h2>Latest activity</h2>" + recent + '<p><a href="/trace">Full trace</a></p>', "home"))
+        return html(request, layout(ui, c, "Home", head
+                                    + "<div class=section-head><h2>System</h2></div><div class=grid2>" + runner + kill + "</div>"
+                                    + '<div class=section-head><h2>Latest activity</h2><a href="/trace">Full trace &rarr;</a></div>'
+                                    + "<div class='card flush'>" + recent + "</div>", "home"))
 
     async def ask_page(request):
         c = ui.conn()
@@ -444,13 +638,18 @@ def build_ui(ui: Ui):
         c = ui.conn()
         rows = experiments(c)
         body = "".join(
-            f"<tr><td><a href='/experiments/{r['id']}'>{r['id']}</a></td><td>{_esc(r['name'] or '')}</td><td>{_pill(r['verdict'], 'bad' if r['verdict'] in ('HARMFUL_VARIANT', 'SEVERE_HARM', 'SYSTEMIC_FAILURE') else 'good' if r['verdict'].startswith('WINNER') else '')}</td>"
-            f"<td>{'trusted' if r['trusted'] else _pill('untrusted: ' + ', '.join(x.get('code', '?') for x in r['reasons'][:3]), 'bad')}</td>"
-            f"<td>{_esc(r['primary'] or '')}</td><td>{when(r['as_of'])}</td>"
-            f"<td>{(_esc(r['proposal']['proposal_id']) + ' ' + _pill(r['proposal']['status'])) if r['proposal'] else ''}</td></tr>" for r in rows)
-        return html(request, layout(ui, c, "Experiments", "<h1>Experiments</h1>" + (
-            "<table><tr><th>id</th><th>name</th><th>verdict</th><th>data</th><th>primary metric</th><th>results as of</th><th>proposal</th></tr>" + body + "</table>"
-            if rows else "<p class=mut>No experiment evaluated yet. The runner evaluates on its first cycle.</p>"), "exp"))
+            f"<tr><td class='mono nw'><a href='/experiments/{r['id']}'>{r['id']}</a></td><td><a href='/experiments/{r['id']}' style='color:var(--fg);font-weight:600'>{_esc(r['name'] or '')}</a></td>"
+            f"<td>{_pill(r['verdict'], verdict_kind(r['verdict']))}</td>"
+            f"<td>{_pill('trusted', 'good dot') if r['trusted'] else _pill('untrusted: ' + ', '.join(x.get('code', '?') for x in r['reasons'][:3]), 'bad')}</td>"
+            f"<td>{_esc(r['primary'] or '')}</td><td class=when style='min-width:150px'>{when(r['as_of'])}</td>"
+            f"<td>{('<a class=mono href=/trace?proposal=' + quote(str(r['proposal']['proposal_id'])) + '>' + _esc(r['proposal']['proposal_id']) + '</a><br>' + _pill(r['proposal']['status'], status_kind(r['proposal']['status']))) if r['proposal'] else '<span class=mut>&mdash;</span>'}</td></tr>"
+            for r in rows)
+        head = (f"<div class=page-head><div><h1>Experiments</h1><p class=sub>The latest evaluation of each experiment the runner watches"
+                f"{' &middot; ' + str(len(rows)) + ' total' if rows else ''}.</p></div></div>")
+        return html(request, layout(ui, c, "Experiments", head + (
+            "<div class='card flush'><div class=tablewrap><table><tr><th>id</th><th>name</th><th>verdict</th><th>data</th><th>primary metric</th>"
+            "<th>results as of</th><th>proposal</th></tr>" + body + "</table></div></div>"
+            if rows else "<div class='card empty'><p class=mut>No experiment evaluated yet. The runner evaluates on its first cycle.</p></div>"), "exp"))
 
     async def exp_detail(request):
         c = ui.conn()
@@ -464,20 +663,29 @@ def build_ui(ui: Ui):
             ask = c.execute("SELECT payload_json FROM pending_asks WHERE proposal_id=? AND gate='A1' ORDER BY id DESC LIMIT 1", (r["proposal"]["proposal_id"],)).fetchone()
             if ask:
                 req = json.loads(ask["payload_json"])
-                wording = ("<div class=card><strong>Wording shown to you</strong> <span class=mut>(a convenience; the reasons above are the truth)</span>"
-                           f"<p>{_esc(req['headline'])}</p><ul>{''.join('<li>' + _esc(x) + '</li>' for x in req['evidence_lines'] if str(x).strip())}</ul></div>")
+                wording = ("<div class=card><div class=card-title>Wording shown to you <span class=mut style='font-weight:400;font-size:13px'>"
+                           "(a convenience; the reasons above are the truth)</span></div>"
+                           f"<p style='font-weight:600'>{_esc(req['headline'])}</p><ul>{''.join('<li>' + _esc(x) + '</li>' for x in req['evidence_lines'] if str(x).strip())}</ul></div>")
         metrics = ""
         if r["snap"] and r["snap"].get("raw_ref") and Path(r["snap"]["raw_ref"]).exists():
             try:
                 res = (json.loads(Path(r["snap"]["raw_ref"]).read_text(encoding="utf-8")) or {}).get("results")
-                metrics = "<div class=card><strong>Metric numbers (as stored)</strong><pre>" + _esc(json.dumps(res, indent=1, default=str)[:6000]) + "</pre></div>"
+                metrics = ("<details class=card><summary>Metric numbers (as stored) <span class=mut style='font-weight:400;font-size:13px'>raw JSON</span></summary><pre>"
+                           + _esc(json.dumps(res, indent=1, default=str)[:6000]) + "</pre></details>")
             except (OSError, ValueError):
                 pass
-        prop = (f"<p>Proposal <a href='/trace?proposal={_esc(r['proposal']['proposal_id'])}'>{_esc(r['proposal']['proposal_id'])}</a> {_pill(r['proposal']['status'])}</p>"
-                if r["proposal"] else "<p class=mut>No proposal.</p>")
-        body = (f"<h1>Experiment {r['id']} {_esc(r['name'] or '')}</h1><p class=sub>evaluated {when(r['evaluated'])} &middot; results as of {when(r['as_of'])}</p>"
-                f"<div class=card><strong>Verdict (from stats.py)</strong> {_pill(r['verdict'])} priority {_esc(r['priority'])} &middot; data {'trusted' if r['trusted'] else 'NOT trusted'}"
-                f"<p class=mut>Deterministic reasons:</p><ul>{reasons or '<li class=mut>none recorded</li>'}</ul></div>{wording}{prop}{metrics}")
+        prop = (f"<a class=mono href='/trace?proposal={_esc(r['proposal']['proposal_id'])}'>{_esc(r['proposal']['proposal_id'])}</a><br>"
+                f"{_pill(r['proposal']['status'], status_kind(r['proposal']['status']))}" if r["proposal"] else "<span class=mut>No proposal.</span>")
+        body = (f"<a class=back href=/experiments>&larr; All experiments</a>"
+                f"<div class=page-head><div><h1>Experiment {r['id']} <span class=mut style='font-weight:500'>{_esc(r['name'] or '')}</span></h1>"
+                f"<p class=sub>evaluated {when(r['evaluated'])} &middot; results as of {when(r['as_of'])}</p></div></div>"
+                f"<div class=card><div class=card-title>Verdict (from stats.py)</div><div class=stats>"
+                f"<div class=stat><div class=k>Verdict</div><div class=v>{_pill(r['verdict'], verdict_kind(r['verdict']))}</div></div>"
+                f"<div class=stat><div class=k>Priority</div><div class=v>{_esc(r['priority'])}</div></div>"
+                f"<div class=stat><div class=k>Data</div><div class=v>{_pill('trusted', 'good dot') if r['trusted'] else _pill('NOT trusted', 'bad dot')}</div></div>"
+                f"<div class=stat><div class=k>Primary metric</div><div class=v>{_esc(r['primary'] or '-')}</div></div>"
+                f"<div class=stat><div class=k>Proposal</div><div class=v style='font-size:13px'>{prop}</div></div></div>"
+                f"<p class=mut style='margin-bottom:2px'>Deterministic reasons:</p><ul>{reasons or '<li class=mut>none recorded</li>'}</ul></div>{wording}{metrics}")
         return html(request, layout(ui, c, f"Experiment {eid}", body, "exp"))
 
     async def prop_list(request):
@@ -491,35 +699,48 @@ def build_ui(ui: Ui):
             extra = ""
             if p["status"] == "PR_RAISED":
                 pr = c.execute("SELECT pr_url FROM pull_requests WHERE job_id=? ORDER BY rowid DESC LIMIT 1", (f"job_{p['proposal_id']}",)).fetchone()
-                extra = f" <a href='{_esc(pr['pr_url'])}' target=_blank rel=noopener>open on GitHub</a>" if pr and pr["pr_url"] and str(pr["pr_url"]).startswith("https://") else ""
+                extra = (f"<a class='btn sec sm' href='{_esc(pr['pr_url'])}' target=_blank rel=noopener>open on GitHub &nearr;</a>"
+                         if pr and pr["pr_url"] and str(pr["pr_url"]).startswith("https://") else "")
             if ask and ask["status"] == "open":
-                extra += f" <a class=btn href='/asks/{ask['id']}'>answer</a>"
+                extra += f"<a class='btn sm' href='/asks/{ask['id']}'>answer &rarr;</a>"
+            failed = ""
             if p["status"] == "CLEANUP_FAILED":
                 why = c.execute("SELECT payload_json FROM audit_events WHERE proposal_id=? AND event_type='NOTICE' ORDER BY event_id DESC LIMIT 1",
                                 (p["proposal_id"],)).fetchone()
                 reason = (json.loads(why["payload_json"]).get("title") if why else None) or "the cleanup stopped"
-                extra += (f"<div class=warnbox>{_esc(reason)}. Fix the cause (for the target repository: a committed cleanup.yaml with a test command), then retry. "
-                          f"Nothing is retried automatically.</div>"
-                          f"<form method=post action='/proposals/{_esc(p['proposal_id'])}/retry-cleanup'>"
-                          f"<input type=hidden name=csrf_token value='{_esc(ui.csrf)}'><button class=sec type=submit>Retry cleanup</button></form>")
+                failed = (f"<div class=warnbox>{_esc(reason)}. Fix the cause (for the target repository: a committed cleanup.yaml with a test command), then retry. "
+                          f"Nothing is retried automatically."
+                          f"<form method=post action='/proposals/{_esc(p['proposal_id'])}/retry-cleanup' style='margin-top:10px'>"
+                          f"<input type=hidden name=csrf_token value='{_esc(ui.csrf)}'><button class='sec sm' type=submit>Retry cleanup</button></form></div>")
             if p["status"] == "APPROVED" and (runner_loop.get_status(c).get("mode") or ui.mode) == "dry_run":
                 wait = "nothing: dry run records the preview and writes nothing"
-            out.append(f"<div class=card><div class=row><strong>{_esc(p['feature_name'])}</strong> {_pill(p['verdict'])} {_pill(p['status'])} "
-                       f"<span class=mut>{_esc(p['proposal_id'])} &middot; experiment {p['experiment_id']} &middot; created {when(p['created_at'])}</span></div>"
-                       f"{strip(p['status'])}<p>{('Waiting for ' + _esc(wait)) if wait else 'Finished.'}{extra} &middot; <a href='/trace?proposal={_esc(p['proposal_id'])}'>trace</a></p></div>")
-        return html(request, layout(ui, c, "Proposals", "<h1>Proposals</h1>" + ("".join(out) or "<p class=mut>None yet.</p>"), "prop"))
+            needs_you = bool(ask and ask["status"] == "open")
+            out.append(f"<div class='card{' needs' if needs_you else ''}'>"
+                       f"<div class=prop-head><div><h3>{_esc(p['feature_name'])}</h3>"
+                       f"<p class=sub style='margin-top:2px'><span class=mono>{_esc(p['proposal_id'])}</span> &middot; experiment "
+                       f"<a href='/experiments/{p['experiment_id']}'>{p['experiment_id']}</a> &middot; created {when(p['created_at'])}</p></div>"
+                       f"<div class=tags>{_pill(p['verdict'], verdict_kind(p['verdict']))}{_pill(p['status'], status_kind(p['status']))}</div></div>"
+                       f"{strip(p['status'])}{failed}"
+                       f"<div class=prop-foot><span class=grow>{('Waiting for <strong>' + _esc(wait) + '</strong>') if wait else '<span class=mut>Finished.</span>'}</span>"
+                       f"{extra}<a class='btn sec sm' href='/trace?proposal={_esc(p['proposal_id'])}'>trace</a></div></div>")
+        head = "<div class=page-head><div><h1>Proposals</h1><p class=sub>Every change the runner has proposed, and where it is on the path to done.</p></div></div>"
+        return html(request, layout(ui, c, "Proposals", head + ("".join(out) or "<div class='card empty'><p class=mut>None yet.</p></div>"), "prop"))
 
     async def trace(request):
         c = ui.conn()
         q = request.query_params
         rows = trace_rows(c, proposal=q.get("proposal") or None, actor=q.get("actor") or None, reads=q.get("reads") == "1")
         v = audit.verify(c)
-        chain = _pill("audit chain: OK", "good") if v.ok else _pill("audit chain: BROKEN", "bad")
+        chain = _pill("audit chain: OK", "good dot") if v.ok else _pill("audit chain: BROKEN", "bad dot")
         opts = "".join(f"<option value='{a}' {'selected' if q.get('actor') == a else ''}>{a or 'any actor'}</option>" for a in ("", "monitor", "graph", "gateway", "human", "runner"))
-        f = (f"<form method=get class=row><input type=text name=proposal placeholder='proposal id' value='{_esc(q.get('proposal') or '')}' style='width:200px'>"
-             f"<select name=actor style='width:160px'>{opts}</select><label style='margin:0;font-weight:400'><input style='width:auto' type=checkbox name=reads value=1 {'checked' if q.get('reads') == '1' else ''}> include reads</label>"
-             "<button class=sec type=submit style='margin:0'>Filter</button></form>")
-        return html(request, layout(ui, c, "Trace", f"<h1>Trace</h1><p>{chain}</p>{f}{trace_table(rows)}", "trace"))
+        filtered = bool(q.get("proposal") or q.get("actor") or q.get("reads") == "1")
+        f = (f"<form method=get class=toolbar><input type=text name=proposal placeholder='proposal id' aria-label='proposal id' value='{_esc(q.get('proposal') or '')}'>"
+             f"<select name=actor aria-label=actor>{opts}</select><label class=check><input type=checkbox name=reads value=1 {'checked' if q.get('reads') == '1' else ''}> include reads</label>"
+             "<button class='sec sm' type=submit>Filter</button>" + ("<a href=/trace style='font-size:13px'>clear</a>" if filtered else "")
+             + f"<span class=mut style='margin-left:auto;font-size:12.5px'>{len(rows)} rows</span></form>")
+        head = (f"<div class=page-head><div><h1>Trace</h1><p class=sub>Everything the monitor, graphs, gateway, runner and people did, "
+                f"newest first.</p></div><div>{chain}</div></div>")
+        return html(request, layout(ui, c, "Trace", f"{head}<div class='card flush'>{f}{trace_table(rows)}</div>", "trace"))
 
     async def version(request):
         c = ui.conn()
@@ -529,9 +750,10 @@ def build_ui(ui: Ui):
 
     # ---- login (only when GitHub login is on)
     def _login_page(message: str = "", status: int = 200) -> HTMLResponse:
-        body = ("<h1>Experiment Guardian</h1>" + (f"<div class=card>{_esc(message)}</div>" if message else "")
-                + "<div class=card><p>Sign in with GitHub. Only an owner or admin of the target repository gets in.</p>"
-                  "<a class=btn href=/auth/start>Sign in with GitHub</a></div>")
+        body = (f"<div class=login><div class=card><div class=brandmark>{ICON_SHIELD}</div><h1>Experiment Guardian</h1>"
+                + (f"<div class=red style='text-align:left;margin-top:14px'>{ICON_ALERT}<div>{_esc(message)}</div></div>" if message else "")
+                + "<p class=sub style='margin:10px 0 20px'>Sign in with GitHub. Only an owner or admin of the target repository gets in.</p>"
+                  "<a class=btn href=/auth/start style='width:100%'>Sign in with GitHub</a></div></div>")
         return html(None, layout(ui, ui.conn(), "Sign in", body, "", poll=False), status)
 
     async def login(request):
@@ -553,7 +775,8 @@ def build_ui(ui: Ui):
             login_name = ui.auth.finish(q.get("code"), q.get("state"), request.cookies.get(authmod.STATE_COOKIE))
         except authmod.NotAuthorised as e:
             audit.append(c, "AUTH_DENIED", "github:" + str(e), payload={"repo": ui.auth.cfg.repo})
-            r = html(None, layout(ui, c, "Not authorised", "<h1>Not authorised</h1><p>This account is not an owner or admin of the target repository.</p>", "", poll=False), 403)
+            r = html(None, layout(ui, c, "Not authorised", "<div class=login><div class=card><h1>Not authorised</h1><p class=sub>This account is not an owner or admin "
+                                  "of the target repository.</p><p><a class='btn sec' href=/login>Back to sign in</a></p></div></div>", "", poll=False), 403)
             r.delete_cookie(authmod.STATE_COOKIE, path="/")
             return r
         except authmod.AuthError as e:
