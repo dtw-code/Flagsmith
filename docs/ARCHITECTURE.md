@@ -166,6 +166,12 @@ terminal for a failed *rollout*, which must never reach cleanup (`D-I9-09`).
 
 This is the only place a model touches code, and it is the most defended part of the system.
 
+0. **Readiness, before the model sees anything.** The target must configure a `test` command and
+   that suite must collect at least one test, or the job is refused as `no_test_command` /
+   `no_tests` with nothing edited (`D-I12-05`). Lint and build cannot tell whether behaviour
+   changed, so a repository without tests is not one a model may be let loose on. Pre-existing red
+   tests are fine — `compare` objects only to *new* failures. See
+   [TEST_READINESS_PROMPT.md](TEST_READINESS_PROMPT.md).
 1. **Baseline first.** The target repo's own lint, build and test commands run in a fresh git
    worktree *before* any edit. If nothing is configured, or the worktree is missing, it refuses —
    a cleanup that cannot be verified must never read as green (`D-I9-14`).
@@ -179,6 +185,10 @@ This is the only place a model touches code, and it is the most defended part of
    would sweep that into an approved commit, so everything that is not a recorded edit is put back
    first (`D-I10-03`).
 5. **The diff shown at A3 is the diff that gets pushed**, bound by hash to the approval.
+6. **The pull request states the test counts before and after**, parsed from the runner's own
+   output by plain code in a worktree the model cannot reach, with a bold warning when fewer tests
+   pass than before (`D-I12-05`). A coder model is never the source of the evidence used to judge
+   its own diff.
 
 **Known gap, `D-I9-16`** — see §11.
 
@@ -223,11 +233,12 @@ Three things that are counter-intuitive and are settled:
 
 Ordered by what I would fix first.
 
-1. **`D-I9-16` — coverage loss is invisible.** `cleanup.compare` checks for *new failures* and for
+1. **`D-I9-16` — coverage loss does not block.** `cleanup.compare` checks for *new failures* and for
    *no tests at all*, so a cleanup that turns 12 passing tests into 2 passing and 8 skipped reads
-   green. That really happened on the live run. The fix is small: compare the passing count and
-   either block or surface it at A3. It is still open because the choice between blocking and
-   warning is a judgement call, and that call is the operator's.
+   green. That really happened on the live run. Since I12 it is **measured and reported** — the PR
+   body and the A3 gate both name the drop in bold (`D-I12-05`) — but it is not refused. Making it
+   blocking is a one-line change in `compare`; the reason it has not been made is that the choice
+   between blocking and warning is a judgement call, and that call is the operator's.
 2. **No scheduler.** See §12 — the system is a set of commands, not a service.
 3. **The web channel has no authentication** beyond CSRF and binds localhost only. Fine for one
    operator; it needs real auth before being exposed.

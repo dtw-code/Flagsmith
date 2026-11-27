@@ -411,3 +411,78 @@ def test_a_lost_cleanup_dir_does_not_wedge_an_approved_job_at_a3(tmp_path):
     assert again["plan_hashes"] == asked["plan_hashes"] and again["evidence_hash"] == asked["evidence_hash"]
     rec = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "ARTEFACTS_RECOVERED"]
     assert rec and sorted(rec[0]["recovered"]) == ["after", "baseline", "residual"]
+
+
+# ------------------------------------------------------------------------------------ I12: repository readiness
+def _rewrite_cleanup_yaml(repo, **changes):
+    """Change the target repo's cleanup.yaml and commit it, so the worktree the job cuts carries the change."""
+    p = Path(repo) / "cleanup.yaml"
+    cfg = __import__("yaml").safe_load(p.read_text(encoding="utf-8"))
+    cfg.update(changes)
+    p.write_text(__import__("yaml").safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    git.run(["add", "-A"], repo)
+    git.run([*git.IDENT, "commit", "-q", "-m", "change cleanup.yaml"], repo)
+
+
+def test_a_repo_with_no_test_command_is_refused_before_any_edit(tmp_path):
+    """Readiness (`D-I12-05`): lint and build cannot tell whether a cleanup changed behaviour, so a repository
+    without tests is not a repository a model may be let loose on. The old check only refused when ALL THREE
+    commands were missing."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    _rewrite_cleanup_yaml(repo, commands={"lint": "{python} -m compileall -q ."})
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "no_test_command", res
+    assert "configures no `test` command" in res["reason"]           # the rest of the sentence is truncated at 300
+    assert status(conn, pid) == "CLEANUP_FAILED"
+    assert not conn.execute("SELECT COUNT(*) FROM file_edits").fetchone()[0]        # nothing was edited
+
+
+def test_a_repo_whose_tests_collect_nothing_is_refused(tmp_path):
+    """A cleanup verified against an empty suite is not verified."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    _rewrite_cleanup_yaml(repo, commands={"lint": "{python} -m compileall -q .",
+                                          "test": "{python} -m pytest -q -p no:cacheprovider --collect-only -k zzz_nothing"})
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "no_tests", res
+    assert "no test was collected" in res["reason"]
+    assert status(conn, pid) == "CLEANUP_FAILED"
+
+
+def test_the_baseline_records_skipped_as_well_as_passed(tmp_path):
+    """`skipped` has to be measured, or a cleanup that turns passing tests into skips cannot be seen at all."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    assert clean(rt, pid, tmp_path)["outcome"] == "pr_raised"
+    base = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "BASELINE_DONE"][0]
+    after = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "VERIFICATION_DONE"][0]
+    for rec in (base, after):
+        assert isinstance(rec["tests_skipped"], int) and isinstance(rec["tests_ran"], int)
+    assert base["tests_ran"] >= base["tests_passed"] > 0
+
+
+def test_the_pr_body_states_the_test_counts_before_and_after(tmp_path):
+    """What a code owner reads before merging. Deterministic: parsed from the runner's output, never a model's word."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    shown = {}
+
+    def a3(req):
+        shown["body"] = req
+        return APPROVE
+
+    rt.channel = ScriptedChannel([APPROVE, a3])
+    assert clean(rt, pid, tmp_path)["outcome"] == "pr_raised"
+    pr = rt.github.find_pr(job(conn, pid)["branch"])
+    body = pr["body"]
+    base = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "BASELINE_DONE"][0]
+    after = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "VERIFICATION_DONE"][0]
+    assert "| | before | after |" in body
+    assert f"| passed | {base['tests_passed']} | {after['tests_passed']}" in body
+    assert f"| skipped | {base['tests_skipped']} | {after['tests_skipped']}" in body
+    assert "not summarised by a model" in body
+    # the demo cleanup really does drop two passing tests, so the warning must be there and must name the numbers
+    assert after["tests_passed"] < base["tests_passed"]
+    assert f"fewer tests pass than before this change** ({base['tests_passed']} to {after['tests_passed']}" in body
+    assert "lost coverage rather than a regression" in body
+    assert "fewer tests pass" in " ".join(shown["body"]["evidence_lines"])      # and the A3 gate said it too

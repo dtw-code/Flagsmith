@@ -65,11 +65,22 @@ one. For the fake world you need nothing but `APPROVAL_HMAC_SECRET`. Check the r
 .venv\Scripts\python.exe -m guardian doctor --fixtures
 ```
 
+### One more step, if a real repository is the cleanup target
+**A cleanup is judged by running that repository's own tests before and after the edits.** A
+repository with no tests cannot be judged, and `guardian cleanup` refuses it outright rather than
+letting a model edit code nothing can check (`no_test_command` / `no_tests`, `D-I12-05`).
+
+So **before** pointing this tool at a repository, run the prompt in
+**[docs/TEST_READINESS_PROMPT.md](docs/TEST_READINESS_PROMPT.md)** on it **once**, with any coding
+agent, and merge the suite it produces. It is a one-off per repository, not per cleanup. That
+document also states what readiness does and does not prove — worth reading before trusting it.
+
 ## Three docs, three jobs
 | | |
 | --- | --- |
 | **[docs/RUNBOOK.md](docs/RUNBOOK.md)** | How to run it. Path A the fake world, Path B the live path with its irreversible steps marked, and a table of what each failure message means |
 | **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | How it is built and where to change it. Layers, the gateway choke point, the decision ladder, durability, known gaps |
+| **[docs/TEST_READINESS_PROMPT.md](docs/TEST_READINESS_PROMPT.md)** | Before pointing a cleanup at a repository: what readiness is checked, the prompt to hand an agent to write the missing tests, and what the PR tells a code owner |
 | **[PROGRESS.md](PROGRESS.md)** | The resume point for a new session, and the facts worth not re-deriving |
 
 ## Prove it works: the scenarios
@@ -259,7 +270,7 @@ Said plainly, because a limit nobody wrote down is a limit somebody will meet.
 
 - **Slack is not built, and that is a decision, not an omission.** `Q7` dropped it at I0, before any
   code was written; the plan's own section 10 puts it after submission. The setup wizard can still
-  store and verify a `SLACK_BOT_TOKEN`, but nothing reads it: there is no `SlackChannel`
+  store and verify a Slack bot token, but nothing reads it: there is no `SlackChannel`
   (`D-I11-05`). The hard part was never Slack, it is that a callback needs a public HTTPS endpoint,
   which is a deployment problem rather than a code one.
 - **The web channel is localhost-only with no authentication beyond CSRF.** Correct for one operator

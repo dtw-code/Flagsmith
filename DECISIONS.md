@@ -1049,3 +1049,59 @@ normalises these files to LF on commit anyway - every such write printed "CRLF w
 Git touches it" - so converting working-copy endings achieved nothing and cost two files. Read into a variable first
 if a file must be rewritten in place, and do not rewrite one only to change its line endings.
 
+`D-I12-05` **Repository readiness: a target without tests is refused, and the pull request states the counts before
+and after.** Two halves of one problem, both found by asking what the safety net actually measures.
+
+*Readiness.* `baseline` refused only when **all three** of lint, build and test were unconfigured. So a repository
+with a lint command and no tests passed the check, a model was let loose on it, and `compare` afterwards had nothing
+to compare - the verification was ceremony. A `test` command is now required (`no_test_command`), and the suite must
+actually collect something (`no_tests`): a cleanup verified against an empty suite is not verified. Red tests are
+still fine and deliberately so, because `compare` only objects to failures that are **new**; it is the absence of
+tests, not their failure, that makes a repository unsafe to edit. `docs/TEST_READINESS_PROMPT.md` holds the prompt a
+repository owner can hand any coding agent to get a suite worth having, whose central rule is that every test must
+be shown to fail when the code it covers is broken.
+
+*The numbers in the pull request.* `run_checks` now also parses `skipped`, `xfailed`, `deselected` and a total
+`ran` from the runner's output - `skipped` matters as much as `passed`, and it was not even being measured, which is
+why `D-I9-16` was invisible rather than merely unblocked. The PR body carries a before/after table built from those
+parsed counts, with the delta on each row, and a bold paragraph naming the numbers when fewer tests pass than before.
+The same sentence appears in the A3 evidence, so the drop is visible at the gate as well as in the PR. These counts
+are deterministic by construction: they come from the test runner's own output, parsed by plain code in a worktree
+the model cannot reach, and the model is never asked to summarise them. That was the requirement - a coder model
+must not be the source of the evidence used to judge its own diff.
+
+`D-I9-16` is still not blocking, which remains the operator's call. It is now impossible to miss.
+
+`D-I12-06` **Anything the pull request body quotes has to be recoverable, or the approval stops binding.** Adding
+lint and build rows to the verification table broke `D-I10-02`'s recovery path: the on-disk artefacts carry those
+results, the audit trail did not, so a body rebuilt from the audit trail said "FAIL (exit None)" where the original
+said "pass". A different body is a different plan hash, so the A3 approval no longer matched and the gate asked
+again - which the recovery test caught immediately, since that test exists to assert the rebuilt plan is identical.
+`VERIFICATION_DONE` now records the lint and build outcomes too, recovery rebuilds them, and a result that was never
+recorded renders as "not recorded" rather than being invented as a failure. The general rule, worth remembering
+before adding anything to an approval screen: **every value shown at a gate must be reconstructible from the audit
+trail, because the hash of what was shown is what the approval is bound to.**
+
+`D-I12-07` **`guardian setup` wrote a `cleanup.yaml` that nothing could read, so it configured a target repository
+without configuring anything.** Found while answering whether the readiness prompt alone makes a repository ready.
+Wizard step 7 asked for the target repository, suggested its lint/build/test commands, ran them as baselines - and
+then wrote the result to `<this project>/cleanup.yaml`. But `cleanup.Config.load` reads
+`<target repository>/cleanup.yaml`, and the document being written used a different schema entirely: `repo_path`,
+`branch_prefix`, `language_pack`, `limits`, `excluded_globs` and `llm_allowlist` are all rejected by the strict
+loader, and `commands` held lists where it wants strings. `Config.load(".")` on the file setup itself produced
+raises `unknown keys`. Nothing in the codebase ever loaded it.
+
+The consequence was concrete and would have hit the next repository: an operator runs `guardian setup`, answers
+every question, adds a test suite, and the first cleanup still refuses with `no_test_command`, because their
+repository has no valid `cleanup.yaml` at all. The two real ones in this project were both written by hand.
+
+It now writes into the target repository, in the schema the loader accepts, and **never overwrites an existing
+file** - a hand-tuned `window_lines` or `keep_patterns` is worth more than anything guessed here. When no test
+command was accepted it says so, naming the prompt, because that repository will be refused.
+
+The dead file at this project's root was deleted with it. `Config.load(".")` raises on it, nothing loads it, and
+leaving it there teaches the next reader the wrong schema and implies this repository is itself a cleanup target.
+The fast gate is unchanged by its removal (543 passed), which confirms nothing depended on it. `INTEGRATION_MAP`
+`V4` had called a root `cleanup.yaml` planned work; the plan was wrong about where such a file belongs - it travels
+with the repository being cleaned, not with the tool.
+

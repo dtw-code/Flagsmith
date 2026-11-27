@@ -89,7 +89,10 @@ branch and opening a pull request, and deleting a flag.
   with a fine-grained token scoped to one repository (Contents: read and write, Pull requests: read
   and write). `guardian setup --check` lists what is present by name.
 - A target repository on disk whose `cleanup.yaml` names its lint, build and test commands, and a
-  test suite that actually fails when the code is wrong.
+  test suite that actually fails when the code is wrong. **If it has no tests, stop here**: run the
+  prompt in [TEST_READINESS_PROMPT.md](TEST_READINESS_PROMPT.md) on that repository once, with any
+  coding agent, and merge the result. `guardian cleanup` refuses a repository with no test command
+  or an empty suite, because a cleanup it cannot verify must never read as green.
 - `GUARDIAN_MODE=live`, `RESULTS_SOURCE=mcp`, and `GITHUB_MODE=real` only when you mean it.
 
 ### B1. Create the experiment — this part is yours

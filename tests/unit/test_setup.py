@@ -762,3 +762,54 @@ def test_a_blank_ceiling_becomes_none_rather_than_a_guess(tmp_path):
     _draft_wizard(tmp_path, ch).step9_metrics()
     draft = Y.safe_load((tmp_path / "policy.draft.yaml").read_text(encoding="utf-8"))
     assert draft["metrics"]["381"]["abs_ceiling"] is None
+
+
+# ------------------------------------------------------------------------------------ D-I12-07
+def test_setup_writes_a_cleanup_yaml_the_cleanup_loader_accepts(tmp_path, monkeypatch):
+    """It used to write a differently shaped file into the PROJECT root, which `Config.load` rejects outright and
+    which nothing read: `Config.load` reads `<target repo>/cleanup.yaml`. So setup configured nothing and the first
+    cleanup refused the repository for having no test command."""
+    from guardian.cleanup import Config
+    from guardian.setup.wizard import Wizard
+    repo = tmp_path / "app"
+    repo.mkdir()
+    w = Wizard.__new__(Wizard)                          # only _write_cleanup_yaml is under test
+    w.root = tmp_path / "project"
+    w.root.mkdir()
+    w.cfg = type("C", (), {"target_repo_path": str(repo)})()
+    w._say = lambda *a, **k: None
+    p = w._write_cleanup_yaml({"lint": [["python", "-m", "compileall", "-q", "."]],
+                               "test": [["python", "-m", "pytest", "-q"]]})
+    assert p == repo / "cleanup.yaml"                   # in the target repo, not the project root
+    assert not (w.root / "cleanup.yaml").exists()
+    cfg = Config.load(repo)                             # the strict loader accepts it
+    assert cfg.commands["test"] == "python -m pytest -q"
+    assert cfg.commands["lint"] == "python -m compileall -q ."
+    assert "track_event(" in cfg.keep_patterns and cfg.max_changed_lines == "auto"
+
+
+def test_setup_never_overwrites_a_hand_tuned_cleanup_yaml(tmp_path):
+    from guardian.setup.wizard import Wizard
+    repo = tmp_path / "app"
+    repo.mkdir()
+    (repo / "cleanup.yaml").write_text("window_lines: 60\ncommands: {test: 'pytest -q'}\n", encoding="utf-8")
+    w = Wizard.__new__(Wizard)
+    w.root, w.cfg = tmp_path, type("C", (), {"target_repo_path": str(repo)})()
+    said = []
+    w._say = lambda m: said.append(m)
+    w._write_cleanup_yaml({"test": [["python", "-m", "pytest"]]})
+    assert "window_lines: 60" in (repo / "cleanup.yaml").read_text(encoding="utf-8")
+    assert any("left as it is" in m for m in said)
+
+
+def test_setup_warns_when_no_test_command_was_accepted(tmp_path):
+    """A repository whose cleanup.yaml has no test command will be refused, so say it at setup time."""
+    from guardian.setup.wizard import Wizard
+    repo = tmp_path / "app"
+    repo.mkdir()
+    w = Wizard.__new__(Wizard)
+    w.root, w.cfg = tmp_path, type("C", (), {"target_repo_path": str(repo)})()
+    said = []
+    w._say = lambda m: said.append(m)
+    w._write_cleanup_yaml({"lint": [["python", "-m", "compileall", "-q", "."]]})
+    assert any("will refuse this repository" in m and "TEST_READINESS_PROMPT" in m for m in said)

@@ -367,14 +367,29 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
             return fail(pid, run_id, "baseline", "worktree_missing", f"{job['worktree_path']} is not there any more")
         cfg = cfg_for(job["worktree_path"])
         res = cl.run_checks(job["worktree_path"], cfg, gw.redactor)
+        # Repository readiness (`D-I12-05`). The old check refused only when ALL THREE commands were missing, so a
+        # repository with a lint command and no tests was accepted and a model was let loose on it with nothing able
+        # to catch a regression; `compare` then had nothing to compare. A test command, and a suite that actually
+        # runs, is the condition for a cleanup being verifiable at all.
         if all(r.get("skipped") for r in res.values()):
             return fail(pid, run_id, "baseline", "no_commands",
                         f"no lint, build or test command is configured in {job['worktree_path']}/cleanup.yaml, so a "
                         "cleanup could not be verified at all")
+        if res["test"].get("skipped"):
+            return fail(pid, run_id, "baseline", "no_test_command",
+                        f"{job['worktree_path']}/cleanup.yaml configures no `test` command. Lint and build cannot tell "
+                        "whether a cleanup changed behaviour, so there is nothing that could catch a bad edit. Add a "
+                        "test command, and tests, before letting a cleanup run on this repository")
+        if not res["test"].get("ran"):
+            return fail(pid, run_id, "baseline", "no_tests",
+                        f"the test command ran but no test was collected (exit {res['test'].get('rc')}). A cleanup "
+                        "verified against an empty suite is not verified. Add tests before running a cleanup here")
         _store_runs(job, "baseline", res)
         set_job(pid, status="BASELINED")
         audit.append(conn, "BASELINE_DONE", "system", run_id=run_id, proposal_id=pid, node="baseline",
-                     payload={k: v["rc"] for k, v in res.items()} | {"tests_passed": res["test"].get("passed"), "tests_failed": res["test"].get("failed")})
+                     payload={k: v["rc"] for k, v in res.items()}
+                     | {"tests_passed": res["test"].get("passed"), "tests_failed": res["test"].get("failed"),
+                        "tests_skipped": res["test"].get("skipped"), "tests_ran": res["test"].get("ran")})
         return {}
 
     def _store_runs(job: dict, phase: str, res: dict) -> None:
@@ -446,7 +461,10 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         problems = cl.compare(base, after)
         audit.append(conn, "VERIFICATION_DONE", "system", run_id=run_id, proposal_id=pid, node="verify",
                      payload={"problems": [p.to_dict() for p in problems], "tests_passed": after["test"].get("passed"),
-                              "tests_failed": after["test"].get("failed"), "baseline_failed": base["test"].get("failed")})
+                              "tests_failed": after["test"].get("failed"), "baseline_failed": base["test"].get("failed"),
+                              "tests_skipped": after["test"].get("skipped"), "tests_ran": after["test"].get("ran"),
+                              "lint": after["lint"].get("rc"), "build": after["build"].get("rc"),
+                              "lint_skipped": bool(after["lint"].get("skipped")), "build_skipped": bool(after["build"].get("skipped"))})
         if problems:
             return fail(pid, run_id, "verify", "verification_failed", "; ".join(p.text for p in problems),
                         {"problems": [p.to_dict() for p in problems], "failed_tests": after["test"].get("failed")})
@@ -525,13 +543,17 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
             if e is None:
                 raise ArtefactsLost("the baseline numbers are on neither disk nor the audit trail")
             base = {"lint": {"rc": e["lint"]}, "build": {"rc": e["build"]},
-                    "test": {"rc": e["test"], "passed": e["tests_passed"], "failed": e["tests_failed"]}}
+                    "test": {"rc": e["test"], "passed": e["tests_passed"], "failed": e["tests_failed"],
+                             "skipped": e.get("tests_skipped"), "ran": e.get("tests_ran")}}
             recovered.append("baseline")
         if after is None:
             e = event("VERIFICATION_DONE")
             if e is None:
                 raise ArtefactsLost("the verification numbers are on neither disk nor the audit trail")
-            after = {"test": {"passed": e["tests_passed"], "failed": e["tests_failed"]}}
+            after = {"test": {"passed": e["tests_passed"], "failed": e["tests_failed"],
+                              "skipped": e.get("tests_skipped"), "ran": e.get("tests_ran")},
+                     "lint": {"rc": e.get("lint"), "skipped": e.get("lint_skipped")},
+                     "build": {"rc": e.get("build"), "skipped": e.get("build_skipped")}}
             recovered.append("after")
         if residual is None:                                    # re-measured, not reconstructed: the commit is the truth
             cfg = cfg_for(job["worktree_path"])
@@ -543,6 +565,49 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
                         {"recovered": recovered, "cleanup_dir": str(d), "residual_mentions": len(residual)}, node="request_a3")
         return base, after, residual
 
+    def _test_table(base: dict, after: dict) -> tuple[list[str], str | None]:
+        """Before and after, counted by the test runner itself. Never a model's summary: these numbers come from
+        `cleanup.run_checks` parsing the runner's own output, and they are what a code owner reads before merging
+        (`D-I12-05`). Returns (markdown lines, a warning when fewer tests pass than before)."""
+        b, a = base["test"], after["test"]
+
+        def n(d: dict, key: str):
+            v = d.get(key)
+            if key == "failed":
+                return len(v or [])
+            return "?" if v is None else v          # a recovered artefact can predate a counter
+
+        def delta(bv, av) -> str:
+            if not (isinstance(bv, int) and isinstance(av, int)) or bv == av:
+                return ""
+            return f" ({'+' if av > bv else ''}{av - bv})"
+
+        lines = ["| | before | after |", "| --- | --- | --- |"]
+        for name, key in (("passed", "passed"), ("failed", "failed"), ("skipped", "skipped"), ("tests that ran", "ran")):
+            bv, av = n(b, key), n(a, key)
+            lines.append(f"| {name} | {bv} | {av}{delta(bv, av)} |")
+        for name in ("lint", "build"):
+            bb, aa = base.get(name) or {}, after.get(name) or {}
+
+            def state(d: dict) -> str:
+                if d.get("skipped"):
+                    return "not configured"
+                if d.get("rc") is None:              # never recorded: say so rather than invent a failure
+                    return "not recorded"
+                return "pass" if d.get("rc") == 0 else f"FAIL (exit {d.get('rc')})"
+
+            lines.append(f"| {name} | {state(bb)} | {state(aa)} |")
+        warn = None
+        bp, ap = b.get("passed"), a.get("passed")
+        if isinstance(bp, int) and isinstance(ap, int) and ap < bp:
+            skip = ""
+            if isinstance(a.get("skipped"), int) and isinstance(b.get("skipped"), int) and a["skipped"] != b["skipped"]:
+                skip = f", and skipped went from {b['skipped']} to {a['skipped']}"
+            warn = (f"**{bp - ap} fewer tests pass than before this change** ({bp} to {ap}{skip}). No test that passed "
+                    "before now fails, so this is lost coverage rather than a regression - usually a test for the "
+                    "removed branch that can no longer assert anything. Confirm that is what happened before merging.")
+        return lines, warn
+
     def _pr(pid: str):
         row, job = prow(pid), jrow(pid)
         wt = job["worktree_path"]
@@ -551,12 +616,16 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         base, after, residual = _artefacts(pid, job)
         title = f"Remove flag {row['feature_name']} (rolled out: {job['retained_variation']})"
         res_lines = [f"- {r['path']}:{r['line']}" for r in residual] or ["- none"]
+        table, drop = _test_table(base, after)
         body = "\n".join([
             f"Removes the `{row['feature_name']}` flag after experiment {row['experiment_id']} ended with `{job['retained_variation']}` served to everyone.",
             "", "What changed: the flag read, the exposure call and the dead branch are gone; the winning behaviour is kept; tests for the removed branch were updated.",
             "Kept on purpose: conversion tracking calls.", "",
-            f"Verification (lint, build, tests): tests passed {after['test'].get('passed')} (baseline {base['test'].get('passed')}), "
-            f"failures {len(after['test'].get('failed') or [])} (baseline {len(base['test'].get('failed') or [])}).", "",
+            "## Verification", "",
+            "This repository's own commands, run in a worktree before the edits and again after them. The counts "
+            "are parsed from the test runner's output, not summarised by a model:", "",
+            *table, "",
+            *([drop, ""] if drop else []),
             "Mentions left in comments or docs (not edited, please review):", *res_lines, "",
             "The Flagsmith flag itself is deleted only after this PR is merged and deployed (a separate approval).",
             f"Proposal {row['proposal_id']}."])
@@ -575,9 +644,12 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         except ArtefactsLost as e:
             return {"outcome": "artefacts_lost", "reason": f"cannot show what was verified, so nobody is asked to approve a push: {e}"}
         dhash = cl.diff_hash(diff)
+        _, drop = _test_table(base, after)
         lines = [f"Cleanup of {row['feature_name']} is committed locally on branch {job['branch']} (head {head[:10]}). Nothing has been pushed.",
-                 f"Lint, build and tests pass against the baseline: {after['test'].get('passed')} tests passed "
-                 f"(baseline {base['test'].get('passed')}), {len(after['test'].get('failed') or [])} failing (baseline {len(base['test'].get('failed') or [])}).",
+                 f"Tests: {after['test'].get('passed')} passed (baseline {base['test'].get('passed')}), "
+                 f"{len(after['test'].get('failed') or [])} failing (baseline {len(base['test'].get('failed') or [])}), "
+                 f"{after['test'].get('skipped')} skipped (baseline {base['test'].get('skipped')}).",
+                 *([drop.replace("**", "")] if drop else []),
                  f"Mentions left in comments or docs (not edited): {len(residual)}.",
                  "Approving pushes the branch and opens a pull request. It never merges."]
         steps = [{"n": s["n"], "text": s["description"], "reversible": s["reversible"], "simulated": False} for s in plan]

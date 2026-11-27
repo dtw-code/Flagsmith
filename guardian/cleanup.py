@@ -368,8 +368,12 @@ def run_checks(worktree: str | Path, cfg: Config, redactor: Redactor | None = No
         res = {"command": cmd, "rc": p.returncode, "output": text}
         if name == "test":
             res["failed"] = sorted(set(re.findall(r"^FAILED (\S+)", text, re.M)) | set(re.findall(r"^ERROR (\S+)", text, re.M)))
-            m = re.search(r"(\d+) passed", text)
-            res["passed"] = int(m.group(1)) if m else 0
+            # Counts are read from the runner's own summary, never from a model. `skipped` matters as much as
+            # `passed`: a cleanup can turn passing tests into skips and nothing else would notice (`D-I12-05`).
+            for key in ("passed", "skipped", "xfailed", "deselected"):
+                m = re.search(rf"(\d+) {key}", text)
+                res[key] = int(m.group(1)) if m else 0
+            res["ran"] = res["passed"] + len(res["failed"]) + res["skipped"] + res["xfailed"]
         out[name] = res
     return out
 

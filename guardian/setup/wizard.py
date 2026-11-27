@@ -278,6 +278,14 @@ class Wizard:
         return self._record("github", OK, f"{detail}; stored in {where} ({tail(token)})")
 
     def step7_target_repo(self) -> StepResult:
+        # Said here because this is the moment a person first names the repository a model will edit. A cleanup is
+        # judged by running that repository's own tests before and after the edits, so a repository without tests
+        # cannot be judged at all and `baseline` refuses it (`D-I12-05`).
+        self._say("Before a cleanup may run on a repository, that repository needs a test suite.\n"
+                  "  A cleanup is accepted or refused by running YOUR tests before and after the edits, so with no\n"
+                  "  tests there is nothing to judge it by, and `guardian cleanup` will refuse the repository.\n"
+                  "  If it has none yet: run the prompt in docs/TEST_READINESS_PROMPT.md on it ONCE, with any coding\n"
+                  "  agent, before pointing this tool at it. That is a one-off; you do not repeat it per cleanup.")
         path = self.ch.ask_text("Local path of the repository to clean up (empty to skip)",
                                 self.cfg.target_repo_path or "")
         if not path.strip():
@@ -481,20 +489,44 @@ class Wizard:
         chosen = self.ch.ask_choice(f"Pick the {what}", labels, labels[0])
         return options[labels.index(chosen)]
 
-    def _write_cleanup_yaml(self, baselines: dict[str, list[list[str]]]) -> Path:
-        p = self.root / "cleanup.yaml"
-        doc = {
-            "repo_path": self.cfg.target_repo_path,
-            "branch_prefix": "guardian/",
-            "language_pack": "python",
-            "commands": {k: [" ".join(c) for c in v] for k, v in baselines.items()},
-            "limits": {"max_changed_lines": 120, "window_lines": 15, "model_tries": 3},
-            "excluded_globs": ["**/.git/**", "**/node_modules/**", "**/.venv/**", "**/build/**"],
-            "keep_patterns": ["trackEvent", "track_event"],
-            "llm_allowlist": ["*.py"],
+    def _write_cleanup_yaml(self, baselines: dict[str, list[list[str]]]) -> Path | None:
+        """Write `cleanup.yaml` INTO THE TARGET REPOSITORY, in the schema `cleanup.Config` actually accepts.
+
+        It used to write a differently shaped document into this project's own root (`D-I12-07`). Nothing read it:
+        `Config.load` reads `<target repo>/cleanup.yaml`, and the keys that file carried - `repo_path`,
+        `language_pack`, `limits`, `excluded_globs`, `llm_allowlist` - are rejected outright by the strict loader,
+        with `commands` as lists where the loader wants strings. So `guardian setup` appeared to configure a
+        repository and in fact configured nothing, and a first cleanup refused it for having no test command.
+
+        An existing file is never overwritten: a hand-tuned `window_lines` or `keep_patterns` is worth more than
+        anything guessed here.
+        """
+        target = (self.cfg.target_repo_path or "").strip()
+        if not target:
+            return None
+        p = Path(target) / "cleanup.yaml"
+        if p.exists():
+            self._say(f"{p} exists already; left as it is (it travels with the repository and may be hand-tuned)")
+            return p
+        doc: dict = {
+            "sdk_calls": ["get_feature_value", "is_feature_enabled"],
+            "exclude": ["**/*.lock"],
+            "keep_patterns": ["track_event(", "trackEvent("],
+            "window_lines": 15,
+            "max_changed_lines": "auto",
+            "commands": {k: " ".join(v[0]) for k, v in baselines.items() if v},
         }
-        p.write_text("# cleanup.yaml - written by `guardian setup`, safe to edit.\n"
+        p.write_text("# cleanup.yaml - written by `guardian setup`, safe to edit by hand.\n"
+                     "# Read from INSIDE this repository by guardian/cleanup.py Config.load, so it travels with it.\n"
+                     "#   sdk_calls       how this app reads flags; a reference is found by these calls\n"
+                     "#   keep_patterns   conversion/analytics calls a cleanup must leave untouched\n"
+                     "#   window_lines    an edit must sit within this many lines of a flag reference\n"
+                     "#   commands        lint/build/test. A `test` command is REQUIRED: a cleanup is judged by\n"
+                     "#                   running it before and after the edits, and is refused without it.\n"
                      + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+        if "test" not in doc["commands"]:
+            self._say(f"WARNING: no test command was accepted, so {p} has none. `guardian cleanup` will refuse this "
+                      "repository until one is added - see docs/TEST_READINESS_PROMPT.md")
         return p
 
 
