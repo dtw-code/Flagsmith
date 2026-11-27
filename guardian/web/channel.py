@@ -98,34 +98,7 @@ class WebChannel:
             req = self._pending
         if req is None:
             raise DecisionRefused("nothing is waiting for a decision")
-        # The form names the request it was rendered for; if it does, it must be THIS one (else: a stale open tab).
-        for key in ("proposal_id", "gate"):
-            if form.get(key) and form[key] != req[key]:
-                raise DecisionRefused(f"this form was rendered for another {key}; reload the page")
-        choice = (form.get("decision") or "").strip()
-        if choice not in DECISIONS:
-            raise DecisionRefused("decision must be one of " + ", ".join(DECISIONS))
-        who = (form.get("actor") or "").strip()
-        if who.startswith("human:"):                                  # typed with the prefix already
-            who = who[len("human:"):].strip()
-        if not who:
-            raise DecisionRefused("your name is required: an approval has to name a person")
-        d: dict[str, Any] = {"proposal_id": req["proposal_id"], "gate": req["gate"], "decision": choice,
-                             "actor": "human:" + who, "evidence_hash": req["evidence_hash"],
-                             "chosen_variation": None, "typed_phrase": None, "plan_hash": None,
-                             "comment": (form.get("comment") or "").strip() or None}
-        if choice == "approve":
-            cands = req["candidates"]
-            if req["choose_required"]:
-                chosen = (form.get("chosen_variation") or "").strip()
-                if chosen not in cands:
-                    raise DecisionRefused("choose one of: " + ", ".join(cands))
-            else:
-                chosen = cands[0]
-            d["chosen_variation"] = chosen
-            d["plan_hash"] = req["plan_hashes"][chosen]               # from the held request, never from the form
-            if req.get("typed_phrase"):
-                d["typed_phrase"] = form.get("typed_phrase") or ""    # verbatim: the GATE decides whether it matches
+        d = build_decision(req, form)
         with self._lock:
             if self._pending is not req:                              # it timed out while the form was being filled
                 raise DecisionRefused("the request is no longer waiting; nothing was decided")
@@ -133,6 +106,43 @@ class WebChannel:
             self._answered.set()
             self._version += 1
         return d
+
+
+def build_decision(req: dict, form: dict[str, str], *, actor: str | None = None) -> dict:
+    """A form plus the request it answers -> an ApprovalDecision. Pure, shared by the blocking and the DB-backed channel.
+
+    Everything that binds (hashes, proposal, gate) comes from `req`, never from the form. `actor` overrides the form's
+    name field when the server knows who is answering (the runner UI: `current_approver()`).
+    """
+    # The form names the request it was rendered for; if it does, it must be THIS one (else: a stale open tab).
+    for key in ("proposal_id", "gate"):
+        if form.get(key) and form[key] != req[key]:
+            raise DecisionRefused(f"this form was rendered for another {key}; reload the page")
+    choice = (form.get("decision") or "").strip()
+    if choice not in DECISIONS:
+        raise DecisionRefused("decision must be one of " + ", ".join(DECISIONS))
+    who = (actor or form.get("actor") or "").strip()
+    if who.startswith("human:"):                                  # typed with the prefix already
+        who = who[len("human:"):].strip()
+    if not who:
+        raise DecisionRefused("your name is required: an approval has to name a person")
+    d: dict[str, Any] = {"proposal_id": req["proposal_id"], "gate": req["gate"], "decision": choice,
+                         "actor": "human:" + who, "evidence_hash": req["evidence_hash"],
+                         "chosen_variation": None, "typed_phrase": None, "plan_hash": None,
+                         "comment": (form.get("comment") or "").strip() or None}
+    if choice == "approve":
+        cands = req["candidates"]
+        if req["choose_required"]:
+            chosen = (form.get("chosen_variation") or "").strip()
+            if chosen not in cands:
+                raise DecisionRefused("choose one of: " + ", ".join(cands))
+        else:
+            chosen = cands[0]
+        d["chosen_variation"] = chosen
+        d["plan_hash"] = req["plan_hashes"][chosen]               # from the held request, never from the form
+        if req.get("typed_phrase"):
+            d["typed_phrase"] = form.get("typed_phrase") or ""    # verbatim: the GATE decides whether it matches
+    return d
 
 
 # ---------------------------------------------------------------------------------------------- the page

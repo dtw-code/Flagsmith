@@ -1105,3 +1105,41 @@ The fast gate is unchanged by its removal (543 passed), which confirms nothing d
 `V4` had called a root `cleanup.yaml` planned work; the plan was wrong about where such a file belongs - it travels
 with the repository being cleaned, not with the tool.
 
+
+## J — single command, web UI for every decision
+
+`D-J-01` **The graphs were already web-ready; only the driver blocked.** Every gate is a LangGraph `interrupt()`
+checkpointed to SQLite; `review._drive_inner` blocks in `channel.ask`. `DbChannel.ask` records a `pending_asks` row
+and raises `Waiting` (an `Abort`), which the existing driver already treats as "nothing decided, state kept". So
+`review.py`, the four graphs and the gateway are unchanged. The old blocking `WebChannel` (`--web`) stays.
+
+`D-J-02` **Answer = `build_decision(request, form)`, extracted from `WebChannel.decide`.** Same function for both
+channels, so a hash, gate or proposal still never comes from the browser. The answer endpoint adds three server checks
+on top: the ask is still `open`, the A1 plan/evidence hashes still equal the proposal's (else the ask is withdrawn and
+the person told to look again), and the typed phrase matches. A2-A4 are bound by the graph itself on resume (diff
+hash, scan hash). Double submit is a no-op returning the first answer.
+
+`D-J-03` **An answer is consumed after the drive returns, not when handed over.** A crash in between replays the same
+decision into a replay-safe graph instead of losing it. A decision the graph rejects (`invalid`) is spent in memory
+and the next `ask` opens a fresh question carrying the reason.
+
+`D-J-04` **Nobody watching: the proposal waits at its gate forever, nothing is auto-approved.** One refinement: an A1
+ask older than its own `ttl_minutes` (60) is withdrawn and its graph thread deleted, so the person is re-asked with
+re-validated evidence instead of approving numbers from an hour ago. The home page shows how long each ask has waited.
+
+`D-J-05` **`NEXT_STEP` (nextstep.py), derived from `db.STATES`; a unit test fails on a missing state.** `CLEANUP_FAILED`
+maps to nothing: retry is a person's call, never a loop. `PR_RAISED` runs the finish graph, whose first node is a
+read-only merge check (poll every 120 s). Dry run ends at `APPROVED` with the preview recorded - there is no write
+backend, so nothing later can run; the proposals page says so.
+
+`D-J-06` **A3 coverage loss (`D-I9-16`): warn plus a required tick**, per the plan's recommendation. The card shows the
+before/after counts; approving without the box is refused on the server.
+
+`D-J-07` **Stack: Starlette + server-rendered HTML** (the I11 framework), a 3 s version poll that reloads only when no
+form field is focused or filled. Every POST goes through `_guard` (Host, Origin, CSRF) and `current_approver()`; a test
+fails if a POST route skips `_guard` (the Phase 5 hook).
+
+`D-J-08` **Not done in this pass:** pre-cycle `refresh` of results (needs the recompute call wired into the runner);
+GitHub login (Phase 5); chaos extension for `guardian run` (Phase 4); scenarios S15-S18 as `demo run` entries (covered
+by `tests/fixtures/test_runner_web.py` instead). Questions 1, 3 and 4 of the plan are answered by defaults: all
+experiments, warn plus tick, 300 s. Question 2: rollback is the same A1 gate and typed phrase (`ROLLBACK` proposals).

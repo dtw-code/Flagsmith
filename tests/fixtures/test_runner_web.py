@@ -1,0 +1,190 @@
+"""`guardian run` end to end, in one process and one thread: the runner's tick, the web UI's routes, the fake world.
+
+A person's clicks are HTTP posts through Starlette's TestClient. Nothing is approved except by such a post.
+"""
+import inspect
+import json
+
+import pytest
+from starlette.testclient import TestClient
+
+from guardian.runner.asks import AskStore, ack_required
+from guardian.runner.loop import Runner, get_status
+from guardian.store import audit, db
+from guardian.web.ui import Ui, build_ui
+from tests.live_helpers import make_cleanup
+
+
+class World:
+    def __init__(self, tmp_path):
+        self.rt, self.conn, self.source, self.store, self.repo = make_cleanup(tmp_path)
+        self.path = str(tmp_path / "guardian.db")
+        self.runner = Runner(lambda ch: self.rt, db_path=self.path, checkpoint_path=tmp_path / "cp.db")
+        self.runner.rt = self.rt
+        self.runner.channel.bind(self.conn)
+        self.rt.channel = self.runner.channel
+        self.runner.asks = self.runner.channel.store
+        self.ui = Ui(self.path, kill_switch=str(tmp_path / ".guardian_stop"), mode="live")
+        self.client = TestClient(build_ui(self.ui))
+
+    def tick(self, clear=False):
+        if clear:
+            self.runner.parked.clear()
+        self.runner.tick(300.0)
+
+    def ask(self, gate, pid=None):
+        rows = [a for a in AskStore(self.conn).open_asks() if a["gate"] == gate and (pid is None or a["proposal_id"] == pid)]
+        return rows[0] if rows else None
+
+    def post(self, ask, **fields):
+        return self.client.post(f"/asks/{ask['id']}/answer", data={"csrf_token": self.ui.csrf, **fields}, follow_redirects=False)
+
+    def pid(self, exp=9001):
+        return self.conn.execute("SELECT proposal_id FROM proposals WHERE experiment_id=?", (exp,)).fetchone()[0]
+
+    def status(self, pid):
+        return db.get_proposal(self.conn, pid)["status"]
+
+
+@pytest.fixture
+def w(tmp_path):
+    return World(tmp_path)
+
+
+def test_a_proposal_goes_from_creation_to_the_first_gate_with_no_command(w):
+    w.tick()
+    pid = w.pid()
+    ask = w.ask("A1", pid)
+    assert ask is not None and ask["kind"] == "rollout" and w.status(pid) == "PENDING_APPROVAL"
+    assert get_status(w.conn)["state"] == "running" and get_status(w.conn)["cycles"] == 1
+    page = w.client.get("/").text
+    assert "waiting for you" in page and "checkout_cta" in page and "LIVE" in page
+    w.tick()
+    assert len(AskStore(w.conn).for_proposal(pid)) == 1                 # ticking again while waiting adds nothing
+
+
+def test_a1_to_a_deleted_flag_purely_through_the_browser(w):
+    w.tick()
+    pid = w.pid()
+    a1 = w.ask("A1", pid)
+    card = w.client.get(f"/asks/{a1['id']}").text
+    assert "END 9001" in card and "IRREVERSIBLE" in card and "cannot be undone" in card
+    r = w.post(a1, decision="approve", typed_phrase="end 9001")             # a button alone, or a wrong phrase, decides nothing
+    assert r.status_code == 400 and w.status(pid) == "PENDING_APPROVAL" and w.ask("A1", pid)
+    assert w.post(a1, decision="approve", typed_phrase="END 9001").status_code == 303
+    w.tick()                                                              # resumes the graph, applies, verifies, offers cleanup
+    assert w.status(pid) == "CLEANUP_OFFERED" and w.store.effects
+    a2 = w.ask("A2", pid)
+    assert a2 and "nothing leaves this machine" in w.client.get(f"/asks/{a2['id']}").text
+    assert w.post(a2, decision="approve").status_code == 303
+    w.tick()
+    a3 = w.ask("A3", pid)
+    assert a3 and w.status(pid) == "PR_PENDING_APPROVAL"
+    req = json.loads(a3["payload_json"])
+    assert req["diff"] and "public once pushed" in w.client.get(f"/asks/{a3['id']}").text
+    if ack_required(req):                                                  # coverage loss: approving needs the ticked box (D-I9-16)
+        refused = w.post(a3, decision="approve")
+        assert refused.status_code == 400 and "tick the box" in refused.text and w.ask("A3", pid)
+    assert w.post(a3, decision="approve", ack="1").status_code == 303
+    w.tick()
+    assert w.status(pid) == "PR_RAISED" and w.ask("A4", pid) is None      # no merge capability: it waits for a person on GitHub
+    assert "merge the pull request on GitHub" in w.client.get("/proposals").text
+    w.tick(clear=True)
+    assert w.status(pid) == "PR_RAISED"
+    w.rt.github.fake_merge(1)                                             # stands in for the person merging
+    w.tick(clear=True)
+    assert w.status(pid) == "PR_MERGED"
+    a4 = w.ask("A4", pid)
+    assert a4 and "DELETE checkout_cta" in w.client.get(f"/asks/{a4['id']}").text
+    assert w.post(a4, decision="approve", typed_phrase="DELETE nope").status_code == 400
+    assert w.post(a4, decision="approve", typed_phrase="DELETE checkout_cta").status_code == 303
+    w.tick()
+    assert w.status(pid) == "FLAG_DELETED"
+    trace = w.client.get(f"/trace?proposal={pid}").text
+    assert "ASK_ANSWERED" in trace and "audit chain: OK" in trace and "human" in trace
+    assert audit.verify(w.conn).ok
+    answered = [e for e in audit.show(w.conn, pid) if e["type"] == "ASK_ANSWERED"]
+    assert [e["actor"] for e in answered] == ["human:local-operator"] * 4
+    assert all(a["status"] != "open" for a in AskStore(w.conn).for_proposal(pid))
+
+
+def test_evidence_moving_while_an_ask_is_open_withdraws_it(w):
+    w.tick()
+    pid = w.pid()
+    a1 = w.ask("A1", pid)
+    db.update_proposal_fields(w.conn, pid, evidence_hash="0" * 64)         # the evidence moved after it was shown
+    r = w.post(a1, decision="approve", typed_phrase="END 9001")
+    assert r.status_code == 409 and "changed" in r.text
+    assert AskStore(w.conn).get(a1["id"])["status"] == "withdrawn" and w.status(pid) == "PENDING_APPROVAL"
+    w.tick()                                                              # the graph asks again, with the evidence it now has
+    assert w.ask("A1", pid) is not None and w.ask("A1", pid)["id"] != a1["id"]
+
+
+def test_supersede_withdraws_the_open_ask(w):
+    w.tick()
+    pid = w.pid()
+    a1 = w.ask("A1", pid)
+    db.transition(w.conn, pid, "SUPERSEDED", actor="system")
+    w.tick()
+    assert AskStore(w.conn).get(a1["id"])["status"] == "withdrawn"
+    assert "withdrawn" in w.client.get(f"/asks/{a1['id']}").text
+
+
+def test_every_post_route_is_guarded_and_a_forged_post_is_refused(w):
+    w.tick()
+    pid = w.pid()
+    a1 = w.ask("A1", pid)
+    assert w.client.post(f"/asks/{a1['id']}/answer", data={"decision": "reject"}).status_code == 403          # no CSRF token
+    assert w.client.post(f"/asks/{a1['id']}/answer", data={"decision": "reject", "csrf_token": "x"}).status_code == 403
+    assert w.client.post("/killswitch/on", data={}).status_code == 403
+    bad = TestClient(build_ui(w.ui), base_url="http://evil.example")
+    assert bad.post(f"/asks/{a1['id']}/answer", data={"decision": "reject", "csrf_token": w.ui.csrf}).status_code == 403
+    assert w.status(pid) == "PENDING_APPROVAL" and not w.ui.kill_switch.exists()
+    posts = [r for r in build_ui(w.ui).routes if "POST" in (r.methods or ())]
+    assert posts and all("_guard(request)" in inspect.getsource(r.endpoint) for r in posts)                  # the Phase 5 hook point
+
+
+def test_kill_switch_is_audited_and_stops_the_driving(w):
+    w.tick()
+    pid = w.pid()
+    assert w.client.post("/killswitch/on", data={"csrf_token": w.ui.csrf}, follow_redirects=False).status_code == 303
+    assert w.ui.kill_switch.exists() and "Kill switch is ON" in w.client.get("/").text
+    a1 = w.ask("A1", pid)
+    w.post(a1, decision="approve", typed_phrase="END 9001")
+    w.tick()
+    assert w.status(pid) == "PENDING_APPROVAL" and not w.store.effects        # nothing was driven while the switch was on
+    assert w.client.post("/killswitch/off", data={"csrf_token": w.ui.csrf}, follow_redirects=False).status_code == 303
+    w.tick()
+    assert w.status(pid) == "CLEANUP_OFFERED"                                   # the answer was kept; it resumes after
+    kinds = [r["event_type"] for r in w.conn.execute("SELECT event_type FROM audit_events")]
+    assert "KILL_SWITCH_ON" in kinds and "KILL_SWITCH_OFF" in kinds
+
+
+def test_experiments_pages_show_the_verdict_and_the_reasons(w):
+    w.tick()
+    page = w.client.get("/experiments").text
+    assert "9001" in page and "WINNER" in page
+    detail = w.client.get("/experiments/9001").text
+    assert "Verdict (from stats.py)" in detail and "Deterministic reasons" in detail
+    assert w.client.get("/experiments/424242").status_code == 404
+
+
+def test_an_open_ask_survives_a_restart_and_is_still_answerable(w, tmp_path):
+    w.tick()
+    pid = w.pid()
+    a1 = w.ask("A1", pid)
+    n = len(AskStore(w.conn).for_proposal(pid))
+    again = Runner(lambda ch: w.rt, db_path=w.path, checkpoint_path=tmp_path / "cp.db")          # a new process: nothing in memory
+    again.rt = w.rt
+    again.channel.bind(w.conn)
+    again.asks = again.channel.store
+    w.rt.channel = again.channel
+    again.tick(300.0)
+    again.tick(300.0)
+    assert len(AskStore(w.conn).for_proposal(pid)) == n and w.ask("A1", pid)["id"] == a1["id"]      # no duplicate ask
+    assert w.post(a1, decision="approve", typed_phrase="END 9001").status_code == 303
+    assert w.post(a1, decision="reject").status_code == 303                                         # double submit: first answer stands
+    again.tick(300.0)
+    assert w.status(pid) == "CLEANUP_OFFERED"
+    ends = [r for r in w.conn.execute("SELECT * FROM action_log WHERE proposal_id=? AND tool LIKE '%experiment_complete'", (pid,))]
+    assert [r["status"] for r in ends].count("SUCCEEDED") == 1                                      # one write, not two

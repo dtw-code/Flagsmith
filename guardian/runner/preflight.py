@@ -1,0 +1,84 @@
+"""Startup preflight: what this process is about to do, and whether it may. Names only, never values. Fails closed."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+@dataclass
+class Check:
+    name: str
+    ok: bool
+    detail: str
+
+
+@dataclass
+class Preflight:
+    mode: str = "dry_run"
+    live: bool = False
+    source: str = "fixtures"
+    target: str = ""
+    kill_switch: bool = False
+    checks: list[Check] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return all(c.ok for c in self.checks)
+
+    @property
+    def failures(self) -> list[Check]:
+        return [c for c in self.checks if not c.ok]
+
+
+def required_secrets(mode: str, source: str, github_mode: str) -> list[str]:
+    need = ["APPROVAL_HMAC_SECRET"]                                 # without it no approval can be minted
+    if source == "mcp":
+        need.append("FLAGSMITH_API_KEY")
+    if mode == "live":
+        need += ["FLAGSMITH_API_KEY", "FLAGSMITH_CLIENT_ENV_KEY"]
+    if github_mode == "real":
+        need.append("GITHUB_TOKEN")
+    return list(dict.fromkeys(need))
+
+
+def run(root: Path = ROOT) -> Preflight:
+    from ..policy import load as load_policy
+    from ..setup.config import load as load_config
+    from ..setup.store import SecretStore
+
+    mode = os.environ.get("GUARDIAN_MODE", "dry_run")
+    pf = Preflight(mode=mode, live=mode == "live")
+    try:
+        policy = load_policy(root / "policy.yaml")
+        pf.checks.append(Check("policy", True, f"policy.yaml v{policy.policy_version} loaded, no unknown keys"))
+        pf.source = os.environ.get("RESULTS_SOURCE", policy.results_source)
+        pf.kill_switch = Path(policy.kill_switch_file).exists()
+    except Exception as e:  # noqa: BLE001
+        policy = None
+        pf.checks.append(Check("policy", False, f"policy.yaml did not load: {e}"))
+    if mode not in ("dry_run", "live"):
+        pf.checks.append(Check("mode", False, f"GUARDIAN_MODE must be dry_run or live, got {mode!r}"))
+    else:
+        pf.checks.append(Check("mode", True, "DRY RUN: nothing can be written" if mode == "dry_run" else "LIVE: approvals write to the real service"))
+    if pf.source not in ("fixtures", "mcp"):
+        pf.checks.append(Check("source", False, f"RESULTS_SOURCE must be fixtures or mcp, got {pf.source!r}"))
+    try:
+        cfg = load_config(root=root)
+        project = int(os.environ.get("GUARDIAN_PROJECT_ID", 0) or 0) or cfg.flagsmith.project_id
+        pf.target = (f"Flagsmith project {project}" if pf.source == "mcp" else "fixture world") + \
+                    f", repo {os.environ.get('TARGET_REPO_PATH') or cfg.target_repo_path or '(demo repo)'}"
+    except Exception as e:  # noqa: BLE001
+        pf.checks.append(Check("config", False, f"guardian.yaml did not load: {e}"))
+    store = SecretStore(path=root / ".env")
+    have = set(store.names_present()) | {k for k in ("APPROVAL_HMAC_SECRET", "FLAGSMITH_API_KEY", "FLAGSMITH_CLIENT_ENV_KEY", "GITHUB_TOKEN", "OPENROUTER_API_KEY") if os.environ.get(k)}
+    need = required_secrets(mode, pf.source, os.environ.get("GITHUB_MODE", "fake"))
+    missing = [n for n in need if n not in have]
+    pf.checks.append(Check("credentials", not missing,
+                           "present: " + (", ".join(n for n in need if n in have) or "none needed")
+                           + ("; MISSING: " + ", ".join(missing) if missing else "")))
+    if mode == "live" and os.environ.get("GUARDIAN_REPLAY_DIR"):
+        pf.checks.append(Check("replay", False, "a replay may not drive live writes"))
+    return pf

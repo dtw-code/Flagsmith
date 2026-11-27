@@ -81,3 +81,17 @@ CREATE TABLE IF NOT EXISTS verification_runs (
 CREATE TABLE IF NOT EXISTS pull_requests (
   job_id TEXT NOT NULL, branch TEXT, head_sha TEXT, pr_number INTEGER, pr_url TEXT, status TEXT
 );
+
+-- Asks the web UI answers (plan: single-command pipeline). One OPEN ask per (proposal, gate), enforced by the index.
+-- payload_json is exactly what the person is shown (the graph's ApprovalRequest): no secrets, never the token.
+CREATE TABLE IF NOT EXISTS pending_asks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, proposal_id TEXT NOT NULL, gate TEXT NOT NULL, kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL, plan_hash TEXT NOT NULL, evidence_hash TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('open','answered','withdrawn')),
+  answer_json TEXT, answered_by TEXT, created_at TEXT NOT NULL, answered_at TEXT, consumed_at TEXT, note TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pending_asks_one_open ON pending_asks(proposal_id, gate) WHERE status='open';
+CREATE INDEX IF NOT EXISTS pending_asks_status ON pending_asks(status, id);
+
+-- What the runner is doing, readable by the UI and by the next process after a crash.
+CREATE TABLE IF NOT EXISTS runner_status (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);

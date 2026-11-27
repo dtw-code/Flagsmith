@@ -1,0 +1,212 @@
+"""The runner: one worker, proposals one at a time oldest first, pausing only at the gates.
+
+It adds no business logic. A tick runs the monitor when it is due, then looks each proposal's state up in NEXT_STEP and
+calls the existing graph driver. A graph that reaches a gate records an ask (DbChannel) and the runner moves on; when a
+person answers, the next tick resumes that graph from its checkpoint.
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+import traceback
+from pathlib import Path
+from typing import Any, Callable
+
+from ..store import audit, db
+from .asks import AskStore, DbChannel
+from .nextstep import CLEANUP, FINISH, NEXT_STEP, REVIEW
+
+HOLD = {"not_pending", "not_ready", "deferred", "dry_run_preview", "approved_no_preview", "approved", "no_references",
+        "rejected", "pr_approved", "already_deleted", "deleted", "superseded", "voided"}   # nothing to do until the state changes
+POLL = {"not_merged": 120.0, "github_error": 300.0}                                       # seconds between read-only polls
+DEFAULT_PARK = 300.0
+BACKOFF_FIRST, BACKOFF_CAP = 30.0, 900.0
+PASSES = 10                                                                               # progress passes within one tick
+
+
+def set_status(conn, **fields: Any) -> dict:
+    row = conn.execute("SELECT value_json FROM runner_status WHERE key='runner'").fetchone()
+    cur = json.loads(row["value_json"]) if row else {}
+    cur.update(fields)
+    conn.execute("INSERT INTO runner_status(key,value_json,updated_at) VALUES ('runner',?,?) "
+                 "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+                 (json.dumps(cur, default=str), db.now_iso()))
+    return cur
+
+
+def get_status(conn) -> dict:
+    row = conn.execute("SELECT value_json, updated_at FROM runner_status WHERE key='runner'").fetchone()
+    return {**json.loads(row["value_json"]), "updated_at": row["updated_at"]} if row else {}
+
+
+class Runner:
+    def __init__(self, build_runtime: Callable[[Any], Any], *, db_path: str, checkpoint_path: str | Path,
+                 poll_interval: float | None = None, tick_seconds: float = 2.0, ask_ttl_minutes: float | None = None):
+        self.build_runtime = build_runtime
+        self.db_path = db_path
+        self.checkpoint_path = checkpoint_path
+        self.poll_interval = poll_interval
+        self.tick_seconds = tick_seconds
+        self.ask_ttl_minutes = ask_ttl_minutes
+        self.rt = None
+        self.channel = DbChannel()
+        self.asks: AskStore | None = None
+        self.parked: dict[str, tuple[str, float]] = {}
+        self.failures: dict[str, int] = {}
+        self.last_note: dict[str, tuple] = {}
+        self.next_monitor = 0.0
+        self.cycles = 0
+        self.errors: list[dict] = []
+
+    # ------------------------------------------------------------------ lifecycle
+    def run(self, stop: threading.Event, wake: threading.Event) -> None:
+        """The worker thread. Everything that touches SQLite is created here, in the thread that uses it."""
+        from .. import app
+        boot = db.open_db(self.db_path)
+        set_status(boot, state="starting", started=db.now_iso(), pid=__import__("os").getpid())
+        try:
+            self.rt = self.build_runtime(self.channel)
+            self.channel.bind(self.rt.conn, getattr(getattr(self.rt.gateway, "redactor", None), "text", None))
+            self.asks = self.channel.store
+        except Exception as e:  # noqa: BLE001   (NotWired, MissingSecret, PolicyError ...: fail closed, say why, run nothing)
+            set_status(boot, state="blocked", message=f"{type(e).__name__}: {e}"[:500])
+            audit.append(boot, "RUNNER_BLOCKED", "runner", payload={"error": f"{type(e).__name__}: {e}"[:500]})
+            while not stop.wait(1.0):
+                pass
+            return
+        interval = self.poll_interval if self.poll_interval is not None else float(self.rt.policy.poll_interval_seconds)
+        set_status(self.rt.conn, state="running", message=None, mode=self.rt.gateway.mode, poll_interval=interval)
+        audit.append(self.rt.conn, "RUNNER_STARTED", "runner", payload={"mode": self.rt.gateway.mode, "poll_interval": interval})
+        try:
+            while not stop.is_set():
+                try:
+                    self.tick(interval)
+                except Exception as e:  # noqa: BLE001
+                    self._error("tick", e)
+                wake.wait(self.tick_seconds)
+                wake.clear()
+        finally:
+            try:
+                set_status(self.rt.conn, state="stopped")
+                audit.append(self.rt.conn, "RUNNER_STOPPED", "runner", payload={"cycles": self.cycles})
+            except Exception:  # noqa: BLE001
+                pass
+            close = getattr(getattr(self.rt.source, "transport", None), "close", None)
+            if close:
+                close()
+
+    # ------------------------------------------------------------------ one tick
+    def tick(self, interval: float) -> None:
+        rt, now = self.rt, time.monotonic()
+        killed = rt.killed()
+        set_status(rt.conn, last_tick=db.now_iso(), kill_switch=killed, state="killed" if killed else "running")
+        if now >= self.next_monitor:
+            self._monitor(interval)
+        if killed:                                                  # reads are harmless; nothing is driven while the switch is on
+            return
+        self.asks.withdraw_orphans()
+        for _ in range(PASSES):
+            moved = False
+            for row in self._proposals():
+                moved |= self._step(row)
+            if not moved:
+                break
+            self.asks.withdraw_orphans()
+
+    def _monitor(self, interval: float) -> None:
+        from ..graphs.monitor import run_monitor
+        rt = self.rt
+        try:
+            state = run_monitor(rt, max_cycles=1)
+            self.cycles += 1
+            self.next_monitor = time.monotonic() + interval
+            set_status(rt.conn, last_cycle=db.now_iso(), cycles=self.cycles, last_totals=state.get("totals"),
+                       next_cycle_in=interval)
+        except Exception as e:  # noqa: BLE001
+            self.next_monitor = time.monotonic() + min(interval, BACKOFF_FIRST)
+            self._error("monitor", e)
+
+    def _proposals(self) -> list:
+        marks = ",".join("?" * len(NEXT_STEP))
+        rows = self.rt.conn.execute(f"SELECT * FROM proposals WHERE status IN ({marks}) ORDER BY created_at, proposal_id",
+                                    tuple(NEXT_STEP)).fetchall()
+        return [r for r in rows if NEXT_STEP.get(r["status"])]
+
+    # ------------------------------------------------------------------ one proposal
+    def _step(self, row) -> bool:
+        """Returns True when the proposal moved (so another pass may find more to do)."""
+        pid, status, now = row["proposal_id"], row["status"], time.monotonic()
+        action = NEXT_STEP[status]
+        ask = self.asks.active(pid)
+        if ask is not None and ask["status"] == "open":
+            return self._refresh_if_old(ask, row)
+        if ask is None:
+            held = self.parked.get(pid)
+            if held and held[0] == status and now < held[1]:
+                return False
+        try:
+            res = self._drive(action, pid)
+        except Exception as e:  # noqa: BLE001
+            n = self.failures[pid] = self.failures.get(pid, 0) + 1
+            self.parked[pid] = (status, now + min(BACKOFF_CAP, BACKOFF_FIRST * 2 ** (n - 1)))
+            self._error(f"{action}:{pid}", e, proposal_id=pid)
+            return False
+        self.failures.pop(pid, None)
+        self.channel.finish(pid)
+        outcome, reason = res.get("outcome"), res.get("reason")
+        if outcome == "invalid":
+            self.channel._notice[pid] = reason or "the answer was not accepted"
+        new = db.get_proposal(self.rt.conn, pid)["status"]
+        delay = 0.0 if outcome in (None, "aborted", "invalid") else POLL.get(outcome, DEFAULT_PARK if outcome not in HOLD else 10 ** 9)
+        self.parked[pid] = (status, now + delay)                     # keyed by the state it was run in: a new state is never held
+        if (status, new, outcome) != self.last_note.get(pid):
+            self.last_note[pid] = (status, new, outcome)
+            if outcome not in ("aborted", "not_merged", "not_pending"):
+                audit.append(self.rt.conn, "RUNNER_STEP", "runner", proposal_id=pid,
+                             payload={"action": action, "from": status, "to": new, "outcome": outcome, "reason": (reason or "")[:300]})
+        return new != status or outcome == "invalid"
+
+    def _drive(self, action: str, pid: str) -> dict:
+        from .. import review
+        fn = {REVIEW: review.run_review, CLEANUP: review.run_cleanup, FINISH: review.run_finish}[action]
+        return fn(self.rt, pid, checkpoint_path=self.checkpoint_path)
+
+    def _refresh_if_old(self, ask, row) -> bool:
+        """A1 shows live numbers that go stale. An ask older than its own ttl is withdrawn and its graph restarted, so
+        the person is re-asked with fresh evidence instead of approving what was true an hour ago. Nothing is ever
+        auto-approved: it waits at the gate for as long as it takes."""
+        if ask["gate"] != "A1":
+            return False
+        req = json.loads(ask["payload_json"])
+        ttl = self.ask_ttl_minutes if self.ask_ttl_minutes is not None else float(req.get("ttl_minutes") or 60)
+        age = (time.time() - _parse(ask["created_at"])) / 60
+        if age < ttl:
+            return False
+        self.asks.withdraw(ask["id"], f"older than {ttl:.0f} minutes: re-checking the evidence")
+        self._reset_thread(row["proposal_id"])
+        return True
+
+    def _reset_thread(self, thread_id: str) -> None:
+        from ..review import open_checkpointer
+        cp = open_checkpointer(self.checkpoint_path)
+        try:
+            cp.delete_thread(thread_id)
+        finally:
+            cp.conn.close()
+
+    # ------------------------------------------------------------------ errors
+    def _error(self, where: str, e: Exception, proposal_id: str | None = None) -> None:
+        msg = f"{type(e).__name__}: {e}"[:400]
+        self.errors = [*self.errors, {"at": db.now_iso(), "where": where, "error": msg}][-8:]
+        try:
+            audit.append(self.rt.conn, "RUNNER_ERROR", "runner", proposal_id=proposal_id,
+                         payload={"where": where, "error": msg, "trace": traceback.format_exc()[-800:]})
+            set_status(self.rt.conn, errors=self.errors, last_error=msg)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _parse(iso: str) -> float:
+    from datetime import datetime
+    return datetime.fromisoformat(iso).timestamp()

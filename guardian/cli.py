@@ -12,7 +12,7 @@ from . import doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOCK_FILE = ".guardian/fixture_clock.json"
-USAGE = ("usage: guardian sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | refresh [<experiment id>...] [--environment N] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live|--replay] | inbox [--live|--replay] | review <proposal_id> [--live|--replay] [--web [--port N]] | cleanup <proposal_id> [--web [--port N]] | finish <proposal_id> [--web [--port N]] | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
+USAGE = ("usage: guardian run [--live|--replay] [--port N] [--poll-seconds N] | sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|llm|metrics|slack|approval] [--check] [--rotate NAME] | refresh [<experiment id>...] [--environment N] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live|--replay] | inbox [--live|--replay] | review <proposal_id> [--live|--replay] [--web [--port N]] | cleanup <proposal_id> [--web [--port N]] | finish <proposal_id> [--web [--port N]] | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
          "flags stale [--repo PATH] [--live|--replay] | audit show --proposal <id> | --experiment <id> | audit verify | fixtures advance|reset")
 
 
@@ -510,7 +510,7 @@ def main(argv: list[str] | None = None) -> int:
         print(USAGE)
         return 2
     cmd = a[0]
-    if cmd in ("watch", "review", "inbox", "audit", "flags"):
+    if cmd in ("watch", "review", "inbox", "audit", "flags", "run"):
         if "--replay" in a:                                         # recorded live payloads, no network (D-I7-01)
             os.environ["RESULTS_SOURCE"] = "mcp"
             os.environ["GUARDIAN_REPLAY_DIR"] = os.environ.get("GUARDIAN_REPLAY_DIR") or "fixtures/replay_661"
@@ -536,6 +536,10 @@ def main(argv: list[str] | None = None) -> int:
         print(verdicts.live_detail(evidence) if detail
               else verdicts.render(verdicts.live_rows(evidence)))
         return 0
+    if cmd == "run":
+        from .runner.service import run_service
+        poll = _arg(a, "--poll-seconds")
+        return run_service(port=int(_arg(a, "--port") or 8765), poll_interval=float(poll) if poll else None)
     if cmd == "watch":
         return _watch(a)
     if cmd == "setup":

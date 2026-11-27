@@ -1,0 +1,126 @@
+"""The runner's pure parts: the NEXT_STEP table, the ask store's refusals, the instance lock, preflight."""
+import json
+
+import pytest
+
+from guardian.runner import nextstep
+from guardian.runner.asks import AskRefused, AskStore, DbChannel, Waiting, ack_required, current_approver, plan_digest
+from guardian.runner.lock import AlreadyRunning, InstanceLock
+from guardian.runner.preflight import required_secrets
+from guardian.store import db
+
+EV, PH = "e" * 64, "p" * 64
+
+
+def test_every_state_has_a_next_step_decision():
+    assert nextstep.missing_states() == [], "a new proposal state must say what the runner does with it"
+    assert set(nextstep.NEXT_STEP) == set(db.STATES)
+    assert all(nextstep.NEXT_STEP[s] is None for s in nextstep.TERMINAL)
+
+
+def make_world(status="PENDING_APPROVAL"):
+    conn = db.open_db(":memory:", synchronous="OFF")
+    pid = db.create_proposal(conn, kind="ROLLBACK", experiment_id=1, environment_id=2, feature_id=3, feature_name="f", verdict="SEVERE_HARM",
+                             priority="HIGH", plan_hash=PH, evidence_hash=EV)
+    db.update_proposal_fields(conn, pid, to_state_json=json.dumps({"plan_hashes": {"control": PH}}))
+    return conn, pid
+
+
+def request(pid, **over):
+    r = {"proposal_id": pid, "gate": "A1", "kind": "ROLLBACK", "headline": "h", "priority": "HIGH", "alert": True, "verdict": "SEVERE_HARM",
+         "experiment_id": 1, "experiment_name": "x", "feature_name": "f", "environment_id": 2, "mode": "dry_run", "evidence_hash": EV,
+         "evidence_lines": [], "candidates": ["control"], "choose_required": False, "plan_hashes": {"control": PH},
+         "typed_phrase": "END 1", "steps": [], "steps_by_candidate": {}, "ttl_minutes": 60}
+    r.update(over)
+    return r
+
+
+def test_ask_opens_once_and_answer_needs_the_typed_phrase():
+    conn, pid = make_world()
+    ch = DbChannel(conn)
+    for _ in range(3):                                           # asking again while open is a no-op, never a second row
+        with pytest.raises(Waiting):
+            ch.ask(request(pid))
+    assert len(ch.store.open_asks()) == 1
+    ask = ch.store.open_asks()[0]
+    with pytest.raises(AskRefused, match="END 1"):
+        ch.store.answer(ask["id"], {"decision": "approve", "typed_phrase": "end 1"}, current_approver())
+    assert ch.store.get(ask["id"])["status"] == "open"
+    ok = ch.store.answer(ask["id"], {"decision": "approve", "typed_phrase": "END 1"}, "local-operator")
+    assert ok.ok and not ok.duplicate
+    again = ch.store.answer(ask["id"], {"decision": "reject"}, "local-operator")      # double submit: the first answer stands
+    assert again.duplicate and json.loads(ch.store.get(ask["id"])["answer_json"])["decision"] == "approve"
+    d = ch.ask(request(pid))                                      # the graph gets the decision back, with hashes from the request
+    assert d["decision"] == "approve" and d["actor"] == "human:local-operator" and d["plan_hash"] == PH and d["evidence_hash"] == EV
+
+
+def test_changed_evidence_withdraws_the_ask_and_refuses_the_answer():
+    conn, pid = make_world()
+    ch = DbChannel(conn)
+    with pytest.raises(Waiting):
+        ch.ask(request(pid))
+    ask = ch.store.open_asks()[0]
+    db.update_proposal_fields(conn, pid, evidence_hash="f" * 64)
+    with pytest.raises(AskRefused, match="changed"):
+        ch.store.answer(ask["id"], {"decision": "approve", "typed_phrase": "END 1"}, "local-operator")
+    assert ch.store.get(ask["id"])["status"] == "withdrawn"
+    with pytest.raises(Waiting):                                  # and the graph's next ask is a new row with the new hash
+        ch.ask(request(pid, evidence_hash="f" * 64))
+    assert [a["status"] for a in ch.store.for_proposal(pid)] == ["withdrawn", "open"]
+
+
+def test_a_changed_plan_replaces_the_open_ask():
+    conn, pid = make_world()
+    ch = DbChannel(conn)
+    with pytest.raises(Waiting):
+        ch.ask(request(pid))
+    with pytest.raises(Waiting):
+        ch.ask(request(pid, plan_hashes={"control": "q" * 64}))
+    assert [a["status"] for a in ch.store.for_proposal(pid)] == ["withdrawn", "open"]
+
+
+def test_orphans_are_withdrawn_when_the_proposal_leaves_the_gate():
+    conn, pid = make_world()
+    ch = DbChannel(conn)
+    with pytest.raises(Waiting):
+        ch.ask(request(pid))
+    db.transition(conn, pid, "SUPERSEDED", actor="system")
+    assert ch.store.withdraw_orphans() == 1 and ch.store.open_asks() == []
+    with pytest.raises(AskRefused):
+        ch.store.answer(ch.store.for_proposal(pid)[0]["id"], {"decision": "reject"}, "local-operator")
+
+
+def test_an_answer_the_graph_rejects_becomes_a_fresh_question():
+    conn, pid = make_world()
+    ch = DbChannel(conn)
+    with pytest.raises(Waiting):
+        ch.ask(request(pid))
+    ch.store.answer(ch.store.open_asks()[0]["id"], {"decision": "reject"}, "local-operator")
+    ch.ask(request(pid))                                          # served once
+    with pytest.raises(Waiting):                                  # asked again: the spent answer is consumed, a new ask opens
+        ch.ask(request(pid))
+    assert [a["status"] for a in ch.store.for_proposal(pid)] == ["answered", "open"]
+
+
+def test_a3_with_fewer_passing_tests_needs_the_tick():
+    conn, pid = make_world("CLEANUP_RUNNING")
+    r = request(pid, gate="A3", typed_phrase=None, evidence_lines=["5 fewer tests pass than before (12 to 7)."])
+    assert ack_required(r) and not ack_required(request(pid, gate="A3"))
+    assert plan_digest(r) == plan_digest(request(pid))
+
+
+def test_lock_refuses_a_second_instance_and_survives_a_dead_owner(tmp_path):
+    a = InstanceLock(tmp_path / "x.lock")
+    a.acquire()
+    with pytest.raises(AlreadyRunning):
+        InstanceLock(tmp_path / "x.lock").acquire()
+    a.release()
+    InstanceLock(tmp_path / "x.lock").acquire()                   # released: free again
+    (tmp_path / "y.lock").write_text(json.dumps({"pid": 2 ** 22 + 12345, "heartbeat": 9e12}))
+    InstanceLock(tmp_path / "y.lock").acquire()                   # fresh heartbeat but no such process: taken over
+
+
+def test_preflight_names_the_secrets_each_mode_needs():
+    assert required_secrets("dry_run", "fixtures", "fake") == ["APPROVAL_HMAC_SECRET"]
+    live = required_secrets("live", "mcp", "real")
+    assert {"FLAGSMITH_API_KEY", "FLAGSMITH_CLIENT_ENV_KEY", "APPROVAL_HMAC_SECRET", "GITHUB_TOKEN"} <= set(live)

@@ -52,7 +52,7 @@ MARKS = {
         "test_drift.py",
         "test_sim.py",
         "test_policy_live.py", "test_refresh.py", "test_coder_openrouter.py", "test_cleanup_limits.py",
-        "test_web_channel.py",
+        "test_web_channel.py", "test_runner.py",
     },
     "fixtures": {
         "test_fixtures.py", "test_monitor.py", "test_proposal.py", "test_apply.py",
@@ -63,7 +63,7 @@ MARKS = {
         "test_live_read.py",
         "test_live_monitor.py", "test_live_proposal.py", "test_live_apply.py",
         "test_s3_semantics.py",
-        "test_web_gate.py",
+        "test_web_gate.py", "test_runner_web.py",
     },
     "slow": {
         "test_cleanup.py", "test_publish.py",

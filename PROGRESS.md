@@ -6,6 +6,10 @@ here is wrong, the code wins — fix this file in the same commit.
 
 Last updated: **I12 complete — every milestone is done** · 2026-11-27
 
+**J (single command + web UI) — phases 0-3 built, uncommitted:** `guardian run` (`guardian/runner/`, `guardian/web/ui.py`),
+tests `tests/unit/test_runner.py`, `tests/fixtures/test_runner_web.py`; rulings `D-J-01..08`, note `checkpoints/J0.md`.
+Open: pre-cycle refresh, chaos for `run` (Phase 4), GitHub login (Phase 5), live-mode smoke.
+
 ---
 
 ## 1. Read-this-much rule
