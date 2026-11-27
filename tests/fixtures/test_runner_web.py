@@ -188,3 +188,20 @@ def test_an_open_ask_survives_a_restart_and_is_still_answerable(w, tmp_path):
     assert w.status(pid) == "CLEANUP_OFFERED"
     ends = [r for r in w.conn.execute("SELECT * FROM action_log WHERE proposal_id=? AND tool LIKE '%experiment_complete'", (pid,))]
     assert [r["status"] for r in ends].count("SUCCEEDED") == 1                                      # one write, not two
+
+
+def test_trace_is_newest_first_and_dates_are_readable(w):
+    import re
+    from datetime import datetime
+    w.tick()
+    w.post(w.ask("A1", w.pid()), decision="reject")
+    page = w.client.get("/trace").text
+    stamps = re.findall(r"<time datetime=['\"]([^'\"]+)", page)
+    assert len(stamps) > 10
+    parsed = [datetime.fromisoformat(s.replace("Z", "+00:00")) for s in stamps]
+    assert parsed == sorted(parsed, reverse=True)                              # latest first, across audit and gateway rows
+    assert "when (newest first)" in page
+    exp = w.client.get("/experiments").text
+    assert re.search(r"\d{2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}:\d{2} \(UTC", exp)   # e.g. 27 Nov 2026, 19:35:09 (UTC+05:30)
+    detail = w.client.get("/experiments/9001").text
+    assert "evaluated <time" in detail and "results as of <time" in detail

@@ -68,7 +68,7 @@ MARKS = {
     "slow": {
         "test_cleanup.py", "test_publish.py",
         "test_apply_crash.py", "test_cleanup_crash.py", "test_finish_crash.py",
-        "test_proposal_crash.py",
+        "test_proposal_crash.py", "test_runner_crash.py",
     },
     "sandbox": set(),
     "live": set(),

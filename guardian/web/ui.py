@@ -53,12 +53,41 @@ function tick(){fetch('/api/version',{cache:'no-store'}).then(function(r){return
 if(v!==null&&j.v!==v&&!dirty()){location.reload();return}v=j.v}).catch(function(){})}tick();setInterval(tick,3000)})();"""
 
 
+def _parse(iso) -> datetime | None:
+    try:
+        d = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def _offset(d: datetime) -> str:
+    z = d.strftime("%z") or "+0000"
+    return "UTC" if z == "+0000" else f"UTC{z[:3]}:{z[3:]}"
+
+
+def fmt_dt(iso) -> str:
+    """'27 Nov 2026, 19:35:09 (UTC+05:30)': the operator's own clock, with the offset spelled out."""
+    d = _parse(iso)
+    if d is None:
+        return "unknown"
+    d = d.astimezone()
+    return d.strftime("%d %b %Y, %H:%M:%S") + f" ({_offset(d)})"
+
+
+def when(iso) -> str:
+    """An absolute date and time plus how long ago; the raw ISO value is the tooltip."""
+    if not iso:
+        return '<span class=mut>not yet</span>'
+    return f'<time datetime="{_esc(iso)}" title="{_esc(iso)}">{_esc(fmt_dt(iso))}</time> <span class=mut>({_esc(_ago(iso))})</span>'
+
+
 def _ago(iso: str | None) -> str:
     if not iso:
         return "never"
     try:
-        s = max(0, int(time.time() - datetime.fromisoformat(iso).timestamp()))
-    except ValueError:
+        s = max(0, int(time.time() - _parse(iso).timestamp()))
+    except (ValueError, AttributeError):
         return str(iso)
     return f"{s}s ago" if s < 120 else f"{s // 60}m ago" if s < 7200 else f"{s // 3600}h {(s % 3600) // 60}m ago"
 
@@ -208,7 +237,7 @@ def trace_rows(conn, *, proposal: str | None = None, actor: str | None = None, r
                      "sim": "SIMULATED" if r["dry_run"] else "real"})
     if actor:
         rows = [x for x in rows if x["actor"] == actor or x["actor"].startswith(actor + ":")]
-    rows.sort(key=lambda x: (x["ts"], x["id"]), reverse=True)
+    rows.sort(key=lambda x: ((_parse(x["ts"]) or datetime.min.replace(tzinfo=timezone.utc)).timestamp(), int(x["id"][1:])), reverse=True)   # newest first
     return rows[:limit]
 
 
@@ -217,15 +246,20 @@ def _detail(p: dict) -> str:
     return " " + ", ".join(f"{k}={str(p[k])[:90]}" for k in keys[:6]) if keys else ""
 
 
+def _t(iso) -> str:
+    d = _parse(iso)
+    return d.astimezone().strftime("%d %b %H:%M:%S") if d else str(iso)
+
+
 def trace_table(rows: list[dict]) -> str:
     if not rows:
         return "<p class=mut>Nothing recorded yet.</p>"
     body = "".join(
-        f"<tr><td class=mut>{_esc(r['ts'][11:19])}</td><td><a href='/trace?proposal={quote(str(r['proposal']))}'>{_esc(r['proposal'] or '')}</a></td>"
+        f"<tr><td style='white-space:nowrap'><time datetime='{_esc(r['ts'])}' title='{_esc(r['ts'])}'>{_esc(_t(r['ts']))}</time></td><td><a href='/trace?proposal={quote(str(r['proposal']))}'>{_esc(r['proposal'] or '')}</a></td>"
         f"<td>{_esc(r['actor'])}</td><td>{_esc(r['what'])}</td><td>{_esc(r['step'])}</td>"
         f"<td>{_pill(r['outcome'], 'bad' if r['outcome'].startswith('FAILED') or 'RECONCILE' in r['outcome'] else '') if r['outcome'] else ''}</td>"
         f"<td class=mut>{_esc(r['sim'])}</td></tr>" for r in rows)
-    return ("<table><tr><th>time (UTC)</th><th>proposal</th><th>actor</th><th>what happened</th><th>step</th><th>outcome</th><th></th></tr>"
+    return ("<table><tr><th>when (newest first)</th><th>proposal</th><th>actor</th><th>what happened</th><th>step</th><th>outcome</th><th></th></tr>"
             + body + "</table>")
 
 
@@ -343,10 +377,10 @@ def build_ui(ui: Ui):
         body = "".join(
             f"<tr><td><a href='/experiments/{r['id']}'>{r['id']}</a></td><td>{_esc(r['name'] or '')}</td><td>{_pill(r['verdict'], 'bad' if r['verdict'] in ('HARMFUL_VARIANT', 'SEVERE_HARM', 'SYSTEMIC_FAILURE') else 'good' if r['verdict'].startswith('WINNER') else '')}</td>"
             f"<td>{'trusted' if r['trusted'] else _pill('untrusted: ' + ', '.join(x.get('code', '?') for x in r['reasons'][:3]), 'bad')}</td>"
-            f"<td>{_esc(r['primary'] or '')}</td><td class=mut>{_esc(r['as_of'] or '')}</td>"
+            f"<td>{_esc(r['primary'] or '')}</td><td>{when(r['as_of'])}</td>"
             f"<td>{(_esc(r['proposal']['proposal_id']) + ' ' + _pill(r['proposal']['status'])) if r['proposal'] else ''}</td></tr>" for r in rows)
         return html(request, layout(ui, c, "Experiments", "<h1>Experiments</h1>" + (
-            "<table><tr><th>id</th><th>name</th><th>verdict</th><th>data</th><th>primary metric</th><th>as of</th><th>proposal</th></tr>" + body + "</table>"
+            "<table><tr><th>id</th><th>name</th><th>verdict</th><th>data</th><th>primary metric</th><th>results as of</th><th>proposal</th></tr>" + body + "</table>"
             if rows else "<p class=mut>No experiment evaluated yet. The runner evaluates on its first cycle.</p>"), "exp"))
 
     async def exp_detail(request):
@@ -372,7 +406,7 @@ def build_ui(ui: Ui):
                 pass
         prop = (f"<p>Proposal <a href='/trace?proposal={_esc(r['proposal']['proposal_id'])}'>{_esc(r['proposal']['proposal_id'])}</a> {_pill(r['proposal']['status'])}</p>"
                 if r["proposal"] else "<p class=mut>No proposal.</p>")
-        body = (f"<h1>Experiment {r['id']} {_esc(r['name'] or '')}</h1><p class=sub>evaluated {_esc(r['evaluated'])} &middot; results as of {_esc(r['as_of'] or '?')}</p>"
+        body = (f"<h1>Experiment {r['id']} {_esc(r['name'] or '')}</h1><p class=sub>evaluated {when(r['evaluated'])} &middot; results as of {when(r['as_of'])}</p>"
                 f"<div class=card><strong>Verdict (from stats.py)</strong> {_pill(r['verdict'])} priority {_esc(r['priority'])} &middot; data {'trusted' if r['trusted'] else 'NOT trusted'}"
                 f"<p class=mut>Deterministic reasons:</p><ul>{reasons or '<li class=mut>none recorded</li>'}</ul></div>{wording}{prop}{metrics}")
         return html(request, layout(ui, c, f"Experiment {eid}", body, "exp"))
@@ -394,7 +428,7 @@ def build_ui(ui: Ui):
             if p["status"] == "APPROVED" and (runner_loop.get_status(c).get("mode") or ui.mode) == "dry_run":
                 wait = "nothing: dry run records the preview and writes nothing"
             out.append(f"<div class=card><div class=row><strong>{_esc(p['feature_name'])}</strong> {_pill(p['verdict'])} {_pill(p['status'])} "
-                       f"<span class=mut>{_esc(p['proposal_id'])} &middot; experiment {p['experiment_id']} &middot; {_esc(_ago(p['created_at']))}</span></div>"
+                       f"<span class=mut>{_esc(p['proposal_id'])} &middot; experiment {p['experiment_id']} &middot; created {when(p['created_at'])}</span></div>"
                        f"{strip(p['status'])}<p>{('Waiting for ' + _esc(wait)) if wait else 'Finished.'}{extra} &middot; <a href='/trace?proposal={_esc(p['proposal_id'])}'>trace</a></p></div>")
         return html(request, layout(ui, c, "Proposals", "<h1>Proposals</h1>" + ("".join(out) or "<p class=mut>None yet.</p>"), "prop"))
 

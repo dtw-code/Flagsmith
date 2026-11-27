@@ -1143,3 +1143,12 @@ fails if a POST route skips `_guard` (the Phase 5 hook).
 GitHub login (Phase 5); chaos extension for `guardian run` (Phase 4); scenarios S15-S18 as `demo run` entries (covered
 by `tests/fixtures/test_runner_web.py` instead). Questions 1, 3 and 4 of the plan are answered by defaults: all
 experiments, warn plus tick, 300 s. Question 2: rollback is the same A1 gate and typed phrase (`ROLLBACK` proposals).
+
+`D-J-09` **Phase 4: the runner is killed at eight graph nodes around A1 and the apply, and resumed in a new process**
+(`tests/fixtures/test_runner_crash.py`, slow tier). Every case ends with one SUCCEEDED `experiment_complete`, one A1
+approval, one answered A1 ask, no duplicate open ask, and a verifying audit chain. Not yet extended to A2-A4 or into
+`guardian demo chaos`.
+
+`D-J-10` **UI times** are shown as the operator's local clock with the offset spelled out, plus "n ago"; the raw ISO
+value is the tooltip. The trace is sorted by parsed time (newest first), not by string, because audit and gateway rows
+format timestamps differently.
