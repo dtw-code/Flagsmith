@@ -42,9 +42,21 @@ It names no product and works on any repository; the flag rules are there becaus
 > - One command runs the suite (`pytest.ini` or equivalent), exits non-zero on failure, takes under a
 >   minute and passes on a clean checkout.
 >
+> **3. Make the repository readable by the cleanup tool.** Create `cleanup.yaml` at the repository
+> root (if one exists, fix it rather than replace it) with exactly these keys, and no others:
+> - `sdk_calls`: every function the code reads flags through, **including your own wrappers**
+>   (for example `[flag, experiment, get_feature_value]`), found from the survey.
+> - `keep_patterns`: the tracking call prefixes that must never be edited, e.g. `["track(", "track_event("]`.
+> - `exclude`: files to leave alone, e.g. `["flagsmith.json", "**/*.lock"]`.
+> - `commands.test`: the one suite command, with `{python}` standing in for the interpreter, e.g.
+>   `"{python} -m pytest -q -p no:cacheprovider"`. Optionally `commands.lint` the same way.
+>
+> Then commit everything (tests, `cleanup.yaml`, config) on your branch, because the tool runs from a
+> fresh checkout and cannot see untracked files.
+>
 > **Report:** that command and the pass/fail/skip counts; a table of behaviours and flag branches
 > against the tests covering them, naming what is uncovered; which existing tests you kept and which
-> you changed; any bug you found (do not fix it); any production change you made.
+> you changed; the `cleanup.yaml` you wrote; any bug you found (do not fix it); any production change you made.
 
 ---
 
@@ -65,7 +77,7 @@ and takes your signal with it — which is exactly the situation `D-I9-16` descr
 
 The prompt gives you the suite. A target repository also needs a **`cleanup.yaml` at its root with a
 `test:` command**, because that is how the system learns how to run your tests. `guardian setup`
-step 7 writes one for you — into the repository, in the schema the loader accepts, and it never
+step 7 writes one for you if the agent did not — into the repository, in the schema the loader accepts, and it never
 overwrites an existing file (`D-I12-07`). Check it afterwards: `commands.test` must be the command
 that really runs your suite from a clean checkout. Also check `sdk_calls`: it must list the functions your
 code actually reads flags through (setup guesses `get_feature_value` and `is_feature_enabled`). If it does
