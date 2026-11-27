@@ -57,9 +57,10 @@ it without ever asking you to paste a key into a chat:
 .venv\Scripts\python.exe -m guardian setup
 ```
 
-Every step is skippable and skipping one disables only its own feature. It asks for everything it needs
-and nothing is pre-filled from another machine: where an answer has a shape worth seeing, the prompt
-shows an example rather than a default. `--only flagsmith|github|github-login|llm|metrics|slack|approval`
+Every step is skippable and skipping one disables only its own feature. **It asks for credentials and the
+configuration needed to use them, and stops** — it does not walk your experiments asking about metrics, which
+is `--only metrics` if you want the draft (`D-L-08`). Nothing is pre-filled from another machine: where an
+answer has a shape worth seeing, the prompt shows an example rather than a default. `--only flagsmith|github|github-login|llm|metrics|slack|approval`
 re-runs a single step, `--check` lists which secrets are present by name, and `--rotate NAME` replaces
 one. For the fake world you need nothing but `APPROVAL_HMAC_SECRET` — and even the `demo` profile still
 offers Slack notices and the web login, because both work against the fake world. Check the result:

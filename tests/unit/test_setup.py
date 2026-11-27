@@ -879,15 +879,59 @@ def test_two_metrics_are_still_a_question(tmp_path):
     assert r.status == OK and ch.choices == []                   # the primary metric WAS asked
 
 
-def test_the_policy_draft_carries_the_chosen_environment(tmp_path):
-    """A clone inherited one person's environment id and every write was then refused (`D-L-03`)."""
+def test_choosing_an_environment_drafts_allowed_environments(tmp_path):
+    """A clone inherited one person's environment id and every write was then refused (`D-L-03`).
+    It is drafted where the environment is chosen, so it survives setup not surveying metrics."""
     import yaml as _yaml
-    ch = ScriptedSetupChannel(choices=["standard"], confirms=[False])
-    r = _metrics_wizard(tmp_path, ch, one_metric=True).step9_metrics()
-    assert r.status == OK
+    ch = ScriptedSetupChannel(choices=["Development (119158)"])
+    w = Wizard(ch, keyed_store(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
+    assert w.step3_targets().status == OK
     body = _yaml.safe_load((tmp_path / "policy.draft.yaml").read_text(encoding="utf-8"))
-    assert body["allowed_environments"] == [119158]               # the sandbox only
-    assert body["primary_metric_map"] == {"9004": "9104"}
+    assert body["allowed_environments"] == [119158]               # the sandbox only, never production
+    assert 119157 not in body["allowed_environments"]
+
+
+def test_the_metric_survey_extends_the_draft_rather_than_replacing_it(tmp_path):
+    """Two steps write the same file, so the second must not drop what the first wrote."""
+    import yaml as _yaml
+    w = Wizard(ScriptedSetupChannel(choices=["Development (119158)"]), keyed_store(tmp_path),
+               Probes(mcp_call=good_mcp), root=tmp_path)
+    w.step3_targets()
+    ch = ScriptedSetupChannel(choices=["standard"], confirms=[False])
+    w2 = _metrics_wizard(tmp_path, ch, one_metric=True)
+    assert w2.step9_metrics().status == OK
+    body = _yaml.safe_load((tmp_path / "policy.draft.yaml").read_text(encoding="utf-8"))
+    assert body["allowed_environments"] == [119158]               # still there
+    assert body["primary_metric_map"] == {"9004": "9104"}         # and the metrics alongside it
+
+
+def test_setup_does_not_survey_experiments(tmp_path):
+    """Setup collects credentials and the configuration to use them. Walking every experiment and
+    asking about every metric is the operator's own data, and nothing downstream waits on it
+    (`D-L-08`). It stays reachable as `--only metrics`."""
+    import inspect
+    import re
+    src = inspect.getsource(Wizard.run)
+    default = re.search(r"for step in \((.*?)\):", src, re.S).group(1)
+    assert "step9_metrics" not in default
+    groups = re.search(r"groups = \{(.*?)\n        \}", src, re.S).group(1)
+    assert "metrics" in groups                                     # still available on request
+
+
+def test_the_summary_says_the_metric_survey_was_not_asked(tmp_path):
+    """A step that silently vanished would read as a bug to anyone who had run setup before.
+
+    The demo profile is not this case: it records `metrics: demo profile`, which says why already.
+    """
+    ch = ScriptedSetupChannel()
+    Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path).step12_summary()
+    said = "\n".join(ch.said)
+    assert "--only metrics" in said and "no_primary_metric" in said
+    assert "Now run: guardian run" in said
+
+    ch2 = ScriptedSetupChannel(confirms=[False, False])
+    Wizard(ch2, store_at(tmp_path), Probes(), root=tmp_path).run(profile="demo")
+    assert "--only metrics" not in "\n".join(ch2.said)
 
 
 # --------------------------------------------------------------------------- L: the login step

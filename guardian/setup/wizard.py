@@ -37,7 +37,7 @@ DISABLES = {
     "github":        ["pushing a branch and opening a pull request (gate A3)"],
     "target_repo":   ["code cleanup (gate A2) and the pull request"],
     "llm":           ["model-written cleanup diffs (cleanup becomes report-only)", "the model narrator (templates are used)"],
-    "metrics":       ["per-experiment primary metrics; policy keeps its placeholders until I5"],
+    "metrics":       ["the drafted per-experiment primary metrics (policy.yaml keeps whatever it already says)"],
     "slack":         ["the Slack channel"],
     "github_login":  ["GitHub login for the web UI (answers are recorded as `local-operator`)"],
 }
@@ -223,6 +223,13 @@ class Wizard:
                 continue
             targets.append(EnvRef(id=e.get("id"), name=name))
         self.cfg.flagsmith.target_environments = targets
+        # `allowed_environments` is the gateway's own list of places a write may land, and it is the
+        # one policy value a clone cannot discover: inheriting `[119158]` means every write in the
+        # new install is refused without that being the stated reason (D-L-03). Drafted here, where
+        # the environment was just chosen - and the sandbox only, because widening where a write may
+        # land is not something setup should do quietly.
+        if sandbox.get("id"):
+            self._merge_policy_draft({"allowed_environments": [sandbox["id"]]})
         names = ", ".join(t.name for t in targets) or "none (sandbox only)"
         return self._record("targets", OK, f"project {self.cfg.flagsmith.project_id}, "
                                            f"sandbox {sandbox.get('name')}, targets: {names}")
@@ -355,6 +362,20 @@ class Wizard:
         return self._record("llm", OK, f"narrator={narrator or '-'} coder={coder or '-'} "
                                        f"llm_for_code={consent}; stored in {where} ({tail(key)})")
 
+    def _merge_policy_draft(self, updates: dict) -> Path:
+        """Write or extend `policy.draft.yaml`. Never `policy.yaml`: a threshold is approved by a
+        person, and a file setup can edit is a file nobody reviews."""
+        p = self.root / "policy.draft.yaml"
+        body: dict[str, Any] = {}
+        if p.exists():
+            try:
+                body = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+            except Exception:                                 # noqa: BLE001  (a hand-broken draft is not fatal)
+                body = {}
+        body.update(updates)
+        p.write_text(DRAFT_HEADER + yaml.safe_dump(body, sort_keys=False), encoding="utf-8")
+        return p
+
     def step9_metrics(self) -> StepResult:
         """Drafts `policy.draft.yaml`, NOT policy.yaml: the live values are approved at I5."""
         if self.p.mcp_call is None or not self.cfg.flagsmith.sandbox_environment.id:
@@ -367,12 +388,7 @@ class Wizard:
             exps = V._results(self._mcp("list_experiments", {"environment_api_key": env_key}))
         except Exception as e:
             return self._record("metrics", FAILED, f"{type(e).__name__}: {e}")
-        # The environment ids come first: a clone inherits policy.yaml with somebody else's
-        # environment in `allowed_environments`, and the gateway then refuses every write in
-        # the new install without saying that this is why (D-L-03).
-        env_id = self.cfg.flagsmith.sandbox_environment.id
-        draft: dict[str, Any] = {"allowed_environments": [env_id] if env_id else [],
-                                 "primary_metric_map": {}, "metrics": {}}
+        draft: dict[str, Any] = {"primary_metric_map": {}, "metrics": {}}
         for exp in exps:
             eid = exp.get("id")
             try:
@@ -413,10 +429,8 @@ class Wizard:
                     except ValueError:
                         entry["abs_ceiling"] = None
                 draft["metrics"][mid] = entry
-        p = self.root / "policy.draft.yaml"
-        p.write_text(DRAFT_HEADER + yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
+        p = self._merge_policy_draft(draft)
         return self._record("metrics", OK,
-                            f"allowed_environments {draft['allowed_environments']}, "
                             f"{len(draft['primary_metric_map'])} experiment(s) and "
                             f"{len(draft['metrics'])} metric(s) drafted into {p.name}; "
                             "nothing is approved until a person merges it into policy.yaml")
@@ -525,7 +539,12 @@ class Wizard:
             lines += ["", "Nothing was skipped."]
         self.cfg.completed_steps.append("summary")
         path = save_config(self.cfg, root=self.root)
-        lines += ["", f"Wrote {path.name}. Secrets are NOT in it.", "Now run: guardian doctor"]
+        if not any(r.name == "metrics" for r in self.results):
+            lines += ["", "Not asked, on purpose: per-experiment primary metrics. Setup collects credentials, not",
+                      "  a survey of your experiments. `guardian setup --only metrics` drafts them if you want it;",
+                      "  until then an experiment with no entry in policy.yaml reports `no_primary_metric` and",
+                      "  cannot reach WINNER, which is visible in `guardian verdicts` rather than silent."]
+        lines += ["", f"Wrote {path.name}. Secrets are NOT in it.", "Now run: guardian run"]
         self._say("\n".join(lines))
         return self._record("summary", OK, f"wrote {path.name}")
 
@@ -564,9 +583,14 @@ class Wizard:
             self.step11_approval_secret()
             self.step12_summary()
             return 0 if all(r.status != FAILED for r in self.results) else 1
+        # Deliberately NOT step9_metrics. Setup's job is credentials and the configuration needed
+        # to use them; walking every experiment and asking about every metric is a survey of the
+        # operator's own data, it is slow, and nothing downstream waits on it - `policy.yaml` already
+        # answers for the experiments it knows and reports `no_primary_metric` for the rest. It is
+        # there as `--only metrics` for whoever wants the draft (D-L-08).
         for step in (self.step2_flagsmith_key, self.step3_targets, self.step4_client_key,
                      self.step5_management_api, self.step6_github, self.step7_target_repo,
-                     self.step8_llm, self.step9_metrics, self.step10_slack,
+                     self.step8_llm, self.step10_slack,
                      self.step10b_github_login, self.step11_approval_secret):
             step()
         self.step12_summary()

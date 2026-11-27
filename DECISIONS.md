@@ -1281,3 +1281,13 @@ gitignored now, along with `policy.draft.yaml`. This is safe because `load()` ha
 (its own docstring says so, and the whole suite passed with the file absent), and `guardian setup` writes one. What
 stays tracked is `policy.yaml`, because thresholds are *approved* values that belong in review - a clone edits the live
 half of it or drafts a replacement with `--only metrics`.
+
+`D-L-08` **Setup collects credentials and the configuration to use them. It does not survey experiments.** Step 9 walked
+every experiment in the environment and asked, per metric, for a kind and a criticality - on a real project that is
+dozens of questions about the operator's own data, in the middle of what they ran to store a token. It is also the one
+step nothing downstream waits on: `policy.yaml` already answers for the experiments it knows, and an experiment with no
+entry reports `no_primary_metric` in `guardian verdicts` rather than failing quietly, so the cost of not asking is
+visible in the place that would make someone ask. It is out of the default run and stays as `--only metrics`, and the
+summary says it was not asked so that a step vanishing does not read as a bug. The one thing it owned that is *not* a
+survey - `allowed_environments` (`D-L-03`) - moved to step 3, where the environment is chosen, so a clone still gets it.
+Both steps now write through `_merge_policy_draft`, which extends `policy.draft.yaml` rather than replacing it.
