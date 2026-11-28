@@ -141,8 +141,17 @@ class Runner:
             state = run_monitor(rt, max_cycles=1)
             self.cycles += 1
             self.next_monitor = time.monotonic() + interval
-            set_status(rt.conn, last_cycle=db.now_iso(), cycles=self.cycles, last_totals=state.get("totals"),
-                       next_cycle_in=interval)
+            totals = state.get("totals") or {}
+            fields = {"last_cycle": db.now_iso(), "cycles": self.cycles, "last_totals": totals,
+                      "next_cycle_in": interval, "last_cycle_errors": int(totals.get("errors") or 0)}
+            # `last_error` used to be written once and never cleared, so the dashboard showed a blip
+            # from hours ago in red as though the runner were failing right now. A cycle that got
+            # through with no errors is the evidence that the monitor is healthy again, so it retires
+            # its own last error. Errors from elsewhere (notices, a proposal step) are left alone -
+            # a clean monitor cycle says nothing about those.
+            if self.errors and self.errors[-1]["where"] == "monitor" and not fields["last_cycle_errors"]:
+                fields.update(last_error=None, last_error_time=None, last_error_where=None)
+            set_status(rt.conn, **fields)
         except Exception as e:  # noqa: BLE001
             self.next_monitor = time.monotonic() + min(interval, BACKOFF_FIRST)
             self._error("monitor", e)
@@ -255,12 +264,12 @@ class Runner:
 
     # ------------------------------------------------------------------ errors
     def _error(self, where: str, e: Exception, proposal_id: str | None = None) -> None:
-        msg = f"{type(e).__name__}: {e}"[:400]
-        self.errors = [*self.errors, {"at": db.now_iso(), "where": where, "error": msg}][-8:]
+        msg, at = f"{type(e).__name__}: {e}"[:400], db.now_iso()
+        self.errors = [*self.errors, {"at": at, "where": where, "error": msg}][-8:]
         try:
             audit.append(self.rt.conn, "RUNNER_ERROR", "runner", proposal_id=proposal_id,
                          payload={"where": where, "error": msg, "trace": traceback.format_exc()[-800:]})
-            set_status(self.rt.conn, errors=self.errors, last_error=msg)
+            set_status(self.rt.conn, errors=self.errors, last_error=msg, last_error_time=at, last_error_where=where)
         except Exception:  # noqa: BLE001
             pass
         # A graph erroring is retried with a backoff, so the same error recurs every few minutes. The

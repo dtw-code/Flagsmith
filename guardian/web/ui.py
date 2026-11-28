@@ -225,6 +225,38 @@ def _ago(iso: str | None) -> str:
     return f"{s}s ago" if s < 120 else f"{s // 60}m ago" if s < 7200 else f"{s // 3600}h {(s % 3600) // 60}m ago"
 
 
+def _error_when(st: dict) -> str:
+    """`<age> in <where>: ` for the red line. A status row written before this field existed has no
+    time to show, and inventing one ("never") would be worse than saying nothing.
+
+    `last_error_time`, not `last_error_at`: that spelling is a Flagsmith payload key, and
+    `test_mapping_locality` reserves it so only `guardian/mapping.py` parses payloads (same reason
+    `notify/outbox.py` spells it this way).
+    """
+    at, where = st.get("last_error_time"), st.get("last_error_where")
+    parts = [_ago(at)] if at else []
+    if where:
+        parts.append(f"in {_esc(where)}")
+    return " ".join(parts) + ": " if parts else ""
+
+
+def _cycle_line(st: dict) -> str:
+    """What the last cycle actually did. An all-zero cycle is ambiguous on its own - discovery may have
+    failed, or every environment may be filtered out by `allowed_environments` - and silence there is
+    what let a monitor that was looking at nothing pass for a monitor with nothing to report."""
+    t = st.get("last_totals")
+    if not isinstance(t, dict) or not st.get("last_cycle"):
+        return ""
+    looked_at = sum(int(t.get(k) or 0) for k in ("evaluated", "unchanged", "no_decision", "skipped"))
+    if int(t.get("errors") or 0):
+        return (f"<p class='foot err'>last cycle: {int(t['errors'])} error(s), "
+                f"{looked_at} experiment(s) reached</p>")
+    if not looked_at:
+        return ("<p class='foot err'>last cycle found no experiments to monitor - check that "
+                "<code>allowed_environments</code> in policy.yaml names an environment in this project</p>")
+    return f"<p class=mut style='font-size:12.5px'>last cycle: {looked_at} experiment(s)</p>"
+
+
 def _short(h: str | None) -> str:
     return (h or "")[:10] or "-"
 
@@ -550,7 +582,10 @@ def build_ui(ui: Ui):
                   f"<div class=stat><div class=k>Cycles</div><div class=v>{_esc(st.get('cycles', 0))}</div></div>"
                   f"<div class=stat><div class=k>Polls every</div><div class=v>{_esc(st.get('poll_interval', '?'))} s</div></div>"
                   f"<div class=stat><div class=k>Last tick</div><div class=v>{_esc(_ago(st.get('last_tick')))}</div></div></div>"
-                  + (f"<p class='foot err'>{_esc(st.get('last_error'))}</p>" if st.get("last_error") else "")
+                  + _cycle_line(st)
+                  # An error with no time on it reads as "this is happening now". It is often hours old,
+                  # and the one question a person has in front of a red line is whether it is still true.
+                  + (f"<p class='foot err'>{_error_when(st)}{_esc(st.get('last_error'))}</p>" if st.get("last_error") else "")
                   + "".join(f"<p class='mut' style='font-size:12.5px'><span class=mono>{_esc(e['at'][11:19])}</span> {_esc(e['where'])}: {_esc(e['error'])}</p>"
                             for e in (st.get("errors") or [])[-3:])
                   + notices_line(st) + "</div>")

@@ -231,3 +231,80 @@ def test_retry_cleanup_button_only_for_a_failed_cleanup_and_audited(w):
     w.tick()                                                                                # the cleanup graph resumes and asks again
     assert w.ask("A2", pid) is not None or w.ask("A3", pid) is not None
     assert w.client.post(url, data={"csrf_token": w.ui.csrf}).status_code == 409           # a second click does nothing
+
+
+# ---------------------------------------------- the dashboard must not show a healed error as current
+def _break_monitor(w, exc=RuntimeError("GatewayError: HTTP_ERROR: transport error: MCPError")):
+    """A failure the monitor raises OUT of run_monitor, which is what `_error` records."""
+    import guardian.graphs.monitor as mon
+    real = mon.run_monitor
+    mon.run_monitor = lambda *a, **k: (_ for _ in ()).throw(exc)
+    return real
+
+
+def test_a_runner_error_is_recorded_with_the_time_it_happened(w):
+    real = _break_monitor(w)
+    try:
+        w.runner._monitor(300.0)
+    finally:
+        __import__("guardian.graphs.monitor", fromlist=["x"]).run_monitor = real
+    st = get_status(w.conn)
+    assert st["last_error"].startswith("RuntimeError")
+    assert st["last_error_time"] and st["last_error_where"] == "monitor"
+
+
+def test_a_clean_cycle_retires_the_monitor_error_it_had_before(w):
+    """`last_error` used to be written once and never cleared, so an old blip stayed red for ever."""
+    real = _break_monitor(w)
+    try:
+        w.runner._monitor(300.0)
+    finally:
+        __import__("guardian.graphs.monitor", fromlist=["x"]).run_monitor = real
+    assert get_status(w.conn)["last_error"]
+    w.runner.next_monitor = 0.0
+    w.runner._monitor(300.0)                                   # a cycle that works
+    st = get_status(w.conn)
+    assert st["last_error"] is None and st["last_error_time"] is None
+    assert st["errors"], "the history is kept; only the current-state banner is retired"
+
+
+def test_an_error_from_elsewhere_is_not_retired_by_a_clean_monitor_cycle(w):
+    """A monitor cycle proves the monitor is healthy; it says nothing about the notifier."""
+    w.runner._error("notices", RuntimeError("slack is down"))
+    w.runner.next_monitor = 0.0
+    w.runner._monitor(300.0)
+    assert get_status(w.conn)["last_error"].endswith("slack is down")
+
+
+def test_the_dashboard_puts_an_age_on_the_error_it_shows(w):
+    real = _break_monitor(w)
+    try:
+        w.runner._monitor(300.0)
+    finally:
+        __import__("guardian.graphs.monitor", fromlist=["x"]).run_monitor = real
+    page = w.client.get("/").text
+    assert "ago in monitor:" in page, "a red line with no time on it reads as happening now"
+
+
+def test_the_dashboard_says_when_a_cycle_reached_no_experiments(w):
+    from guardian.runner.loop import set_status
+    set_status(w.conn, last_cycle="2026-01-01T00:00:00+00:00", last_error=None,
+               last_totals={k: 0 for k in ("evaluated", "unchanged", "no_decision", "skipped", "errors")})
+    page = w.client.get("/").text
+    assert "found no experiments to monitor" in page and "allowed_environments" in page
+
+
+def test_a_normal_cycle_gets_no_warning(w):
+    w.tick()
+    page = w.client.get("/").text
+    assert "found no experiments to monitor" not in page
+
+
+def test_a_status_row_from_before_the_timestamp_existed_still_renders(w):
+    """No time recorded is not the same as 'never': show the error, claim no age for it."""
+    from guardian.runner.loop import set_status
+    set_status(w.conn, last_error="GatewayError: HTTP_ERROR: transport error: MCPError")
+    page = w.client.get("/").text
+    line = [l for l in page.split("<p") if "transport error: MCPError" in l]
+    assert len(line) == 1 and "never" not in line[0]          # the stat tiles may say "never"; the error must not
+    assert line[0].lstrip().startswith("class='foot err'>GatewayError")
