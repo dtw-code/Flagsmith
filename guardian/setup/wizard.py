@@ -228,17 +228,23 @@ class Wizard:
         # new install is refused without that being the stated reason (D-L-03). Drafted here, where
         # the environment was just chosen - and the sandbox only, because widening where a write may
         # land is not something setup should do quietly.
+        drafted = ""
         if sandbox.get("id"):
-            self._merge_policy_draft({"allowed_environments": [sandbox["id"]]})
+            p = self._merge_policy_draft({"allowed_environments": [sandbox["id"]]})
+            # Step 9 says this about the metrics it drafts; this step said nothing, and it is the one
+            # whose draft decides whether ANY experiment is monitored. Leave it unmerged and discovery
+            # filters every environment out, which looks like a quiet day rather than a broken install.
+            drafted = (f"; allowed_environments [{sandbox['id']}] drafted into {p.name} - "
+                       "until a person merges it into policy.yaml nothing here is monitored")
         names = ", ".join(t.name for t in targets) or "none (sandbox only)"
         return self._record("targets", OK, f"project {self.cfg.flagsmith.project_id}, "
-                                           f"sandbox {sandbox.get('name')}, targets: {names}")
+                                           f"sandbox {sandbox.get('name')}, targets: {names}{drafted}")
 
     def step4_client_key(self) -> StepResult:
         """Offered from the step-3 payload: B0 shows each environment carries its own api_key."""
         key = None
         sid = self.cfg.flagsmith.sandbox_environment.id
-        for e in self._env_payload:
+        for e in self._environments():
             if e.get("id") == sid and e.get("api_key"):
                 if self.ch.confirm(f"Use the client key already listed for {e.get('name')}?"):
                     key = str(e["api_key"])
@@ -376,14 +382,37 @@ class Wizard:
         p.write_text(DRAFT_HEADER + yaml.safe_dump(body, sort_keys=False), encoding="utf-8")
         return p
 
+    def _environments(self) -> list[dict]:
+        """The project's environment listing, fetched if this run has not already seen one.
+
+        `_env_payload` is filled by step 3, so a step that needs it works in a full run and silently
+        does nothing under `--only`, where step 3 never executes. That hit step 9 in particular:
+        `guardian setup --only metrics` - the documented way to draft metric entries without
+        re-running the whole wizard - reported "no environment client key in the listing" every time
+        and drafted nothing. `guardian.yaml` already records the project, so the listing is one call
+        away rather than a reason to give up.
+        """
+        if self._env_payload:
+            return self._env_payload
+        pid = self.cfg.flagsmith.project_id
+        if self.p.mcp_call is None or not pid:
+            return []
+        try:
+            self._env_payload = V._results(self._mcp("list_project_environments", {"id": pid}))
+        except Exception:                                     # noqa: BLE001 - caller reports the skip
+            self._env_payload = []
+        return self._env_payload
+
     def step9_metrics(self) -> StepResult:
         """Drafts `policy.draft.yaml`, NOT policy.yaml: the live values are approved at I5."""
         if self.p.mcp_call is None or not self.cfg.flagsmith.sandbox_environment.id:
             return self._record("metrics", SKIPPED, "no Flagsmith key, so experiments cannot be listed")
-        env_key = next((str(e.get("api_key")) for e in self._env_payload
-                        if e.get("id") == self.cfg.flagsmith.sandbox_environment.id and e.get("api_key")), None)
+        sid = self.cfg.flagsmith.sandbox_environment.id
+        env_key = next((str(e.get("api_key")) for e in self._environments()
+                        if e.get("id") == sid and e.get("api_key")), None)
         if not env_key:
-            return self._record("metrics", SKIPPED, "no environment client key in the listing")
+            return self._record("metrics", SKIPPED,
+                                f"environment {sid} carries no client key in the project listing")
         try:
             exps = V._results(self._mcp("list_experiments", {"environment_api_key": env_key}))
         except Exception as e:
@@ -540,10 +569,12 @@ class Wizard:
         self.cfg.completed_steps.append("summary")
         path = save_config(self.cfg, root=self.root)
         if not any(r.name == "metrics" for r in self.results):
-            lines += ["", "Not asked, on purpose: per-experiment primary metrics. Setup collects credentials, not",
-                      "  a survey of your experiments. `guardian setup --only metrics` drafts them if you want it;",
-                      "  until then an experiment with no entry in policy.yaml reports `no_primary_metric` and",
-                      "  cannot reach WINNER, which is visible in `guardian verdicts` rather than silent."]
+            lines += ["", "Not asked, on purpose: per-experiment metric policy. Setup collects credentials, not",
+                      "  a survey of your experiments. `guardian setup --only metrics` drafts it if you want it.",
+                      "  Until then, `guardian verdicts` says what is missing rather than staying silent:",
+                      "  `metric_undeclared` for a metric with no kind or criticality (it is judged as standard,",
+                      "  with no absolute ceiling), and `no_primary_metric` for an experiment with SEVERAL goal",
+                      "  metrics and no entry - one goal metric is taken as primary on its own."]
         lines += ["", f"Wrote {path.name}. Secrets are NOT in it.", "Now run: guardian run"]
         self._say("\n".join(lines))
         return self._record("summary", OK, f"wrote {path.name}")
@@ -585,9 +616,10 @@ class Wizard:
             return 0 if all(r.status != FAILED for r in self.results) else 1
         # Deliberately NOT step9_metrics. Setup's job is credentials and the configuration needed
         # to use them; walking every experiment and asking about every metric is a survey of the
-        # operator's own data, it is slow, and nothing downstream waits on it - `policy.yaml` already
-        # answers for the experiments it knows and reports `no_primary_metric` for the rest. It is
-        # there as `--only metrics` for whoever wants the draft (D-L-08).
+        # operator's own data, it is slow, and nothing downstream waits on it. D-L-08 rests on the
+        # cost of not asking being VISIBLE, so the verdict has to carry it: `metric_undeclared` for a
+        # metric with no policy entry, `no_primary_metric` where several goal metrics leave a real
+        # choice unmade. It is there as `--only metrics` for whoever wants the draft (D-L-08).
         for step in (self.step2_flagsmith_key, self.step3_targets, self.step4_client_key,
                      self.step5_management_api, self.step6_github, self.step7_target_repo,
                      self.step8_llm, self.step10_slack,

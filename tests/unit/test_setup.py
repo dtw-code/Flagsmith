@@ -1009,3 +1009,75 @@ def test_the_refresh_route_is_built_against_the_host_once(tmp_path):
     _, path = mgmt_api.build("results_refresh", environment_api_key="K", experiment_id=1432)
     assert (base + path).count("/api/v1") == 1
     assert base + path == "https://api.flagsmith.com/api/v1/environments/K/experiments/1432/results/refresh/"
+
+
+def test_the_targets_step_says_the_draft_has_to_be_merged(tmp_path):
+    """The one draft that decides whether anything is monitored at all must not go unmentioned."""
+    w = Wizard(ScriptedSetupChannel(choices=["Development (119158)"]), keyed_store(tmp_path),
+               Probes(mcp_call=good_mcp), root=tmp_path)
+    r = w.step3_targets()
+    assert r.status == OK and "policy.draft.yaml" in r.detail
+    assert "merges it into policy.yaml" in r.detail and "nothing here is monitored" in r.detail
+
+
+# -------------------------------------------- `--only metrics` has to work on its own, from guardian.yaml
+def _standalone_metrics_wizard(tmp_path, ch, one_metric=True):
+    """Exactly what `guardian setup --only metrics` builds: a wizard that never ran step 3.
+
+    Every other step-9 test pre-seeds `_env_payload`, which is what step 3 fills. That is why the
+    documented standalone path could report "no environment client key in the listing" on every run
+    while the suite stayed green.
+    """
+    w = Wizard(ch, keyed_store(tmp_path), Probes(mcp_call=metrics_mcp(one_metric)), root=tmp_path)
+    w.cfg.flagsmith.project_id = 55611                       # as `guardian.yaml` records it
+    w.cfg.flagsmith.sandbox_environment = C.EnvRef(id=119158, name="Development")
+    assert w._env_payload == [], "the point of this harness: step 3 has not run"
+    return w
+
+
+def test_only_metrics_fetches_the_environment_listing_for_itself(tmp_path):
+    ch = ScriptedSetupChannel(choices=["standard"], confirms=[False])
+    r = _standalone_metrics_wizard(tmp_path, ch).step9_metrics()
+    assert r.status == OK, r.detail
+    assert "drafted into policy.draft.yaml" in r.detail
+
+
+def test_only_metrics_drafts_the_same_thing_a_full_run_would(tmp_path):
+    """Standalone must not be a lesser path: the draft is what a person merges either way."""
+    import yaml as Y
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    _standalone_metrics_wizard(a, ScriptedSetupChannel(choices=["standard"], confirms=[False])).step9_metrics()
+    _metrics_wizard(b, ScriptedSetupChannel(choices=["standard"], confirms=[False])).step9_metrics()
+    assert Y.safe_load((a / "policy.draft.yaml").read_text(encoding="utf-8")) == \
+           Y.safe_load((b / "policy.draft.yaml").read_text(encoding="utf-8"))
+
+
+def test_the_whole_only_metrics_run_reports_a_draft_not_a_skip(tmp_path):
+    """Through `run(only=...)`, the way the CLI calls it."""
+    ch = ScriptedSetupChannel(choices=["standard"], confirms=[False])
+    w = _standalone_metrics_wizard(tmp_path, ch)
+    assert w.run(only="metrics") == 0
+    metrics = [r for r in w.results if r.name == "metrics"][0]
+    assert metrics.status == OK and "no environment client key" not in metrics.detail
+
+
+def test_without_a_project_it_skips_and_names_the_environment(tmp_path):
+    """A real skip must still say which environment it could not find a key for."""
+    ch = ScriptedSetupChannel(choices=["standard"], confirms=[False])
+    w = _standalone_metrics_wizard(tmp_path, ch)
+    w.cfg.flagsmith.project_id = None
+    r = w.step9_metrics()
+    assert r.status == SKIPPED and "119158" in r.detail
+
+
+def test_the_summary_describes_the_reasons_the_verdict_actually_gives(tmp_path):
+    """It promised `no_primary_metric` for any unentered experiment; that stopped being true when a
+    sole goal metric became inferable, and it never mentioned kind or criticality at all."""
+    w = Wizard(ScriptedSetupChannel(), keyed_store(tmp_path), Probes(), root=tmp_path)
+    w.step12_summary()
+    said = "\n".join(w.ch.said)
+    assert "metric_undeclared" in said
+    assert "SEVERAL goal" in said and "one goal metric is taken as primary" in said
