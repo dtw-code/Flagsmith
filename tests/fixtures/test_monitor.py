@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 
 from guardian import messages, stats
+from guardian.gateway import GatewayError
 from guardian.graphs.monitor import COUNTERS, build_monitor_graph, run_monitor
 from guardian.store import audit, db
 from tests.helpers import DEV_ID, PROD_ID, actions, make_runtime
@@ -382,3 +383,70 @@ def test_a_snapshot_already_judged_stale_is_not_re_recorded(tmp_path):
     state = run_monitor(rt)
     assert state["totals"]["unchanged"] == 14 and state["totals"]["evaluated"] == 0
     assert conn.execute("SELECT COUNT(*) FROM evaluations").fetchone()[0] == after_first
+
+
+# ------------------------------------------------------------- discovery survives a transport blip
+def _break_discovery(rt, tool="list_organizations"):
+    """Make one gateway read raise, the way a dropped MCP session does mid-walk."""
+    real = rt.gateway.read
+
+    def read(name, args=None, **kw):
+        if name == tool:
+            raise GatewayError("HTTP_ERROR", "transport error: MCPError: connection reset")
+        return real(name, args, **kw)
+
+    rt.gateway.read = read
+    return rt
+
+
+def test_a_transport_error_during_discovery_does_not_kill_the_cycle(tmp_path):
+    """The whole point: one blip must cost the cycle, not crash the runner out of it."""
+    rt, _, conn, _, _ = make_runtime(tmp_path)
+    _break_discovery(rt)
+    state = run_monitor(rt)                                      # must not raise
+    assert state["totals"]["errors"] == 1 and state["totals"]["evaluated"] == 0
+    assert state["discovery_failed"] is True
+    rows = conn.execute("SELECT payload_json FROM audit_events WHERE event_type='DISCOVERY_FAILED'").fetchall()
+    assert len(rows) == 1 and json.loads(rows[0][0])["code"] == "HTTP_ERROR"
+
+
+def test_a_failed_discovery_is_recorded_as_a_failure_not_as_an_empty_queue(tmp_path):
+    """A cycle that found nothing and a cycle that broke must be told apart from the record alone."""
+    rt, _, conn, _, _ = make_runtime(tmp_path)
+    _break_discovery(rt)
+    run_monitor(rt)
+    done = json.loads(conn.execute("SELECT payload_json FROM audit_events WHERE event_type='CYCLE_DONE'").fetchone()[0])
+    assert done["discovery_failed"] is True and done["totals"]["errors"] == 1
+
+
+def test_an_experiment_level_fetch_error_still_only_costs_that_experiment(tmp_path):
+    """The contained path is unchanged: `fetch_evidence` keeps catching its own GatewayError."""
+    rt, _, conn, _, _ = make_runtime(tmp_path)
+    real = rt.gateway.read
+
+    def read(name, args=None, **kw):
+        if name == "get_experiment" and (args or {}).get("experiment_id") == 9001:
+            raise GatewayError("HTTP_ERROR", "transport error: MCPError")
+        return real(name, args, **kw)
+
+    rt.gateway.read = read
+    state = run_monitor(rt)
+    assert state["totals"]["errors"] == 1 and state["totals"]["evaluated"] == 13      # the other 13 still judged
+    assert not state.get("discovery_failed")
+
+
+def test_no_allowed_environment_says_so_instead_of_reporting_a_quiet_cycle(tmp_path):
+    """A fresh Flagsmith project gets new environment ids; policy.yaml still names the old ones."""
+    rt, _, conn, _, _ = make_runtime(tmp_path)
+    rt.policy = rt.gateway.policy = replace(rt.policy, allowed_environments=(999999,))
+    state = run_monitor(rt)
+    assert state["totals"]["evaluated"] == 0 and state["totals"]["errors"] == 0       # nothing broke...
+    row = conn.execute("SELECT payload_json FROM audit_events WHERE event_type='NO_MONITORED_ENVIRONMENT'").fetchone()
+    assert row is not None, "an all-zero cycle with no explanation is the bug"        # ...but it is not silent
+    p = json.loads(row[0])
+    assert p["allowed_environments"] == [999999] and DEV_ID in p["found"]
+
+
+def test_a_cycle_with_a_monitored_environment_says_nothing_about_environments(one_cycle):
+    _, _, conn, _, _, _ = one_cycle
+    assert conn.execute("SELECT COUNT(*) FROM audit_events WHERE event_type='NO_MONITORED_ENVIRONMENT'").fetchone()[0] == 0

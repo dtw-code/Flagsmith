@@ -76,6 +76,7 @@ class MonitorState(TypedDict, total=False):
     prev_verdict: str | None
     unchanged: bool
     skip_create: bool
+    discovery_failed: bool
     stop: bool
     totals: dict
     environments: list[dict]
@@ -110,9 +111,8 @@ def build_monitor_graph(rt: Runtime):
         """Tools must exist and be annotated (checked by doctor); the environment registry is built in discover."""
         return {}
 
-    def discover_experiments(state: MonitorState) -> dict:
-        """Walk organisation, project, environment, then experiments per environment (B0 finding 1)."""
-        run_id = state["run_id"]
+    def _walk(run_id: str) -> tuple[list, list, int]:
+        """The read-only walk itself. It raises GatewayError; `discover_experiments` decides what that means."""
         queue, envs, skipped = [], [], 0
         for org in gw.read("list_organizations", {}, run_id=run_id)["results"]:
             for proj in gw.read("list_projects_in_organization", {"id": org["id"]}, run_id=run_id)["result"]:
@@ -131,7 +131,37 @@ def build_monitor_graph(rt: Runtime):
                             continue
                         queue.append({"experiment_id": item["id"], "environment_id": env["id"], "project_id": proj["id"],
                                       "name": item["name"], "status": item["status"]})
-        return {"queue": queue, "environments": envs, "current": None, "totals": _bump(state, skipped=skipped)}
+        return queue, envs, skipped
+
+    def discover_experiments(state: MonitorState) -> dict:
+        """Walk organisation, project, environment, then experiments per environment (B0 finding 1).
+
+        Two ways this used to go wrong, both of which ended in a cycle that said nothing useful:
+
+        * Every `gw.read` in the walk was unguarded, so one transport blip escaped the node and killed
+          the whole cycle - every experiment lost, not just the one that failed, which is the opposite
+          of how `fetch_evidence` treats the identical error. A failed walk now ends the cycle with
+          `errors` raised and is recorded as a FAILURE, never as an empty queue: "discovery broke" and
+          "there is nothing to monitor" must not look alike.
+        * A walk that succeeds and still queues nothing is the other silent case. It means every
+          environment the credentials can see was filtered out by `allowed_environments` - which is
+          what a fresh Flagsmith project does, since it gets new environment ids while policy.yaml
+          still names the old ones. That now says so instead of reporting all-zero totals and no error.
+        """
+        run_id = state["run_id"]
+        try:
+            queue, envs, skipped = _walk(run_id)
+        except GatewayError as e:
+            audit.append(conn, "DISCOVERY_FAILED", "system", run_id=run_id,
+                         payload={"code": e.code, "message": e.message[:300]})
+            return {"queue": [], "environments": state.get("environments") or [], "current": None,
+                    "discovery_failed": True, "totals": _bump(state, errors=1)}
+        if envs and not any(e["monitored"] for e in envs):
+            audit.append(conn, "NO_MONITORED_ENVIRONMENT", "system", run_id=run_id,
+                         payload={"found": [e["id"] for e in envs],
+                                  "allowed_environments": list(policy.allowed_environments)})
+        return {"queue": queue, "environments": envs, "current": None, "discovery_failed": False,
+                "totals": _bump(state, skipped=skipped)}
 
     def select_next(state: MonitorState) -> dict:
         if rt.killed():
@@ -280,7 +310,8 @@ def build_monitor_graph(rt: Runtime):
 
     def wrap_up_cycle(state: MonitorState) -> dict:
         audit.append(conn, "CYCLE_DONE", "system", run_id=state["run_id"],
-                     payload={"cycle": state.get("cycle", 0), "totals": state.get("totals"), "stopped": bool(state.get("stop"))})
+                     payload={"cycle": state.get("cycle", 0), "totals": state.get("totals"), "stopped": bool(state.get("stop")),
+                              "discovery_failed": bool(state.get("discovery_failed"))})
         return {}
 
     def wait_and_loop(state: MonitorState) -> dict:
