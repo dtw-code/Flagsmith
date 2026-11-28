@@ -335,10 +335,25 @@ def evaluate(
 
     # ---- rows 7 and 8: WINNER / WINNER_BORDERLINE (primary goal metric only) -------------------------------
     primary = policy.primary_metric_map.get(str(exp_id))
+    inferred = False
+    if primary is None:
+        # Flagsmith sends no `is_primary` (UNVERIFIED in every report), so the map is how a person says
+        # which of several metrics decides a winner. With exactly one goal metric there is nothing to
+        # say: `guardian setup` already takes the sole metric as primary rather than ask a question whose
+        # answer cannot differ (D-L-06). Not doing the same here left every single-metric experiment
+        # permanently INCONCLUSIVE however strong its numbers, while the wizard called the same metric
+        # primary. The map keeps its real job - disambiguating a multi-metric experiment - and a winner
+        # still only becomes a proposal, which a person approves.
+        goals = {r["metric"] for r in rows if r["role"] == "goal"}
+        if len(goals) == 1:
+            primary, inferred = goals.pop(), True
     ctx["primary"] = primary
     prows = [r for r in rows if r["metric"] == primary and r["role"] == "goal"] if primary else []
     if not prows:
         add("no_primary_metric", "no primary goal metric is configured for this experiment: no winner can be produced",
+            "info", experiment_id=exp_id, primary_metric=primary)
+    elif inferred:
+        add("primary_metric_inferred", "the experiment's only goal metric is taken as primary: no policy entry is needed",
             "info", experiment_id=exp_id, primary_metric=primary)
     full, borderline = [], []
     for r in prows:

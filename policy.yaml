@@ -74,10 +74,12 @@ metrics:
   "9105": { kind: standard,     criticality: standard }                      # ticket_rate
   "9108": { kind: standard,     criticality: standard }                      # refund_rate
 
-# experiment id -> primary metric id. The payload carries no `is_primary`, so without an entry
-# here a verdict reports `no_primary_metric` and can never reach WINNER - a new experiment needs a
-# line in this map before the ladder can promote it. Live entries confirmed from each experiment's
-# own declared metric at I5.
+# experiment id -> primary metric id. The payload carries no `is_primary`, so this map is how a
+# person says which of SEVERAL goal metrics decides a winner. An experiment with exactly one goal
+# metric needs no entry: its sole metric is inferred as primary and the verdict says so with
+# `primary_metric_inferred`. With two or more, an experiment without an entry reports
+# `no_primary_metric` and can never reach WINNER. Live entries confirmed at I5 from each
+# experiment's own declared metric; they still take precedence over inference.
 primary_metric_map:
   # ---- live ----
   "661": "381"    # Guardian Payment Failure Test  -> Payment Failure Rate

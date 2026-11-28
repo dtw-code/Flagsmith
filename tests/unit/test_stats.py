@@ -315,10 +315,15 @@ def test_confirmation_cycles():
 
 def test_no_primary_metric_blocks_winner_but_not_harm():
     p = replace(POLICY, primary_metric_map={})
-    v = verdict(ev_conv(ROW1), p)
+    # Two goal metrics and no map entry: there is a real choice to make, so no winner is produced.
+    # (With a single goal metric the primary is inferred instead - see the primary-metric tests below.)
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1}),
+                blk("click_through", (5000, 300), {"v": (5000, 340)}, override={"v": ROW1})],
+               names=("purchase", "click_through"), exp_id=9001)
+    v = verdict(ev, p)
     assert v.verdict == "INCONCLUSIVE" and "no_primary_metric" in v.codes()
     ev = build([blk("ticket_rate", (800, 24), {"v": (800, 42)}, sign=-1)], names=("ticket_rate",), exp_id=9005)
-    assert verdict(ev, p).verdict == "HARMFUL_VARIANT"
+    assert verdict(ev, p).verdict == "HARMFUL_VARIANT"                 # harm never needed a primary metric
 
 
 def test_borderline_proposal_switch():
@@ -362,3 +367,45 @@ def test_winner_seen_flag_tracks_held_back_winner():
     held = verdict(ev_conv(ROW1), p, prior_consecutive=0)
     assert held.verdict == "INCONCLUSIVE" and held.winner_seen
     assert not verdict(ev_conv(inf(0.11, -0.03, 0.14, 0.84)), p).winner_seen
+
+
+# ---------------------------------------------------------------- primary metric: map, then inference
+UNMAPPED = 7777          # deliberately absent from policy.yaml's primary_metric_map
+
+
+def test_a_single_goal_metric_is_taken_as_primary_without_a_map_entry():
+    """Flagsmith sends no `is_primary`, but with one goal metric there is nothing for a person to decide.
+
+    `guardian setup` already takes the sole metric as primary (D-L-06); refusing to do the same here
+    left every unmapped experiment INCONCLUSIVE however strong its numbers.
+    """
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1})], exp_id=UNMAPPED)
+    v = verdict(ev)
+    assert v.verdict == "WINNER" and v.candidates == ["v"]
+    assert v.primary_metric == "9101"
+    assert "primary_metric_inferred" in v.codes() and "no_primary_metric" not in v.codes()
+
+
+def test_a_guardrail_does_not_make_the_primary_ambiguous():
+    """Only `increase`/`decrease` metrics are goals, so a healthy guardrail beside them decides nothing."""
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1}),
+                blk("refund_rate", (5000, 100), {"v": (5000, 80)}, sign=-1, override={"v": inf(-0.20, -0.45, 0.05, 0.92)})],
+               names=("purchase", "refund_rate"), exp_id=UNMAPPED)
+    v = verdict(ev)
+    assert v.verdict == "WINNER" and v.primary_metric == "9101" and "primary_metric_inferred" in v.codes()
+
+
+def test_two_goal_metrics_still_need_the_map():
+    """The map keeps its real job: with a genuine choice to make, nobody guesses on the operator's behalf."""
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1}),
+                blk("click_through", (5000, 300), {"v": (5000, 340)}, override={"v": ROW1})],
+               names=("purchase", "click_through"), exp_id=UNMAPPED)
+    v = verdict(ev)
+    assert v.verdict == "INCONCLUSIVE" and v.primary_metric is None
+    assert "no_primary_metric" in v.codes() and "primary_metric_inferred" not in v.codes()
+
+
+def test_an_approved_map_entry_still_wins_over_inference():
+    ev = ev_conv(ROW1)                                     # exp 9001 -> 9101, approved in policy.yaml
+    v = verdict(ev)
+    assert v.verdict == "WINNER" and v.primary_metric == "9101" and "primary_metric_inferred" not in v.codes()
