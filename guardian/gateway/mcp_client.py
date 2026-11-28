@@ -32,6 +32,32 @@ class TransportError(Exception):
     """The session could not be established. Callers turn this into a failed read, never a crash."""
 
 
+def describe_exception(exc: BaseException, redact: Any = None, limit: int = 300) -> str:
+    """`Type: message`, flattening an ExceptionGroup down to the leaves that say what went wrong.
+
+    `type(e).__name__` on its own produced "MCP connect failed: ExceptionGroup" and
+    "transport error: MCPError" - the name of the wrapper and nothing else. anyio raises an
+    ExceptionGroup for every connect failure, so a bad key, a DNS failure, a TLS error and a refused
+    connection were one indistinguishable string, in the two places a person goes to find out why
+    Flagsmith is unreachable (`guardian setup` and the runner's error banner).
+
+    Scrubbed through the same redactor the rest of this module uses: a transport error can echo the
+    request headers, which is why the class name was all that was kept in the first place.
+    """
+    parts: list[str] = []
+    stack: list[BaseException] = [exc]
+    while stack and len(parts) < 6:
+        e = stack.pop(0)
+        subs = getattr(e, "exceptions", None)                  # ExceptionGroup: the wrapper says nothing
+        if subs:
+            stack.extend(subs)
+            continue
+        msg = str(e).strip()
+        parts.append(f"{type(e).__name__}: {msg}" if msg else type(e).__name__)
+    text = "; ".join(dict.fromkeys(parts)) or type(exc).__name__
+    return (redact(text) if redact is not None else text)[:limit]
+
+
 def _to_result(dump: dict, redact: Any = None) -> ToolResult:
     """One MCP `CallToolResult` dump -> this package's ToolResult.
 
@@ -71,7 +97,7 @@ class McpTransport:
         if not self._ready.wait(CONNECT_TIMEOUT):
             raise TransportError(f"MCP connect timed out after {CONNECT_TIMEOUT:.0f}s")
         if self._start_error is not None:
-            raise TransportError(f"MCP connect failed: {type(self._start_error).__name__}")
+            raise TransportError(f"MCP connect failed: {describe_exception(self._start_error, self._redact)}")
 
     async def _run(self) -> None:
         from mcp import ClientSession
@@ -104,7 +130,8 @@ class McpTransport:
         except (asyncio.TimeoutError, TimeoutError):
             return ToolResult(False, None, f"{tool} timed out after {timeout:.0f}s", map_error_text("timed out"))
         except Exception as e:                # noqa: BLE001 - transport failure, not a crash
-            return ToolResult(False, None, f"transport error: {type(e).__name__}", map_error_text(""))
+            return ToolResult(False, None, f"transport error: {describe_exception(e, self._redact)}",
+                              map_error_text(""))
         return _to_result(dump, self._redact)
 
     # the sources call `call(tool, args)`; keep the 2b name too so either works
