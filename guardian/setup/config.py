@@ -200,6 +200,22 @@ def demo_config() -> Config:
     return c
 
 
+def normalise_api_base(url: str) -> str:
+    """The Management API HOST, without the `/api/v1` its callers add for themselves.
+
+    Every caller builds its own path onto this value - `mgmt_api.build` prepends `BASE_PATH`, and
+    `sim/traffic.py` appends `/api/v1/events/` - so an `api_url` that already ends in `/api/v1`
+    produces `/api/v1/api/v1/...` and a 404 on every call: `guardian refresh`, event posting, and
+    the live `MgmtBackend` writes alike. `guardian.yaml` is per-install and untracked (`D-L-07`),
+    so a wrong value survives in a checkout with nothing to say so. Normalise on read instead of
+    trusting what was written, and `save()` then writes the clean value back.
+    """
+    u = (url or "").strip().rstrip("/")
+    while u.endswith("/api/v1"):
+        u = u[: -len("/api/v1")].rstrip("/")
+    return u
+
+
 def load(path: Path | None = None, *, root: Path | None = None, for_setup: bool = False) -> Config:
     """Read `guardian.yaml`.
 
@@ -226,6 +242,7 @@ def load(path: Path | None = None, *, root: Path | None = None, for_setup: bool 
     sandbox_raw = fs_raw.pop("sandbox_environment", {}) or {}
     targets_raw = fs_raw.pop("target_environments", []) or []
     fs = _strict(Flagsmith, fs_raw, f"{p}: flagsmith")
+    fs.api_url = normalise_api_base(fs.api_url)
     fs.sandbox_environment = _strict(EnvRef, sandbox_raw, f"{p}: flagsmith.sandbox_environment")
     fs.target_environments = [_strict(EnvRef, t or {}, f"{p}: flagsmith.target_environments[{i}]")
                               for i, t in enumerate(targets_raw)]

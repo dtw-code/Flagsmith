@@ -22,7 +22,7 @@ import yaml
 
 from . import validators as V
 from .config import (Config, DEMO_PROJECT_ID, EnvRef, PROFILES, is_production_name,
-                     prod_phrase, save as save_config)
+                     normalise_api_base, prod_phrase, save as save_config)
 from .store import SecretStore, tail
 
 OK, SKIPPED, FAILED = "ok", "skipped", "failed"
@@ -262,7 +262,7 @@ class Wizard:
         base = self.ch.ask_text("Management API base URL (empty to skip)", self.cfg.flagsmith.api_url or "")
         if not base.strip():
             return self._record("management_api", SKIPPED, "no base URL")
-        self.cfg.flagsmith.api_url = base.strip()
+        self.cfg.flagsmith.api_url = normalise_api_base(base)   # a pasted ".../api/v1" would 404 every route
         if self.p.fetch_openapi is None:
             return self._record("management_api", OK, f"{base} recorded; routes not checked (no fetcher wired)")
         ok, detail = V.management_api(self.p.fetch_openapi, REQUIRED_MGMT_PATHS)

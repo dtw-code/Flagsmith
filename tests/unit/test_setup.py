@@ -979,3 +979,33 @@ def test_the_demo_profile_still_offers_slack_and_the_login(tmp_path):
     assert names["slack"].detail == "not requested"               # offered, and declined
     assert names["github_login"].detail == "not requested"
     assert names["flagsmith_key"].detail == "demo profile"        # still skipped wholesale
+
+
+# ---------------------------------------------------------------- api_url is a host, not a path
+def test_api_url_is_normalised_to_the_host():
+    """Callers add `/api/v1` themselves, so a stored base that already carries it 404s every route."""
+    from guardian.setup.config import normalise_api_base
+    assert normalise_api_base("https://api.flagsmith.com/api/v1") == "https://api.flagsmith.com"
+    assert normalise_api_base("https://api.flagsmith.com/api/v1/") == "https://api.flagsmith.com"
+    assert normalise_api_base("  https://api.flagsmith.com  ") == "https://api.flagsmith.com"
+    assert normalise_api_base("https://self.hosted/flagsmith/api/v1") == "https://self.hosted/flagsmith"
+    assert normalise_api_base("") == ""
+
+
+def test_a_stored_api_url_with_the_prefix_is_cleaned_on_load(tmp_path):
+    from guardian.setup.config import load
+    (tmp_path / "guardian.yaml").write_text(
+        "config_version: 1\nprofile: live\nflagsmith:\n  api_url: https://api.flagsmith.com/api/v1\n", encoding="utf-8")
+    assert load(root=tmp_path).flagsmith.api_url == "https://api.flagsmith.com"
+
+
+def test_the_refresh_route_is_built_against_the_host_once(tmp_path):
+    """The regression itself: `/api/v1/api/v1/...` is what made every recompute answer 404."""
+    from guardian.gateway import mgmt_api
+    from guardian.setup.config import load
+    (tmp_path / "guardian.yaml").write_text(
+        "config_version: 1\nprofile: live\nflagsmith:\n  api_url: https://api.flagsmith.com/api/v1\n", encoding="utf-8")
+    base = load(root=tmp_path).flagsmith.api_url
+    _, path = mgmt_api.build("results_refresh", environment_api_key="K", experiment_id=1432)
+    assert (base + path).count("/api/v1") == 1
+    assert base + path == "https://api.flagsmith.com/api/v1/environments/K/experiments/1432/results/refresh/"
