@@ -1468,3 +1468,25 @@ Flagsmith exactly what the SDK method sends, with the same four guards, while re
 once. 3,000 learners took under two minutes at 16 workers; the per-call path would have been ~33,000
 requests. The two names are separate from `read_experiment_flag` on purpose: the app keeps the simple
 call, and `sdk_calls` still finds both.
+
+`D-LAB-07` **`cleanup.yaml`'s test command had two independent bugs, both only visible against a real
+cleanup worktree, never against the fixture/scenario suite.** `test: python -m pytest -q` failed every
+`guardian cleanup` baseline with `no_tests`:
+
+1. `python` on this machine resolves to the MSYS64 interpreter (no pytest/streamlit/flagsmith
+   installed), not the one `requirements.txt` was installed into. Fixed to `py`, the launcher this
+   app's own README/SETUP already use.
+2. Independently, the app's `pytest.ini` already sets `addopts = -ra -q`. A command that ALSO passes
+   `-q` stacks to `-qq`, and pytest 9.2.0 suppresses its final `N passed in Xs` summary line entirely
+   under `-qq` - exit code stays 0, but `guardian/cleanup.py:run_checks` parses exactly that summary
+   line to count tests, reads zero, and `baseline()` reports `no_tests` even though every test passed.
+   Fixed by dropping the redundant `-q`: `test: py -m pytest`.
+
+Both were verified against the live worktrees for all three already-started proposals
+(`pricing_layout`, `quiz_timer`, `lesson_loading`): `py -m pytest -q` → rc 0, `passed=0 ran=0` →
+`no_tests`; `py -m pytest` → rc 0, `passed=91 ran=91` → baseline passes. Fixed on `test-suite` and, as
+a committed follow-up commit on each affected `guardian/cleanup-*` branch (not a dirty edit - `
+generate_edits` hard-resets an unclean worktree to `base_sha` on its next run), inside each of the
+three already-created worktrees so "Retry cleanup" succeeds without recreating the jobs. No guardian
+code changed: this was entirely a target-repo configuration bug, the kind `cleanup.yaml`'s own header
+comment warns a `test` command is required and judged on.
