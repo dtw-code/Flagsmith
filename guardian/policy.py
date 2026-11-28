@@ -86,6 +86,12 @@ class Policy:
     approval_ttl_minutes: int = 60
     revalidate_before_apply: bool = True
     allowed_environments: tuple[int, ...] = ()
+    # The ids live writes refuse outright, whatever else says they may proceed. `adapters/live.py`
+    # had only the module constant PRODUCTION_ENV_ID, which is one id from one Flagsmith account; a
+    # different project's Production is a different number, so that last-resort tripwire silently
+    # stopped covering anything the moment the install moved. The constant is still honoured, so a
+    # policy that says nothing is no weaker than before.
+    production_environments: tuple[int, ...] = ()
     prod_name_markers: tuple[str, ...] = ("prod",)
     probe_identities: int = 20
     kill_switch_file: str = ".guardian_stop"
@@ -111,6 +117,10 @@ class Policy:
     def validate_for_mode(self, mode: str) -> None:
         if mode == "live" and not self.allowed_environments:
             raise PolicyError("allowed_environments must be non-empty in live mode")
+        both = sorted(set(self.allowed_environments) & set(self.production_environments))
+        if both:
+            raise PolicyError(f"environment(s) {both} are listed as production AND allowed: "
+                              "a live write there is exactly what production_environments exists to stop")
 
 
 _ENUMS = {
@@ -183,9 +193,9 @@ def from_dict(raw: dict) -> Policy:
             if not isinstance(v, dict):
                 raise PolicyError("primary_metric_map: expected a mapping")
             kw[name] = {str(k): str(x) for k, x in v.items()}
-        elif name == "allowed_environments":
+        elif name in ("allowed_environments", "production_environments"):
             if not isinstance(v, list) or any(isinstance(i, bool) or not isinstance(i, int) for i in v):
-                raise PolicyError("allowed_environments: expected a list of integer ids")
+                raise PolicyError(f"{name}: expected a list of integer ids")
             kw[name] = tuple(v)
         elif name == "supported_aggregations":
             if not isinstance(v, list) or any(not isinstance(i, str) for i in v):

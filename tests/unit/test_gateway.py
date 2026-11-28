@@ -296,3 +296,43 @@ def test_secrets_never_reach_database_or_logs(tmp_path, caplog):
     tags = [r["args_redacted_json"] for r in actions(conn) if r["tool"] == "get_experiment"]
     assert tags and all("<env-key:" in t for t in tags)
     assert audit.verify(conn).ok
+
+
+# ------------------------------------------- the Production tripwire follows policy, not a constant
+def test_a_declared_production_environment_is_refused_by_id():
+    """`PRODUCTION_ENV_ID` is one id from one Flagsmith account. On any other project the
+    last-resort check was comparing against a number that does not exist there."""
+    from guardian.adapters.live import LiveWriteRefused, McpWriteBackend
+
+    class _C:
+        def call(self, tool, args):
+            raise AssertionError("the guard must refuse before anything is sent")
+
+    be = McpWriteBackend(_C(), allowed_envs=(121707,), production_envs=(121708,))
+    res = be.call("create_environment_feature_version", {"environment_pk": 121708, "feature_pk": 1})
+    assert not res.ok and "121708" in res.text
+
+
+def test_the_legacy_constant_still_refuses_when_policy_declares_nothing():
+    from guardian.adapters.live import McpWriteBackend
+    from guardian.setup.config import PRODUCTION_ENV_ID
+
+    class _C:
+        def call(self, tool, args):
+            raise AssertionError("the guard must refuse before anything is sent")
+
+    be = McpWriteBackend(_C(), allowed_envs=(119158,))
+    res = be.call("create_environment_feature_version", {"environment_pk": PRODUCTION_ENV_ID, "feature_pk": 1})
+    assert not res.ok and str(PRODUCTION_ENV_ID) in res.text
+
+
+def test_production_in_the_allow_list_refuses_every_write_by_declaration():
+    from guardian.adapters.live import McpWriteBackend
+
+    class _C:
+        def call(self, tool, args):
+            raise AssertionError("the guard must refuse before anything is sent")
+
+    be = McpWriteBackend(_C(), allowed_envs=(121707, 121708), production_envs=(121708,))
+    res = be.call("create_environment_feature_version", {"environment_pk": 121707, "feature_pk": 1})
+    assert not res.ok and "in allowed_environments" in res.text

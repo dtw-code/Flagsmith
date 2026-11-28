@@ -160,6 +160,11 @@ auto_rollback_severe: false
 approval_ttl_minutes: 60
 revalidate_before_apply: true
 allowed_environments: [121707]          # project 56888 Development only. Production (121708) is never
+production_environments: [121708]       # refused by exact id by `adapters/live.py`, whatever else allows
+#                                         it. The module constant it used to rely on is the PREVIOUS
+#                                         account's Production, so on this project that last-resort check
+#                                         was inert; declaring the id here makes it real again. Listing an
+#                                         id in both this and allowed_environments is refused on load.
 #                                         listed. Merged from policy.draft.yaml, which `guardian setup`
 #                                         wrote from the environment chosen there; the previous account's
 #                                         [119158] filtered every experiment out and the monitor ran over

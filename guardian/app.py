@@ -209,6 +209,7 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
     if mode == "live":
         from .adapters.live import LiveProber, LiveWriteRefused, McpWriteBackend, MgmtBackend
         allowed = tuple(policy.allowed_environments)
+        production = tuple(policy.production_environments)
         # Every environment key up front: a live apply resumed in a fresh process (status SHIFTING or PARTIAL) skips
         # discovery, and the gateway injects the key by environment id, so an empty registry would refuse the retry.
         for e in source.environments():
@@ -218,8 +219,8 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
         try:
             backends = {
                 "mgmt": MgmtBackend(cfg.flagsmith.api_url, broker.require("FLAGSMITH_API_KEY", "end the experiment and shift traffic"),
-                                    allowed_envs=allowed),
-                "mcp": McpWriteBackend(source.transport, allowed_envs=allowed),
+                                    allowed_envs=allowed, production_envs=production),
+                "mcp": McpWriteBackend(source.transport, allowed_envs=allowed, production_envs=production),
             }
 
             def _experiment_of(row: dict) -> dict:

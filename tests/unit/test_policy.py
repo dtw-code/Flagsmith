@@ -135,3 +135,41 @@ def test_bad_mean_family_values_refused(key, val):
     d = base(); d[key] = val
     with pytest.raises(pol.PolicyError):
         pol.from_dict(d)
+
+
+# ------------------------------------------- production_environments: the last-resort write guard
+def test_production_environments_is_read_as_ids(tmp_path):
+    d = base()
+    d["production_environments"] = [121708]
+    assert pol.from_dict(d).production_environments == (121708,)
+
+
+def test_the_repo_policy_declares_this_project_s_production():
+    """The module constant is the PREVIOUS account's id, so without this the guard checks nothing."""
+    p = pol.load(ROOT / "policy.yaml")
+    assert p.production_environments == (121708,)
+    assert not set(p.production_environments) & set(p.allowed_environments)
+
+
+def test_an_environment_cannot_be_production_and_allowed_at_once(tmp_path):
+    """Checked in every mode, not only live: the clash is a mistake whatever is running."""
+    d = base()
+    d["allowed_environments"] = [121707, 121708]
+    d["production_environments"] = [121708]
+    with pytest.raises(pol.PolicyError, match="production AND allowed"):
+        pol.from_dict(d).validate_for_mode("live")
+
+
+def test_production_environments_refuses_a_non_integer(tmp_path):
+    d = base()
+    d["production_environments"] = ["121708"]
+    with pytest.raises(pol.PolicyError, match="production_environments"):
+        pol.from_dict(d)
+
+
+def test_the_clash_is_refused_in_dry_run_too(tmp_path):
+    d = base()
+    d["allowed_environments"] = [121708]
+    d["production_environments"] = [121708]
+    with pytest.raises(pol.PolicyError, match="production AND allowed"):
+        pol.from_dict(d).validate_for_mode("dry_run")
