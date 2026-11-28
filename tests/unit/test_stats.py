@@ -409,3 +409,49 @@ def test_an_approved_map_entry_still_wins_over_inference():
     ev = ev_conv(ROW1)                                     # exp 9001 -> 9101, approved in policy.yaml
     v = verdict(ev)
     assert v.verdict == "WINNER" and v.primary_metric == "9101" and "primary_metric_inferred" not in v.codes()
+
+
+# ------------------------------------------------- an undeclared metric is a default, not a judgement
+def test_a_metric_with_no_policy_entry_says_so(tmp_path):
+    """D-L-08 accepted not surveying metrics because the cost would be visible. It was not."""
+    ev = ev_conv(ROW1)
+    v = stats.evaluate(ev, replace(POLICY, metrics={}))
+    codes = [r["code"] for r in v.reasons]
+    assert "metric_undeclared" in codes
+    r = next(r for r in v.reasons if r["code"] == "metric_undeclared")
+    assert r["level"] == "info" and r["numbers"]["metrics"] == ["9101"]
+    assert "not an approved choice" in r["text"]
+
+
+def test_saying_so_does_not_change_the_verdict(tmp_path):
+    """It is a note on the record, not a gate: the ladder must land in exactly the same place."""
+    ev = ev_conv(ROW1)
+    declared = replace(POLICY, metrics={**POLICY.metrics, "9101": pol.MetricPolicy()})
+    a = stats.evaluate(ev, declared)
+    b = stats.evaluate(ev, replace(POLICY, metrics={}))
+    assert a.verdict == b.verdict and a.priority == b.priority
+    assert [r["code"] for r in a.reasons if r["code"] != "metric_undeclared"] == \
+           [r["code"] for r in b.reasons if r["code"] != "metric_undeclared"]
+
+
+def test_a_declared_metric_is_not_reported_as_undeclared(tmp_path):
+    ev = ev_conv(ROW1)
+    v = stats.evaluate(ev, replace(POLICY, metrics={**POLICY.metrics, "9101": pol.MetricPolicy()}))
+    assert "metric_undeclared" not in [r["code"] for r in v.reasons]
+
+
+def test_the_row_records_whether_the_metric_was_declared(tmp_path):
+    """`guardian verdicts` and the UI read rows, so the fact has to survive into them."""
+    ev = ev_conv(ROW1)
+    v = stats.evaluate(ev, replace(POLICY, metrics={}))
+    assert v.rows and all(r["declared"] is False for r in v.rows)
+
+
+def test_an_untrusted_experiment_still_reports_its_undeclared_metrics(tmp_path):
+    """The note is useless if it hides behind the trust gates: DATA_UNTRUSTED is when it is wanted."""
+    ev = ev_conv(ROW1)
+    ev["results"]["as_of"] = "2000-01-01T00:00:00+00:00"           # far older than max_results_age_minutes
+    v = stats.evaluate(ev, replace(POLICY, metrics={}))
+    codes = [r["code"] for r in v.reasons]
+    assert v.verdict == "DATA_UNTRUSTED" and "stale_results" in codes
+    assert "metric_undeclared" in codes

@@ -195,6 +195,24 @@ def evaluate(
         parsed.append({"mid": mid, "name": m.metric_name, "direction": dname, "sign": sign, "role": role,
                        "metric": m})
 
+    # `policy.metric()` hands back a default MetricPolicy for a metric nobody listed, so an undeclared
+    # metric is judged as standard/standard with no absolute ceiling and leaves no trace of having been
+    # a default rather than a decision. D-L-08 accepted not surveying metrics during setup precisely
+    # because "the cost of not asking is visible in the place that would make someone ask" - but the
+    # only thing ever visible was `no_primary_metric`, which says nothing about kind or criticality and
+    # no longer fires at all for a single-goal experiment.
+    #
+    # It sits HERE, straight after parsing, rather than beside the rows it affects: everything below is
+    # behind `blocked()`, so on a DATA_UNTRUSTED experiment the note would never appear - and that is
+    # precisely the experiment someone is looking at when they want to know what policy says about it.
+    # It changes no verdict; it stops a default passing for a judgement.
+    undeclared = sorted({str(pm["mid"]) for pm in parsed if str(pm["mid"]) not in policy.metrics})
+    if undeclared:
+        add("metric_undeclared",
+            f"metric(s) {', '.join(undeclared)} have no entry in policy.yaml `metrics`: judged as standard "
+            f"with no absolute ceiling and normal priority, which is a default and not an approved choice",
+            "info", experiment_id=exp_id, metrics=undeclared)
+
     total = sum(a.n for a in parsed[0]["metric"].arms if a.n is not None) if parsed else 0
     srm_p = snap.srm_p_value
     if srm_p is None:
@@ -274,6 +292,7 @@ def evaluate(
                 "breach_control": ceiling is not None and l_c > ceiling,
                 "breach_arm": ceiling is not None and l_t > ceiling,
                 "critical": mp.criticality == "critical", "failure_rate": mp.kind == "failure_rate",
+                "declared": str(pm["mid"]) in policy.metrics,
             })
     if blocked():
         return finish("DATA_UNTRUSTED")
