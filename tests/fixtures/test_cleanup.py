@@ -527,3 +527,34 @@ def test_a_base_branch_with_no_local_copy_does_not_block(tmp_path):
     rt.channel = ScriptedChannel([APPROVE, APPROVE])
     res = clean(rt, pid, tmp_path)
     assert res["outcome"] != "base_branch_unrelated", res
+
+
+# ------------------------------- an expired A3 approval must lead back to the question, not a wall
+def test_an_expired_a3_approval_asks_again_instead_of_wedging(tmp_path):
+    """Routing asked "is there an approval", `push_branch` asked "is there a FRESH one". Once the
+    hour was up the graph went to `push_branch` for ever, which refused with a message promising
+    "ask again" that nothing ever honoured: the proposal became unapprovable."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    clean(rt, pid, tmp_path)                                       # through A2 and A3, PR raised
+    conn.execute("UPDATE approvals SET issued_at=? WHERE proposal_id=? AND gate='A3'",
+                 ("2000-01-01T00:00:00+00:00", pid))               # the approval is now ancient
+    conn.execute("UPDATE proposals SET status='PR_PENDING_APPROVAL' WHERE proposal_id=?", (pid,))
+    conn.commit()
+    rt.channel = ScriptedChannel([])                               # nobody is there to answer
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] != "approval_expired", res
+    assert res["stage"] == "request_a3", f"it must route back to the question, not to the push: {res}"
+    assert status(conn, pid) == "PR_PENDING_APPROVAL", "and stay answerable"
+
+
+def test_a_fresh_a3_approval_still_goes_straight_to_the_push(tmp_path):
+    """The routing shortcut must survive: an approval inside its ttl is not re-asked."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    clean(rt, pid, tmp_path)
+    conn.execute("UPDATE proposals SET status='PR_PENDING_APPROVAL' WHERE proposal_id=?", (pid,))
+    conn.commit()
+    rt.channel = ScriptedChannel([])
+    res = clean(rt, pid, tmp_path)
+    assert res["stage"] == "push_branch", f"a valid approval must not be re-asked: {res}"

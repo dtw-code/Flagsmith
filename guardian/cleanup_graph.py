@@ -119,21 +119,38 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         rows = conn.execute("SELECT source,path,line,kind FROM code_references WHERE job_id=? ORDER BY source,path,line", (job_id,)).fetchall()
         return _sha([list(r) for r in rows])
 
-    def token_for(pid: str, gate: str, plan: list[dict], evidence_hash: str) -> str | None:
+    def fresh_approval(pid: str, gate: str):
+        """The latest approval for this gate, or None if there is none or it is past its ttl.
+
+        One definition, because two of them drifted apart and wedged a proposal for good. Routing
+        asked "is there an approval at all" and sent the graph to `push_branch`; `push_branch` asked
+        "is there a FRESH one", found the answer no, and returned `approval_expired` - whose own
+        message says "ask again". Nothing ever did: `request_a3` was never reached again, so no new
+        question could be opened and nobody could approve it. An hour after an approval, that
+        proposal was unapprovable for ever.
+        """
         from datetime import datetime
+        ap = conn.execute("SELECT * FROM approvals WHERE proposal_id=? AND gate=? AND decision='APPROVED' "
+                          "ORDER BY approval_id DESC LIMIT 1", (pid, gate)).fetchone()
+        if ap is None:
+            return None
+        age = (gw.now() - datetime.fromisoformat(ap["issued_at"])).total_seconds() / 60
+        return None if age > policy.approval_ttl_minutes else ap
+
+    def token_for(pid: str, gate: str, plan: list[dict], evidence_hash: str) -> str | None:
         token = rt.scratch.pop(f"token_{gate}", None)
         if token:
             return token
-        ap = conn.execute("SELECT * FROM approvals WHERE proposal_id=? AND gate=? AND decision='APPROVED' ORDER BY approval_id DESC LIMIT 1",
-                          (pid, gate)).fetchone()
-        if ap is None or (gw.now() - datetime.fromisoformat(ap["issued_at"])).total_seconds() / 60 > policy.approval_ttl_minutes:
+        ap = fresh_approval(pid, gate)
+        if ap is None:
             return None                                                     # no approval, or an old one: never reused
         token = issue_token(rt, proposal_id=pid, gate=gate, plan=plan, evidence_hash=evidence_hash, actor=ap["actor"])
         audit.append(conn, "TOKEN_REISSUED", "system", proposal_id=pid, payload={"gate": gate, "token_hash": approvals.token_hash(token)})
         return token
 
     def a3_approved(pid: str) -> bool:
-        return bool(conn.execute("SELECT 1 FROM approvals WHERE proposal_id=? AND gate='A3' AND decision='APPROVED'", (pid,)).fetchone())
+        """Approved AND still within its ttl - the same question `push_branch` will ask."""
+        return fresh_approval(pid, "A3") is not None
 
     def fail(pid: str, run_id: str, node: str, code: str, text: str, extra: dict | None = None) -> dict:
         # CLEANUP_FAILED, not FAILED: this stage is retryable once the cause is fixed (`D-I9-09`).
