@@ -69,7 +69,15 @@ def is_clean(repo: str | Path) -> bool:
     return run(["status", "--porcelain"], repo) == ""
 
 
-def default_branch(repo: str | Path) -> str:
+def current_branch(repo: str | Path) -> str:
+    """Whatever is checked out right now. NOT the repository's default branch.
+
+    It was called `default_branch`, and the A3 step believed the name: it used this as the base of
+    the pull request. A target repo sitting on a local working branch therefore proposed that branch
+    as the base, and since an unpushed branch is on no remote, every PR attempt failed. The default
+    branch is a property of the REMOTE; `guardian.yaml` already records it, read from the GitHub API
+    by setup, and `github.base_branch` is now where a caller gets it.
+    """
     return run(["rev-parse", "--abbrev-ref", "HEAD"], repo)
 
 
@@ -171,7 +179,7 @@ class GitBackend:
         if not BRANCH_RE.match(a["branch"]) or not SHA_RE.match(a["base_sha"]):
             raise GitError("branch must start with guardian/ and base_sha must be a full commit id")
         if path.exists():                                                           # idempotent: the same worktree again is fine
-            if (path / ".git").exists() and default_branch(path) == a["branch"]:
+            if (path / ".git").exists() and current_branch(path) == a["branch"]:
                 return {"path": str(path), "branch": a["branch"], "already": True}
             raise GitError(f"{path} exists and is not this worktree")
         path.parent.mkdir(parents=True, exist_ok=True)

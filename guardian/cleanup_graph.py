@@ -630,8 +630,41 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
             "The Flagsmith flag itself is deleted only after this PR is merged and deployed (a separate approval).",
             f"Proposal {row['proposal_id']}."])
         gh_repo = getattr(rt.github, "repo", None) or os.environ.get("GITHUB_REPO", "") or "(GITHUB_REPO not set)"
-        plan = a3_plan(job, gh_repo, git.default_branch(job["repo"]), title, body, head)
+        # The base of the pull request is the remote's default branch, which `guardian.yaml` records
+        # from the GitHub API. This used to call `git.default_branch(job["repo"])`, which despite the
+        # name returns the branch the target repo is CHECKED OUT on - so a repo sitting on a local
+        # working branch proposed that as the base, and an unpushed branch is on no remote, so every
+        # PR attempt failed with "base branch ... is not on the remote".
+        base_branch = getattr(rt.github, "base_branch", None) or gitmod_default(job["repo"])
+        plan = a3_plan(job, gh_repo, base_branch, title, body, head)
         return row, job, head, diff, residual, after, base, title, plan
+
+    def gitmod_default(repo: str) -> str:
+        """Last resort only: an adapter that carries no base branch. Says what it assumed."""
+        return git.current_branch(repo)
+
+    def unrelated_base(job: dict, base_branch: str) -> str | None:
+        """Why this cleanup cannot honestly become a PR against `base_branch`, or None.
+
+        The cleanup branches from the target repo's HEAD (`git.head_sha` in load_job), which is
+        whatever the operator has checked out. If that is not on the base branch, the pull request
+        would carry every commit by which the two have diverged alongside the flag removal - a PR
+        that says "remove flag X" and quietly contains someone's unrelated work. Refusing is the
+        honest answer; the operator chooses the branch, not us.
+        """
+        repo, sha = job["repo"], job["base_sha"]
+        ref = f"refs/heads/{base_branch}"
+        try:
+            git.run(["rev-parse", "--verify", "-q", ref], repo)
+        except git.GitError:
+            return None                          # no local copy of the base: nothing to compare against
+        try:
+            git.run(["merge-base", "--is-ancestor", sha, ref], repo)
+        except git.GitError:
+            return (f"this cleanup is built on {sha[:10]}, which is not on {base_branch}: it was branched from "
+                    f"{git.current_branch(repo)!r}, so a pull request into {base_branch} would carry that branch's "
+                    f"other commits too. Check out {base_branch} in {repo} (or merge it) and run the cleanup again.")
+        return None
 
     def request_a3(state: CleanupState) -> dict:
         pid, run_id = state["proposal_id"], state["run_id"]
@@ -643,6 +676,9 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
             row, job, head, diff, residual, after, base, title, plan = _pr(pid)
         except ArtefactsLost as e:
             return {"outcome": "artefacts_lost", "reason": f"cannot show what was verified, so nobody is asked to approve a push: {e}"}
+        why = unrelated_base(job, plan[-1]["args"]["base"] if plan else "")
+        if why:
+            return {"outcome": "base_branch_unrelated", "reason": why}
         dhash = cl.diff_hash(diff)
         _, drop = _test_table(base, after)
         lines = [f"Cleanup of {row['feature_name']} is committed locally on branch {job['branch']} (head {head[:10]}). Nothing has been pushed.",

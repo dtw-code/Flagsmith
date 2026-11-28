@@ -67,14 +67,16 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
             # RealGithub could check anything, and the CLI showed a traceback instead of the actionable message.
             # The test for this only ever passed on a machine that happened to have a token (`D-I9-07`).
             github = RealGithub(os.environ.get("GITHUB_REPO") or cfg.github.repo,
-                                broker.require("GITHUB_TOKEN", "push a branch and open a pull request"))
+                                broker.require("GITHUB_TOKEN", "push a branch and open a pull request"),
+                                base_branch=cfg.github.default_branch)
         except (GithubError, MissingSecret) as e:
             raise NotWired(str(e)) from e
         remote_url = os.environ.get("GITHUB_REMOTE_URL", github.remote_url)
         github.remote_url = remote_url
         secrets += gitmod.secret_forms(broker.optional("GITHUB_TOKEN", "git credential forms"))
     elif github_mode == "fake":
-        github = FakeGithub(os.environ.get("FAKE_GITHUB_PATH", FAKE_GITHUB_FILE), os.environ.get("FAKE_REMOTE_PATH", FAKE_REMOTE))
+        github = FakeGithub(os.environ.get("FAKE_GITHUB_PATH", FAKE_GITHUB_FILE), os.environ.get("FAKE_REMOTE_PATH", FAKE_REMOTE),
+                        base_branch=cfg.github.default_branch)
     else:
         raise NotWired(f"GITHUB_MODE must be fake or real, got {github_mode!r}")
     backends = {"mgmt": store.backend("mgmt"), "mcp": store.backend("mcp"),
@@ -243,11 +245,13 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
     # Cleanup wiring (I9): the live target repository, a worktree root of its own, and the coder. GitHub stays fake
     # unless GITHUB_MODE=real, and nothing can push anyway without an A3 approval token.
     repo = os.environ.get("TARGET_REPO_PATH") or cfg.target_repo_path or None
-    github = FakeGithub(os.environ.get("FAKE_GITHUB_PATH", FAKE_GITHUB_FILE), os.environ.get("FAKE_REMOTE_PATH", FAKE_REMOTE))
+    github = FakeGithub(os.environ.get("FAKE_GITHUB_PATH", FAKE_GITHUB_FILE), os.environ.get("FAKE_REMOTE_PATH", FAKE_REMOTE),
+                        base_branch=cfg.github.default_branch)
     if os.environ.get("GITHUB_MODE") == "real":
         try:
             github = RealGithub(os.environ.get("GITHUB_REPO") or cfg.github.repo,
-                                broker.require("GITHUB_TOKEN", "push a branch and open a pull request"))
+                                broker.require("GITHUB_TOKEN", "push a branch and open a pull request"),
+                                base_branch=cfg.github.default_branch)
         except GithubError as e:
             raise NotWired(str(e)) from e
     worktree_root = os.environ.get("WORKTREE_ROOT", ".guardian/live_worktrees")

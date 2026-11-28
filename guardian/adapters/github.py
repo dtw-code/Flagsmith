@@ -28,8 +28,12 @@ class GithubError(Exception):
     pass
 
 
+DEFAULT_BASE = "main"
+
+
 class RealGithub:
-    def __init__(self, repo: str, token: str, *, api: str = API, http: Callable[[str, str, dict | None], tuple[int, Any]] | None = None):
+    def __init__(self, repo: str, token: str, *, api: str = API, base_branch: str = DEFAULT_BASE,
+                 http: Callable[[str, str, dict | None], tuple[int, Any]] | None = None):
         if not REPO_RE.match(repo or ""):
             raise GithubError("GITHUB_REPO must look like owner/name")
         if not token:
@@ -38,6 +42,10 @@ class RealGithub:
         self._http = http or self._httpx
         self.remote_url = f"https://github.com/{repo}.git"
         self.configured = True
+        # The branch a pull request opens against. It belongs to the remote, not to whatever the
+        # local checkout happens to be on, so it comes from `guardian.yaml` (setup reads it from the
+        # GitHub API) rather than from `rev-parse HEAD`.
+        self.base_branch = base_branch or DEFAULT_BASE
 
     def _httpx(self, method: str, path: str, body: dict | None) -> tuple[int, Any]:
         import httpx
@@ -84,10 +92,12 @@ class RealGithub:
 class FakeGithub:
     configured = True
 
-    def __init__(self, state_path: str | Path, remote_path: str | Path, repo: str = "fake-owner/fake-repo"):
+    def __init__(self, state_path: str | Path, remote_path: str | Path, repo: str = "fake-owner/fake-repo",
+                 base_branch: str = DEFAULT_BASE):
         self.path, self.repo = Path(state_path), repo
         self.remote_url = str(git.init_bare(remote_path))
         self.token = None
+        self.base_branch = base_branch or DEFAULT_BASE
 
     def _load(self) -> dict:
         return json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {"prs": {}, "commands": []}

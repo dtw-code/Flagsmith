@@ -462,3 +462,52 @@ def test_ordinary_output_is_unchanged(tmp_path):
     repo, base = _repo(tmp_path, "plain ascii")
     assert git.head_sha(repo) == base and len(base) == 40
     assert git.is_clean(repo) is False
+
+
+# --------------------------------- the PR base is the remote's default branch, not the local HEAD
+def test_the_git_helper_is_named_for_what_it_returns():
+    """It was `default_branch` and returned `rev-parse --abbrev-ref HEAD`. A3 believed the name."""
+    from guardian.adapters import git
+    assert hasattr(git, "current_branch")
+    assert not hasattr(git, "default_branch"), "the misleading name must not survive as an alias"
+
+
+def test_current_branch_returns_the_checked_out_branch(tmp_path):
+    from guardian.adapters import git
+    repo, _ = _repo(tmp_path, "x")
+    git.run(["checkout", "-q", "-b", "test-suite"], repo)
+    assert git.current_branch(repo) == "test-suite"
+
+
+def test_an_adapter_carries_the_configured_base(tmp_path):
+    from guardian.adapters.github import DEFAULT_BASE, FakeGithub, RealGithub
+    gh = FakeGithub(tmp_path / "gh.json", tmp_path / "r.git", base_branch="trunk")
+    assert gh.base_branch == "trunk"
+    assert RealGithub("o/n", "ghp_" + "x" * 30, base_branch="trunk").base_branch == "trunk"
+    assert FakeGithub(tmp_path / "g2.json", tmp_path / "r2.git").base_branch == DEFAULT_BASE
+    assert FakeGithub(tmp_path / "g3.json", tmp_path / "r3.git", base_branch="").base_branch == DEFAULT_BASE
+
+
+def test_a_pr_against_an_unpushed_base_still_says_so_clearly(tmp_path):
+    """The failure the operator saw. It is correct - the message was just naming the wrong branch."""
+    from guardian.adapters.github import FakeGithub, GithubError
+    gh = FakeGithub(tmp_path / "gh.json", tmp_path / "r.git", base_branch="main")
+    repo, _ = _repo(tmp_path, "x")
+    from guardian.adapters import git
+    git.run(["checkout", "-q", "-b", "guardian/x"], repo)
+    git.run(["push", "--no-verify", "-q", gh.remote_url, "refs/heads/guardian/x:refs/heads/guardian/x"], repo)
+    with pytest.raises(GithubError, match="base branch main is not on the remote"):
+        gh.create_pr("main", "guardian/x", "t", "b")
+
+
+def test_seeding_the_base_makes_the_pr_possible(tmp_path):
+    from guardian.adapters import git
+    from guardian.adapters.github import FakeGithub, seed_base
+    gh = FakeGithub(tmp_path / "gh.json", tmp_path / "r.git", base_branch="main")
+    repo, _ = _repo(tmp_path, "x")
+    git.run(["add", "-A"], repo)
+    git.run([*git.IDENT, "commit", "-m", "more"], repo)
+    assert seed_base(gh, repo, gh.base_branch) == "pushed"
+    git.run(["checkout", "-q", "-b", "guardian/x"], repo)
+    git.run(["push", "--no-verify", "-q", gh.remote_url, "refs/heads/guardian/x:refs/heads/guardian/x"], repo)
+    assert gh.create_pr("main", "guardian/x", "t", "b")["base"] == "main"

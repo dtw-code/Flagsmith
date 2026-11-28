@@ -416,7 +416,11 @@ def _github(a: list[str]) -> int:
     gh, sub = rt.github, (a[1] if len(a) > 1 else "")
     if sub == "seed-base":
         try:
-            print(f"{gh.repo}: base branch {seed_base(gh, rt.repo_path, 'main', os.environ.get('GITHUB_TOKEN') if not isinstance(gh, FakeGithub) else None)}")
+            # The configured base, not a hardcoded "main": it is the branch a PR will actually open
+            # against, so seeding anything else leaves the remote without the one branch that matters.
+            base = getattr(gh, "base_branch", None) or "main"
+            token = os.environ.get("GITHUB_TOKEN") if not isinstance(gh, FakeGithub) else None
+            print(f"{gh.repo}: base branch {base} {seed_base(gh, rt.repo_path, base, token)}")
         except (GithubError, Exception) as e:  # noqa: BLE001
             print(f"seed-base failed: {e}")
             return 1

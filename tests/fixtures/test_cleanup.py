@@ -66,7 +66,7 @@ def test_s10_cleanup_then_pr_approval(tmp_path):
     assert status(conn, pid) == "PR_RAISED"
     j = job(conn, pid)
     wt = Path(j["worktree_path"])
-    assert (wt / ".git").exists() and git.default_branch(wt) == j["branch"] and j["branch"].startswith("guardian/")
+    assert (wt / ".git").exists() and git.current_branch(wt) == j["branch"] and j["branch"].startswith("guardian/")
     assert git.head_sha(repo) == main_head and git.is_clean(repo)         # your main branch and files are untouched
     # the cleanup itself
     shop = (wt / "shop.py").read_text()
@@ -486,3 +486,44 @@ def test_the_pr_body_states_the_test_counts_before_and_after(tmp_path):
     assert f"fewer tests pass than before this change** ({base['tests_passed']} to {after['tests_passed']}" in body
     assert "lost coverage rather than a regression" in body
     assert "fewer tests pass" in " ".join(shown["body"]["evidence_lines"])      # and the A3 gate said it too
+
+
+# ------------------------------- the PR base is the remote's default branch, and must be related
+def test_the_pr_opens_against_the_configured_base_not_the_local_head(tmp_path):
+    """`git.default_branch` returned `rev-parse HEAD`, and A3 believed the name. A target repo on a
+    working branch proposed that branch as the base, and an unpushed branch is on no remote, so
+    every PR attempt failed with "base branch ... is not on the remote"."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    base = rt.github.base_branch
+    git.run(["checkout", "-q", "-b", "test-suite"], repo)         # exactly the operator's situation
+    assert git.current_branch(repo) == "test-suite" != base
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    clean(rt, pid, tmp_path)
+    cmd = next(c for c in json.loads(Path(rt.github.path).read_text())["commands"] if "pr create" in c)
+    assert f"--base {base}" in cmd, cmd
+    assert "test-suite" not in cmd, "the checked-out branch must not become the PR base"
+
+
+def test_a_cleanup_branched_off_an_unrelated_branch_is_refused(tmp_path):
+    """The cleanup branches from the target repo's HEAD. If that is not on the base branch, the PR
+    would carry every commit by which the two diverged alongside the flag removal."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    base = rt.github.base_branch
+    git.run(["checkout", "-q", "-b", "working"], repo)
+    (Path(repo) / "unrelated.txt").write_text("unrelated work by someone else", encoding="utf-8")
+    git.run(["add", "-A"], repo)
+    git.run([*git.IDENT, "commit", "-m", "unrelated work"], repo)  # now `working` is ahead of base
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "base_branch_unrelated", res
+    assert base in res["reason"] and "working" in res["reason"]
+    assert "run the cleanup again" in res["reason"]
+
+
+def test_a_base_branch_with_no_local_copy_does_not_block(tmp_path):
+    """Nothing to compare against is not evidence of a problem."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    git.run(["branch", "-m", "only-branch"], repo)                # the base name now exists nowhere
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] != "base_branch_unrelated", res
