@@ -84,8 +84,14 @@ class Runner:
                 pass
             return
         interval = self.poll_interval if self.poll_interval is not None else float(self.rt.policy.poll_interval_seconds)
+        # The error banner belongs to the process that raised it. `self.errors` is in-memory and starts
+        # empty, so a `last_error` left in the database by a PREVIOUS runner could never be retired by
+        # the clean-cycle rule below - it simply sat there in red for ever, across restarts, which is
+        # the bug that rule was added to fix. A process that has not failed yet has no current error.
+        # The `errors` list and the RUNNER_ERROR audit rows keep the history.
         set_status(self.rt.conn, state="running", message=None, mode=self.rt.gateway.mode, poll_interval=interval,
-                   notices=self.notices.state, notices_reason=self.notices.reason)
+                   notices=self.notices.state, notices_reason=self.notices.reason,
+                   last_error=None, last_error_time=None, last_error_where=None)
         audit.append(self.rt.conn, "RUNNER_STARTED", "runner",
                      payload={"mode": self.rt.gateway.mode, "poll_interval": interval,
                               "notices": self.notices.state, "notices_reason": self.notices.reason})
@@ -149,7 +155,12 @@ class Runner:
             # through with no errors is the evidence that the monitor is healthy again, so it retires
             # its own last error. Errors from elsewhere (notices, a proposal step) are left alone -
             # a clean monitor cycle says nothing about those.
-            if self.errors and self.errors[-1]["where"] == "monitor" and not fields["last_cycle_errors"]:
+            # Read where the standing error came from rather than trusting the in-memory list, which
+            # does not survive a restart. A banner with no `last_error_where` predates that field, so
+            # there is nothing to say it was somebody else's and a clean cycle may retire it.
+            standing = get_status(rt.conn)
+            came_from = standing.get("last_error_where")
+            if standing.get("last_error") and came_from in ("monitor", None) and not fields["last_cycle_errors"]:
                 fields.update(last_error=None, last_error_time=None, last_error_where=None)
             set_status(rt.conn, **fields)
         except Exception as e:  # noqa: BLE001

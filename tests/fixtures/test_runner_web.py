@@ -308,3 +308,37 @@ def test_a_status_row_from_before_the_timestamp_existed_still_renders(w):
     line = [l for l in page.split("<p") if "transport error: MCPError" in l]
     assert len(line) == 1 and "never" not in line[0]          # the stat tiles may say "never"; the error must not
     assert line[0].lstrip().startswith("class='foot err'>GatewayError")
+
+
+def test_a_previous_process_error_does_not_survive_a_restart(w):
+    """`self.errors` is in-memory; `last_error` is in the database. A banner from a dead runner
+    could never be retired by the clean-cycle rule, so it stayed red across every restart."""
+    import threading
+    from guardian.runner.loop import set_status
+    set_status(w.conn, last_error="GatewayError: HTTP_ERROR: transport error: MCPError",
+               last_error_time="2026-01-01T00:00:00+00:00", last_error_where="monitor")
+    stop, wake = threading.Event(), threading.Event()
+    stop.set()                                                 # start, reach "running", stop at once
+    w.runner.run(stop, wake)
+    st = get_status(w.conn)
+    assert st["last_error"] is None and st["last_error_time"] is None
+
+
+def test_a_clean_cycle_retires_an_error_this_process_did_not_record(w):
+    """The clear must read the stored error, not only what this process happens to remember."""
+    from guardian.runner.loop import set_status
+    set_status(w.conn, last_error="GatewayError: HTTP_ERROR: transport error: MCPError",
+               last_error_time="2026-01-01T00:00:00+00:00", last_error_where="monitor")
+    assert not w.runner.errors, "nothing in memory: exactly the post-restart case"
+    w.runner.next_monitor = 0.0
+    w.runner._monitor(300.0)
+    assert get_status(w.conn)["last_error"] is None
+
+
+def test_a_legacy_banner_with_no_recorded_source_is_also_retired(w):
+    """Rows written before `last_error_where` existed: nothing says they belong to someone else."""
+    from guardian.runner.loop import set_status
+    set_status(w.conn, last_error="GatewayError: HTTP_ERROR: transport error: MCPError")
+    w.runner.next_monitor = 0.0
+    w.runner._monitor(300.0)
+    assert get_status(w.conn)["last_error"] is None
