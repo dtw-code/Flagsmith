@@ -418,3 +418,47 @@ def test_s12_a_delete_that_really_failed_is_still_a_failure(tmp_path):
     res = finish(rt, pid, tmp_path, [DELETE])
     assert res["outcome"] == "delete_failed" and status(conn, pid) == "PR_MERGED"
     assert store.deleted == set() and "DELETE_RECONCILED" not in [e["type"] for e in audit.show(conn, pid)]
+
+
+# ------------------------------------------- git output is UTF-8, whatever the machine's locale is
+def _repo(tmp_path, text):
+    """A real repository with one commit, then an uncommitted change containing `text`."""
+    from guardian.adapters import git
+    repo = tmp_path / "app"
+    repo.mkdir()
+    git.run(["init", "-b", "main"], repo)
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    git.run(["add", "-A"], repo)
+    git.run([*git.IDENT, "commit", "-m", "base"], repo)
+    base = git.head_sha(repo)
+    (repo / "app.py").write_text(f'x = 1\ncaption = "{text}"\n', encoding="utf-8")
+    return repo, base
+
+
+def test_a_diff_containing_an_emoji_is_read_not_lost(tmp_path):
+    """`text=True` decodes with the LOCALE encoding. On Windows that is cp1252, which cannot decode
+    a stopwatch emoji, and the failure happened inside subprocess's reader thread - printed, then
+    dropped, leaving `p.stdout` as None. `git diff` died on `.strip()` with AttributeError, nowhere
+    near the cause, every tick, for ever."""
+    from guardian.adapters import git
+    repo, base = _repo(tmp_path, "⏱️ 30 seconds")
+    diff = git.diff(repo, base)
+    assert diff, "the diff must not come back empty"
+    assert "⏱" in diff and "30 seconds" in diff
+
+
+def test_a_byte_that_is_not_valid_utf8_does_not_crash_the_step(tmp_path):
+    """Undecodable content is replaced, never raised: this output is read, not round-tripped."""
+    from guardian.adapters import git
+    repo, base = _repo(tmp_path, "placeholder")
+    (repo / "blob.txt").write_bytes(b"lead \xff\xfe trail\n")
+    git.run(["add", "-A"], repo)
+    diff = git.diff(repo, base)
+    assert "trail" in diff
+
+
+def test_ordinary_output_is_unchanged(tmp_path):
+    from guardian.adapters import git
+    repo, base = _repo(tmp_path, "plain ascii")
+    assert git.head_sha(repo) == base and len(base) == 40
+    assert git.is_clean(repo) is False

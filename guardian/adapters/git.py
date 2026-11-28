@@ -29,11 +29,18 @@ class GitError(Exception):
 
 
 def run(args: list[str], cwd: str | Path, timeout: int = 120, env: dict | None = None) -> str:
-    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
+    # `text=True` alone decodes with the LOCALE encoding, which on Windows is cp1252. git emits
+    # UTF-8, so one emoji in a source file (a `⏱` in the target app did it) made the decode
+    # raise inside subprocess's reader thread - where the exception is printed and dropped, leaving
+    # `p.stdout` as None rather than any error we could see. `git diff` then died on `.strip()`
+    # with AttributeError, nowhere near the cause. Decode as UTF-8 and never fail on a stray byte:
+    # this output is read for a diff and a sha, not round-tripped.
+    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, timeout=timeout,
+                       encoding="utf-8", errors="replace",
                        env={**os.environ, **env} if env else None)
     if p.returncode != 0:
-        raise GitError((p.stderr or p.stdout).strip()[:500])
-    return p.stdout.strip()
+        raise GitError((p.stderr or p.stdout or "").strip()[:500])
+    return (p.stdout or "").strip()
 
 
 def toplevel(repo: str | Path) -> Path:
