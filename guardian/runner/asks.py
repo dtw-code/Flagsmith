@@ -135,14 +135,48 @@ class AskStore:
     def consume(self, ask_id: int) -> None:
         self.conn.execute("UPDATE pending_asks SET consumed_at=? WHERE id=? AND consumed_at IS NULL", (db.now_iso(), ask_id))
 
+    def answerable(self) -> list[sqlite3.Row]:
+        """Every ask `active()` can return: open, or answered and not yet taken by a graph."""
+        return self.conn.execute(
+            "SELECT * FROM pending_asks WHERE status='open' OR (status='answered' AND consumed_at IS NULL) "
+            "ORDER BY id").fetchall()
+
     def withdraw_orphans(self) -> int:
-        """An ask whose proposal left the gate's state (superseded, expired, rejected elsewhere) must not stay answerable."""
+        """An ask whose proposal left the gate's state must not stay answerable - nor keep being offered
+        to the runner.
+
+        It used to sweep `open_asks()` only, while `active()` also returns an ANSWERED-but-unconsumed
+        ask. So an answer to a gate the proposal then moved past was invisible to this and visible to
+        the runner for ever: `_step` saw an ask, skipped the proposal's park, drove it again every
+        tick, and each drive opened a run. One stale A2 answer produced a RUN_STARTED every two
+        seconds for as long as the runner was up.
+
+        An answered orphan is marked consumed rather than withdrawn: the person did answer it, and the
+        answer was simply overtaken. Withdrawing would tell them their answer was thrown away.
+        """
         n = 0
-        for a in self.open_asks():
+        for a in self.answerable():
             p = db.get_proposal(self.conn, a["proposal_id"])
-            if p is None or p["status"] not in GATE_STATES.get(a["gate"], ()):
-                n += self.withdraw(a["id"], f"proposal is {p['status'] if p else 'gone'}")
+            if p is not None and p["status"] in GATE_STATES.get(a["gate"], ()):
+                continue
+            why = f"proposal is {p['status'] if p else 'gone'}"
+            if a["status"] == "open":
+                n += self.withdraw(a["id"], why)
+            else:
+                n += self.consume_stale(a["id"], why)
         return n
+
+    def consume_stale(self, ask_id: int, reason: str) -> int:
+        """Retire an answered ask the graph never took, because its gate is behind the proposal now."""
+        with db.txn(self.conn):
+            cur = self.conn.execute(
+                "UPDATE pending_asks SET consumed_at=?, note=? WHERE id=? AND status='answered' AND consumed_at IS NULL",
+                (db.now_iso(), reason, ask_id))
+            if cur.rowcount:
+                row = self.get(ask_id)
+                audit.append(self.conn, "ASK_SUPERSEDED", "runner", proposal_id=row["proposal_id"],
+                             payload={"ask_id": ask_id, "gate": row["gate"], "reason": reason})
+            return int(cur.rowcount)
 
     # ------------------------------------------------------------------ the person's answer
     def _binding_problem(self, ask: sqlite3.Row, req: dict) -> str | None:

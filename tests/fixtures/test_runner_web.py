@@ -490,3 +490,78 @@ def test_a_rate_limited_proposal_is_not_driven_again_next_tick(w):
     w.runner._drive = drive
     assert w.runner._step(row) is False and len(calls) == 1
     assert w.runner._step(row) is False and len(calls) == 1
+
+
+# ------------------------------- an answered ask the graph never took must not drive for ever
+def test_an_answered_ask_for_a_gate_the_proposal_left_is_retired(w):
+    """`withdraw_orphans` swept open asks only, while `active()` also returns answered-unconsumed
+    ones. A2 answered, proposal now at PR_RAISED: invisible to the sweep, visible to the runner."""
+    w.tick()
+    pid = w.pid()
+    a = _answered_ask(w, pid, gate="A2")                      # PENDING_APPROVAL is not an A2 state
+    assert w.runner.asks.active(pid, gate="A2") is not None
+    assert w.runner.asks.withdraw_orphans() >= 1
+    assert w.runner.asks.active(pid, gate="A2") is None, "it must stop being offered to the runner"
+    assert w.runner.asks.active(pid, gate="A1") is not None, "the live A1 ask is untouched"
+
+
+def test_a_retired_answer_is_consumed_not_withdrawn(w):
+    """The person did answer; the answer was overtaken. Withdrawing would say it was thrown away."""
+    from guardian.store import audit
+    w.tick()
+    pid = w.pid()
+    a = _answered_ask(w, pid, gate="A2")
+    w.runner.asks.withdraw_orphans()
+    row = w.runner.asks.get(a["id"])
+    assert row["status"] == "answered" and row["consumed_at"], dict(row)
+    assert any(e["type"] == "ASK_SUPERSEDED" for e in audit.show(w.conn, pid))
+
+
+def test_an_open_orphan_is_still_withdrawn(w):
+    """The behaviour that already existed must not change."""
+    from guardian.store import db
+    w.tick()
+    pid = w.pid()
+    w.conn.execute(
+        "INSERT INTO pending_asks(proposal_id, gate, kind, payload_json, plan_hash, evidence_hash, "
+        "status, created_at) VALUES (?,?,?,?,?,?,'open',?)",
+        (pid, "A4", "delete", "{}", "p" * 64, "e" * 64, db.now_iso()))
+    w.conn.commit()
+    w.runner.asks.withdraw_orphans()
+    got = [r for r in w.runner.asks.for_proposal(pid) if r["gate"] == "A4"][0]
+    assert got["status"] == "withdrawn"
+
+
+def test_the_same_answered_ask_does_not_bypass_the_park_twice(w):
+    """The loop the operator saw: one stale answer, a RUN_STARTED every two seconds."""
+    import time as _t
+    w.tick()
+    pid = w.pid()
+    status = w.status(pid)
+    row = {"proposal_id": pid, "status": status}
+    _answered_ask(w, pid, gate="A2")
+    calls = []
+    w.runner._drive = lambda a, p: (calls.append(p), {"outcome": "approval_expired"})[1]
+    w.runner._step(row)
+    assert calls == [pid], "the first sight of an answer still drives it"
+    w.runner._step(row)
+    w.runner._step(row)
+    assert calls == [pid], "the same answer must not drive it again every tick"
+
+
+def test_a_new_answer_still_bypasses_the_park(w):
+    """What the bypass is for: a freshly answered gate is not made to wait out a poll interval."""
+    import time as _t
+    w.tick()
+    pid = w.pid()
+    status = w.status(pid)
+    row = {"proposal_id": pid, "status": status}
+    _answered_ask(w, pid, gate="A2")
+    calls = []
+    w.runner._drive = lambda a, p: (calls.append(p), {"outcome": "approval_expired"})[1]
+    w.runner._step(row)
+    w.runner._step(row)
+    assert len(calls) == 1
+    _answered_ask(w, pid, gate="A2")                          # a different ask id: a new answer
+    w.runner._step(row)
+    assert len(calls) == 2, "a new answer must still be picked up at once"

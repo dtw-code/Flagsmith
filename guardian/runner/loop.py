@@ -62,6 +62,7 @@ class Runner:
         self.parked: dict[str, tuple[str, float]] = {}
         self.failures: dict[str, int] = {}
         self.last_note: dict[str, tuple] = {}
+        self.last_ask: dict[str, int | None] = {}        # the ask each proposal was last driven with
         self.next_monitor = 0.0
         self.cycles = 0
         self.errors: list[dict] = []
@@ -227,9 +228,16 @@ class Runner:
         # after its gate was answered found `ask is not None` every tick, skipped its own backoff and
         # retried at tick speed - a crash loop every two seconds, with the backoff written and never
         # read. The reason for the park decides, not whether an answer happens to be pending.
+        # A park set by an OUTCOME yields to a waiting answer, so a freshly answered gate is picked up
+        # at once instead of sitting out its poll interval. It must yield to a NEW answer, though, not
+        # to the same one on every tick: `asks.active` keeps returning an answered ask until a graph
+        # consumes it, and a graph that never does left the park permanently bypassed. A park set by
+        # an ERROR or a rate limit is honoured whatever is waiting.
+        seen = ask is not None and self.last_ask.get(pid) == ask["id"]
         held = self.parked.get(pid)
-        if held and held[0] == status and now < held[1] and (ask is None or pid in self.failures):
+        if held and held[0] == status and now < held[1] and (ask is None or seen or pid in self.failures):
             return False
+        self.last_ask[pid] = ask["id"] if ask is not None else None
         waiting = self._llm_hold()
         if waiting and action in LLM_ACTIONS:
             # The model provider has already told us to wait. Driving this proposal would send a
