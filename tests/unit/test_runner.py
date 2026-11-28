@@ -6,7 +6,7 @@ import pytest
 from guardian.runner import nextstep
 from guardian.runner.asks import AskRefused, AskStore, DbChannel, Waiting, ack_required, current_approver, plan_digest
 from guardian.runner.lock import AlreadyRunning, InstanceLock
-from guardian.runner.preflight import required_secrets
+from guardian.runner.preflight import environments_check, required_secrets
 from guardian.store import db
 
 EV, PH = "e" * 64, "p" * 64
@@ -124,3 +124,49 @@ def test_preflight_names_the_secrets_each_mode_needs():
     assert required_secrets("dry_run", "fixtures", "fake") == ["APPROVAL_HMAC_SECRET"]
     live = required_secrets("live", "mcp", "real")
     assert {"FLAGSMITH_API_KEY", "FLAGSMITH_CLIENT_ENV_KEY", "APPROVAL_HMAC_SECRET", "GITHUB_TOKEN"} <= set(live)
+
+
+# ------------------------------------------------- preflight: guardian.yaml and policy.yaml must agree
+def _cfg(sandbox_id, targets=()):
+    from guardian.setup.config import Config, EnvRef
+    c = Config()
+    c.flagsmith.sandbox_environment = EnvRef(id=sandbox_id, name="Development") if sandbox_id else EnvRef()
+    c.flagsmith.target_environments = [EnvRef(id=i, name=f"t{i}") for i in targets]
+    return c
+
+
+def _policy(*allowed):
+    from dataclasses import replace
+    from guardian.policy import Policy
+    return replace(Policy(), allowed_environments=tuple(allowed))
+
+
+def test_an_environment_policy_does_not_allow_fails_preflight(tmp_path):
+    """The silent killer: a new Flagsmith project's ids against policy.yaml's old ones."""
+    c = environments_check(_cfg(121707), _policy(119158), tmp_path)
+    assert not c.ok and "121707" in c.detail and "119158" in c.detail
+
+
+def test_the_matching_case_passes(tmp_path):
+    assert environments_check(_cfg(119158), _policy(119158), tmp_path).ok
+
+
+def test_a_target_environment_counts_as_a_match(tmp_path):
+    assert environments_check(_cfg(121707, targets=(119158,)), _policy(119158), tmp_path).ok
+
+
+def test_an_empty_allow_list_fails_before_anything_else(tmp_path):
+    c = environments_check(_cfg(121707), _policy(), tmp_path)
+    assert not c.ok and "empty" in c.detail
+
+
+def test_a_config_naming_no_environment_is_not_called_wrong(tmp_path):
+    """Nothing to compare is not a mismatch: say so rather than invent a failure."""
+    assert environments_check(_cfg(None), _policy(119158), tmp_path).ok
+
+
+def test_the_draft_is_pointed_at_when_one_exists(tmp_path):
+    (tmp_path / "policy.draft.yaml").write_text("allowed_environments:\n- 121707\n", encoding="utf-8")
+    c = environments_check(_cfg(121707), _policy(119158), tmp_path)
+    assert not c.ok and "policy.draft.yaml" in c.detail
+    assert "merge it into policy.yaml" in c.detail

@@ -44,6 +44,33 @@ def required_secrets(mode: str, source: str, github_mode: str) -> list[str]:
     return list(dict.fromkeys(need))
 
 
+def environments_check(cfg, policy, root: Path = ROOT) -> Check:
+    """Does `policy.allowed_environments` name the environment this install is actually pointed at?
+
+    `guardian setup` discovers the environment from the API key and drafts it into `policy.draft.yaml`,
+    but policy.yaml holds APPROVED values and setup never edits it (D-L-03): a person merges the draft.
+    Nothing checked that they had. Point the install at a new Flagsmith project - a new account, a new
+    project, new environment ids - and policy.yaml goes on naming the old ones, so `discover_experiments`
+    filters every environment out and the monitor runs for ever over an empty queue. No error, no
+    unhealthy status, just all-zero cycles. This is a local comparison of two files, so it costs nothing
+    and runs before anything listens.
+    """
+    allowed = list(policy.allowed_environments)
+    sandbox = cfg.flagsmith.sandbox_environment
+    known = [e.id for e in [sandbox, *cfg.flagsmith.target_environments] if e and e.id]
+    if not allowed:
+        return Check("environments", False, "policy.yaml allowed_environments is empty: nothing can be monitored")
+    if not known:
+        return Check("environments", True, f"allowed_environments {allowed}; guardian.yaml names no environment to check against")
+    if any(i in allowed for i in known):
+        return Check("environments", True, f"allowed_environments {allowed} covers this install's environment(s) {known}")
+    draft = root / "policy.draft.yaml"
+    hint = f"; {draft.name} drafts it - merge it into policy.yaml" if draft.exists() else ""
+    return Check("environments", False,
+                 f"guardian.yaml is set up for environment(s) {known}, but policy.yaml allows {allowed}: "
+                 f"every experiment is filtered out and no cycle can do anything{hint}")
+
+
 def run(root: Path = ROOT) -> Preflight:
     from ..policy import load as load_policy
     from ..setup.config import load as load_config
@@ -70,6 +97,8 @@ def run(root: Path = ROOT) -> Preflight:
         project = int(os.environ.get("GUARDIAN_PROJECT_ID", 0) or 0) or cfg.flagsmith.project_id
         pf.target = (f"Flagsmith project {project}" if pf.source == "mcp" else "fixture world") + \
                     f", repo {os.environ.get('TARGET_REPO_PATH') or cfg.target_repo_path or '(demo repo)'}"
+        if policy is not None and pf.source == "mcp":
+            pf.checks.append(environments_check(cfg, policy, root))
     except Exception as e:  # noqa: BLE001
         pf.checks.append(Check("config", False, f"guardian.yaml did not load: {e}"))
     store = SecretStore(path=root / ".env")
