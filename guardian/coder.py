@@ -8,11 +8,44 @@ import json
 import os
 import re
 import time
-from typing import Protocol
+from datetime import datetime, timezone
+from typing import Any, Protocol
 
 
 class NoScript(Exception):
     pass
+
+
+class RateLimited(Exception):
+    """The provider said 429 and how long to wait. Carries the wait so a caller can park, not sleep.
+
+    `notify/slack.py` already works this way - "a 429 means wait exactly as long as it says" - and
+    this is the same bargain with the other provider we call.
+    """
+
+    def __init__(self, message: str, *, retry_after: float):
+        super().__init__(message)
+        self.retry_after = float(retry_after)
+
+
+def retry_after_seconds(value: Any, fallback: float) -> float:
+    """`Retry-After` as seconds. The header is either a number of seconds or an HTTP date."""
+    if value is None:
+        return fallback
+    try:
+        return max(1.0, float(value))
+    except (TypeError, ValueError):
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        when = parsedate_to_datetime(str(value))
+        if when is None:
+            return fallback
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(1.0, (when - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return fallback
 
 
 class Coder(Protocol):
@@ -118,6 +151,11 @@ MODELS_URL = "https://openrouter.ai/api/v1/models"
 CAPABILITY_TIMEOUT = 20.0
 RETRY_STATUS = (408, 409, 429, 500, 502, 503, 504)
 RETRY_BACKOFF = (2.0, 5.0, 12.0)        # a free tier rate limits; a 429 is transient, not bad model output
+# How long this client will block its caller waiting out a 429 before handing the wait back instead.
+# The runner is ONE worker thread: a sleep here stops monitor cycles, every other proposal and the
+# Slack drain as well, so a long wait must become a parked proposal rather than a stalled agent.
+MAX_INLINE_WAIT = 20.0
+RATE_LIMIT_FALLBACK = 60.0              # a 429 with no `Retry-After` to read
 # A reasoning model spends most of its completion budget thinking: measured 14,975 reasoning tokens out of 16,000 on
 # this very job, which truncated the JSON mid-string and looked exactly like "no edits needed" (`D-I9-11`). So the
 # budget is taken from what the model itself allows, and reasoning effort is asked to be low for what is a mechanical
@@ -188,7 +226,7 @@ class OpenRouterCoder:
 
     def __init__(self, model: str | None = None, api_key: str | None = None, base_url: str | None = None, post=None,
                  consent: bool | None = None, supports_response_format: bool | None = None,
-                 models_url: str | None = None, get=None, sleep=None):
+                 models_url: str | None = None, get=None, sleep=None, clock=None):
         self.model = model or os.environ.get("LLM_MODEL_CODER", "")
         self.key = api_key or os.environ.get("OPENROUTER_API_KEY", "")
         self.base = (base_url or os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")).rstrip("/")
@@ -201,6 +239,12 @@ class OpenRouterCoder:
         self._row: dict | None = None
         self.last_finish_reason: str | None = None
         self.last_reasoning_tokens: int | None = None
+        # One Runtime builds one coder, so this is shared by every proposal the runner drives.
+        # Without it each proposal learned about the rate limit by hitting it: approving three
+        # experiments sent three bursts of up to twelve requests into a provider that had already
+        # said stop. The first 429 now holds the others back instead.
+        self.limited_until: float = 0.0
+        self.clock = clock or time.time
         if not self.model or not self.key:
             raise NoScript("LLM_MODEL_CODER and OPENROUTER_API_KEY must be set to use the real coder")
         # `consent` lets guardian.yaml's `llm_for_code` drive this, so the answer given to `guardian setup` is the one
@@ -293,10 +337,33 @@ class OpenRouterCoder:
                     return joined
         return ""
 
+    def rate_limited_for(self) -> float:
+        """Seconds the provider is still asking us to wait, or 0. The runner parks a proposal on this."""
+        return max(0.0, self.limited_until - self.clock())
+
+    def _hold(self, seconds: float, why: str) -> None:
+        self.limited_until = max(self.limited_until, self.clock() + seconds)
+        self.notes.append(why)
+
     def _http(self, url: str, headers: dict, body: dict) -> str:
         import httpx
+        waiting = self.rate_limited_for()
+        if waiting:
+            # Asked before the request, not after: the point is not to send it.
+            raise RateLimited(f"{self.model} is rate limited for another {waiting:.0f}s", retry_after=waiting)
         for attempt in range(len(RETRY_BACKOFF) + 1):
             r = httpx.post(url, headers=headers, json=body, timeout=180)
+            if r.status_code == 429:
+                # The provider said how long. `notify/slack.py` has honoured this for its own 429s
+                # all along; this client invented its own 2/5/12 ladder, which on a free tier whose
+                # window is minutes or a day is guaranteed to burn every attempt and fail anyway.
+                wait = retry_after_seconds((r.headers or {}).get("Retry-After"), RATE_LIMIT_FALLBACK)
+                self._hold(wait, f"{self.model} rate limited; waiting {wait:.0f}s as it asked")
+                if wait > MAX_INLINE_WAIT or attempt >= len(RETRY_BACKOFF):
+                    raise RateLimited(f"{self.model} answered 429; retry after {wait:.0f}s", retry_after=wait)
+                self.sleep(wait)
+                self.limited_until = 0.0                 # waited it out here; the gate is clear again
+                continue
             if r.status_code in RETRY_STATUS and attempt < len(RETRY_BACKOFF):
                 self.notes.append(f"{self.model} answered {r.status_code}; retrying in {RETRY_BACKOFF[attempt]:.0f}s")
                 self.sleep(RETRY_BACKOFF[attempt])

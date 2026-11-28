@@ -27,7 +27,8 @@ MODELS = {"data": [
 
 def coder(model="nvidia/nemotron-3.5-lightning:free", **kw):
     kw.setdefault("get", lambda url: MODELS)
-    return OpenRouterCoder(model=model, api_key="sk-or-FAKE-0000", consent=True, sleep=lambda s: None, **kw)
+    kw.setdefault("sleep", lambda s: None)
+    return OpenRouterCoder(model=model, api_key="sk-or-FAKE-0000", consent=True, **kw)
 
 
 # --------------------------------------------------------------------------- capabilities drive the request
@@ -206,3 +207,108 @@ def test_ambiguous_or_missing_text_is_still_refused():
     assert [p.code for p in probs] == ["edit_not_applicable"], "two matches must stay a refusal"
     _, _, probs2 = apply_edits({"a.py": "p\r\n"}, [{"path": "a.py", "old": "nope\n", "new": "q\n"}])
     assert [p.code for p in probs2] == ["edit_not_applicable"]
+
+
+# --------------------------------------------------------------- 429: wait as long as it says, once
+class _Resp:
+    def __init__(self, status, headers=None, payload=None):
+        self.status_code, self.headers = status, headers or {}
+        self._payload = payload or {"choices": [{"message": {"content": EDITS}, "finish_reason": "stop"}]}
+
+    def json(self):
+        return self._payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise AssertionError(f"unexpected raise_for_status on {self.status_code}")
+
+
+def _posts(monkeypatch, *responses):
+    """Patch the real transport and record every request actually sent."""
+    import httpx
+    sent = []
+    queue = list(responses)
+
+    def post(url, headers=None, json=None, timeout=None):
+        sent.append(url)
+        return queue.pop(0) if queue else _Resp(200)
+
+    monkeypatch.setattr(httpx, "post", post)
+    return sent
+
+
+def test_retry_after_is_read_as_seconds_or_a_date():
+    from email.utils import format_datetime
+    from datetime import datetime, timedelta, timezone
+    from guardian.coder import retry_after_seconds
+    assert retry_after_seconds("120", 60.0) == 120.0
+    assert retry_after_seconds(None, 60.0) == 60.0
+    assert retry_after_seconds("soon", 60.0) == 60.0               # unparseable -> the fallback
+    soon = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=90))
+    assert 60 < retry_after_seconds(soon, 60.0) <= 90
+
+
+def test_a_long_429_is_handed_back_instead_of_slept_through(monkeypatch):
+    """The runner is one thread: sleeping here stops monitor cycles and every other proposal."""
+    from guardian.coder import RateLimited
+    sent = _posts(monkeypatch, _Resp(429, {"Retry-After": "300"}))
+    slept = []
+    c = coder(sleep=slept.append)
+    with pytest.raises(RateLimited) as ei:
+        c.edits(JOB, FILES, None)
+    assert ei.value.retry_after == 300.0
+    assert slept == [], "a five minute wait must not block the worker"
+    assert len(sent) == 1, "and it must not keep trying into a wall"
+
+
+def test_a_short_429_is_still_waited_out_in_place(monkeypatch):
+    """Nothing is gained by parking a proposal for three seconds."""
+    sent = _posts(monkeypatch, _Resp(429, {"Retry-After": "3"}), _Resp(200))
+    slept = []
+    c = coder(sleep=slept.append)
+    assert c.edits(JOB, FILES, None)
+    assert slept == [3.0] and len(sent) == 2
+
+
+def test_a_429_with_no_header_falls_back_rather_than_guessing_short(monkeypatch):
+    from guardian.coder import RATE_LIMIT_FALLBACK, RateLimited
+    _posts(monkeypatch, _Resp(429, {}))
+    with pytest.raises(RateLimited) as ei:
+        coder().edits(JOB, FILES, None)
+    assert ei.value.retry_after == RATE_LIMIT_FALLBACK
+
+
+def test_the_limit_is_remembered_so_the_next_caller_does_not_send(monkeypatch):
+    """One coder serves every proposal. The second must not learn the limit by hitting it."""
+    from guardian.coder import RateLimited
+    clock = [1000.0]
+    sent = _posts(monkeypatch, _Resp(429, {"Retry-After": "300"}))
+    c = coder(clock=lambda: clock[0])
+    with pytest.raises(RateLimited):
+        c.edits(JOB, FILES, None)
+    assert c.rate_limited_for() == 300.0
+    with pytest.raises(RateLimited):
+        c.edits(JOB, FILES, None)                                  # a second proposal
+    assert len(sent) == 1, "the second call must not reach the provider at all"
+
+
+def test_the_hold_expires_on_its_own(monkeypatch):
+    clock = [1000.0]
+    _posts(monkeypatch, _Resp(429, {"Retry-After": "300"}), _Resp(200))
+    c = coder(clock=lambda: clock[0])
+    with pytest.raises(Exception):
+        c.edits(JOB, FILES, None)
+    clock[0] += 301
+    assert c.rate_limited_for() == 0.0
+    assert c.edits(JOB, FILES, None)
+
+
+def test_other_retryable_statuses_keep_the_old_ladder(monkeypatch):
+    """Only 429 carries a Retry-After contract; a 503 is still the fixed backoff."""
+    from guardian.coder import RETRY_BACKOFF
+    sent = _posts(monkeypatch, _Resp(503), _Resp(200))
+    slept = []
+    c = coder(sleep=slept.append)
+    assert c.edits(JOB, FILES, None)
+    assert slept == [RETRY_BACKOFF[0]] and len(sent) == 2
+    assert c.rate_limited_for() == 0.0, "a 503 is not a rate limit"

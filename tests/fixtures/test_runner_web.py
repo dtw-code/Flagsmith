@@ -342,3 +342,74 @@ def test_a_legacy_banner_with_no_recorded_source_is_also_retired(w):
     w.runner.next_monitor = 0.0
     w.runner._monitor(300.0)
     assert get_status(w.conn)["last_error"] is None
+
+
+# ------------------------------------------- a rate-limited provider parks proposals, not the runner
+class _Limited:
+    """A coder standing in for one the provider has told to wait."""
+
+    def __init__(self, seconds):
+        self.seconds = seconds
+        self.calls = 0
+
+    def rate_limited_for(self):
+        return self.seconds
+
+    def edits(self, job, files, feedback):
+        self.calls += 1
+        raise AssertionError("the runner must not call a coder it knows is rate limited")
+
+
+def _cleanup_row(w):
+    from guardian.runner.nextstep import CLEANUP, NEXT_STEP
+    status = next(s for s, a in NEXT_STEP.items() if a == CLEANUP)
+    return {"proposal_id": "prop_x", "status": status}
+
+
+def test_a_known_rate_limit_parks_a_cleanup_without_calling_the_model(w):
+    """Each proposal used to learn about the limit by hitting it; three approvals, three bursts."""
+    w.rt.coder = _Limited(300.0)
+    w.runner.asks = w.runner.channel.store
+    moved = w.runner._step(_cleanup_row(w))
+    assert moved is False and w.rt.coder.calls == 0
+    _, until = w.runner.parked["prop_x"]
+    assert until - __import__("time").monotonic() > 250
+
+
+def test_the_hold_is_read_from_the_coder_and_defaults_to_zero(w):
+    w.rt.coder = object()                                    # a coder with no such method
+    assert w.runner._llm_hold() == 0.0
+    w.rt.coder = _Limited(42.0)
+    assert w.runner._llm_hold() == 42.0
+
+
+def test_a_broken_coder_is_never_a_reason_to_stop(w):
+    class _Boom:
+        def rate_limited_for(self):
+            raise RuntimeError("nope")
+
+    w.rt.coder = _Boom()
+    assert w.runner._llm_hold() == 0.0
+
+
+def test_rate_limited_parks_for_exactly_what_the_provider_asked(w):
+    """Not the doubling backoff: arriving second is not this proposal's fault."""
+    import time as _t
+    from guardian.coder import RateLimited
+    w.runner._drive = lambda action, pid: (_ for _ in ()).throw(RateLimited("429", retry_after=240.0))
+    row = _cleanup_row(w)
+    assert w.runner._step(row) is False
+    _, until = w.runner.parked["prop_x"]
+    assert 200 < until - _t.monotonic() <= 240
+    assert "prop_x" not in w.runner.failures, "a rate limit is not a failure of this proposal"
+
+
+def test_an_ordinary_failure_still_uses_the_doubling_backoff(w):
+    import time as _t
+    from guardian.runner.loop import BACKOFF_FIRST
+    w.runner._drive = lambda action, pid: (_ for _ in ()).throw(RuntimeError("boom"))
+    row = _cleanup_row(w)
+    w.runner._step(row)
+    assert w.runner.failures["prop_x"] == 1
+    _, until = w.runner.parked["prop_x"]
+    assert until - _t.monotonic() <= BACKOFF_FIRST

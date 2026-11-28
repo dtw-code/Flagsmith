@@ -14,6 +14,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
+from ..coder import RateLimited
 from ..notify import setup as notify_setup
 from ..notify.outbox import Outbox
 from ..store import audit, db
@@ -26,6 +27,7 @@ POLL = {"not_merged": 120.0, "github_error": 300.0}                             
 DEFAULT_PARK = 300.0
 BACKOFF_FIRST, BACKOFF_CAP = 30.0, 900.0
 PASSES = 10                                                                               # progress passes within one tick
+LLM_ACTIONS = (CLEANUP,)                  # the only step that calls the model provider
 
 
 def set_status(conn, **fields: Any) -> dict:
@@ -223,8 +225,22 @@ class Runner:
             held = self.parked.get(pid)
             if held and held[0] == status and now < held[1]:
                 return False
+        waiting = self._llm_hold()
+        if waiting and action in LLM_ACTIONS:
+            # The model provider has already told us to wait. Driving this proposal would send a
+            # request we know will be refused, and the previous behaviour - each proposal learning
+            # about the limit by hitting it - is what turned three approvals into a flood.
+            self.parked[pid] = (status, now + waiting)
+            return False
         try:
             res = self._drive(action, pid)
+        except RateLimited as e:
+            # Not a failure of this proposal: the provider asked for time and said how much. Park
+            # for exactly that rather than counting it towards the generic doubling backoff, which
+            # would punish a proposal for arriving second.
+            self.parked[pid] = (status, now + e.retry_after)
+            self._error(f"{action}:{pid}", e, proposal_id=pid)
+            return False
         except Exception as e:  # noqa: BLE001
             n = self.failures[pid] = self.failures.get(pid, 0) + 1
             self.parked[pid] = (status, now + min(BACKOFF_CAP, BACKOFF_FIRST * 2 ** (n - 1)))
@@ -244,6 +260,14 @@ class Runner:
                 audit.append(self.rt.conn, "RUNNER_STEP", "runner", proposal_id=pid,
                              payload={"action": action, "from": status, "to": new, "outcome": outcome, "reason": (reason or "")[:300]})
         return new != status or outcome == "invalid"
+
+    def _llm_hold(self) -> float:
+        """Seconds the model provider is still asking us to wait, or 0. One marker, every proposal."""
+        ask = getattr(getattr(self.rt, "coder", None), "rate_limited_for", None)
+        try:
+            return float(ask()) if callable(ask) else 0.0
+        except Exception:                                  # noqa: BLE001 - a coder is never a reason to stop
+            return 0.0
 
     def _drive(self, action: str, pid: str) -> dict:
         from .. import review
