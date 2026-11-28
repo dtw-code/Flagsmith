@@ -22,12 +22,16 @@ from guardian.sources.mcp import McpResultsSource
 from guardian.store import db
 
 ROOT = Path(__file__).resolve().parent.parent.parent
+from tests.helpers import REPLAY_ENV_ID
+
 REAL = ROOT / "fixtures" / "real"
 
 
 def _runtime(tmp_path, *, transport=None, cycles=3, mode="dry_run"):
-    policy = load(ROOT / "policy.yaml")
-    policy = replace(policy, max_results_age_minutes=10**9)       # recorded payloads are old; age has its own tests
+    # The recorded world's own environment, not whichever live project this install points at:
+    # `allowed_environments` follows the operator's Flagsmith account, and a replay must not.
+    policy = replace(load(ROOT / "policy.yaml"), allowed_environments=(REPLAY_ENV_ID,),
+                     max_results_age_minutes=10**9)               # recorded payloads are old; age has its own tests
     conn = db.open_db(tmp_path / "live.db", synchronous="NORMAL")
     source = McpResultsSource(transport=transport or FixtureTransport(REAL), project_id=55611)
     gw = Gateway(policy=policy, conn=conn, tools={t["name"]: t for t in doctor.load_tools()}, results_source=source,

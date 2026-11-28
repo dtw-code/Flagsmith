@@ -25,7 +25,9 @@ from guardian.review import run_review
 from guardian.sources.base import ToolResult
 from guardian.sources.mcp import McpResultsSource
 from guardian.store import audit, db
-from tests.helpers import SECRET, actions
+from dataclasses import replace
+
+from tests.helpers import REPLAY_ENV_ID, SECRET, actions
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 REPLAY = ROOT / "fixtures" / "replay_661"
@@ -93,7 +95,9 @@ class StubProbe:
 
 
 def _runtime(tmp_path, server: FakeFlagsmith, *, mode="live", readback_attempts=1, channel=None):
-    policy = load(ROOT / "policy.yaml")
+    # The recorded world's own environment, not whichever live project this install points at:
+    # `allowed_environments` follows the operator's Flagsmith account, and a replay must not.
+    policy = replace(load(ROOT / "policy.yaml"), allowed_environments=(REPLAY_ENV_ID,))
     conn = db.open_db(tmp_path / "live.db", synchronous="NORMAL")
     source = McpResultsSource(transport=server, project_id=55611, fixed_now=_now())
     mgmt = MgmtBackend(API_BASE, "fs_master_FAKE_0000", allowed_envs=tuple(policy.allowed_environments), http=server.http)

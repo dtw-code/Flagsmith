@@ -77,8 +77,10 @@ def test_the_approved_thresholds_are_unchanged(policy):
     assert policy.max_results_age_minutes == 30, \
         "approved at I5: refresh an experiment with `guardian sim --send`, do not raise this"
     assert policy.win_probability_semantics == "good_direction", "settled at I4"
-    assert tuple(policy.allowed_environments) == (119158,), (
-        "Development only; Production (119157) is never listed")
+    assert tuple(policy.allowed_environments) == (121707,), (
+        "project 56888 Development only; Production (121708) is never listed. This moved from the "
+        "previous account's 119158 when setup was re-run; it is merged from policy.draft.yaml by a "
+        "person, and `preflight.environments_check` refuses to start quiet if the two disagree")
 
 
 def test_381_is_the_only_critical_live_metric(policy):

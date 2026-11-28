@@ -109,5 +109,40 @@ def test_real_fixtures_run_through_evaluate():
 
 
 def test_all_dummy_experiments_use_development_only():
+    """Against the FIXTURE world's environments, not `policy.allowed_environments`.
+
+    That key names a live environment and moves with the operator's Flagsmith account; the dummy
+    files do not. Comparing them asserted something about the live project while claiming to check
+    the fixtures, and broke the moment the account changed. `monitored_environments` applies the
+    same production-name exclusion, so "Development only" is still what is being tested.
+    """
+    from guardian.sources import FixtureResultsSource
+    from tests.helpers import PROD_ID
+    dev = FixtureResultsSource().monitored_environments(POLICY)
+    assert dev and PROD_ID not in dev, "the fixture world must still exclude Production"
     for path in FILES:
-        assert json.loads(path.read_text())["environment_id"] in POLICY.allowed_environments
+        assert json.loads(path.read_text())["environment_id"] in dev
+
+
+def test_the_fixture_world_does_not_follow_the_live_allow_list():
+    """Changing which Flagsmith project this install points at must not empty the fixture world.
+
+    It did: `policy.allowed_environments` moved to the new account's id and every dummy experiment
+    was filtered out of discovery, taking the scenarios, the demo and ~150 tests with it.
+    """
+    from dataclasses import replace
+    from guardian.sources import FixtureResultsSource
+    src = FixtureResultsSource()
+    somewhere_else = replace(POLICY, allowed_environments=(999999,))
+    assert src.monitored_environments(somewhere_else) == src.monitored_environments(POLICY)
+
+
+def test_the_fixture_world_still_excludes_a_production_environment():
+    """`monitored_environments` is not 'allow everything': it applies `prod_name_markers`."""
+    from dataclasses import replace
+    from guardian.sources import FixtureResultsSource
+    from tests.helpers import PROD_ID
+    src = FixtureResultsSource()
+    assert PROD_ID not in src.monitored_environments(POLICY)
+    wide = replace(POLICY, prod_name_markers=())                 # nothing marked production
+    assert PROD_ID in src.monitored_environments(wide), "the markers are what excludes it, not a hard-coded id"

@@ -111,7 +111,11 @@ poll_interval_seconds: 300
 auto_rollback_severe: false
 approval_ttl_minutes: 60
 revalidate_before_apply: true
-allowed_environments: [119158]          # Development only; Production (119157) is never listed
+allowed_environments: [121707]          # project 56888 Development only. Production (121708) is never
+#                                         listed. Merged from policy.draft.yaml, which `guardian setup`
+#                                         wrote from the environment chosen there; the previous account's
+#                                         [119158] filtered every experiment out and the monitor ran over
+#                                         an empty queue. Preflight now refuses to start quiet on this.
 prod_name_markers: ["prod"]
 probe_identities: 20
 kill_switch_file: .guardian_stop

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 
 from . import doctor
@@ -44,6 +45,7 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
         raise NotWired(f"RESULTS_SOURCE must be fixtures or mcp, got {source_name!r}")
     conn = db.open_db(db_path())
     source = FixtureResultsSource(clock=FixtureClock(CLOCK_FILE))
+    policy = replace(policy, allowed_environments=source.monitored_environments(policy))
     # The credential broker (plan section 7.2). Adapters get their secrets through it, so every
     # value handed out is registered with the redactor BY VALUE and a missing secret in a
     # non-interactive run fails closed with an audited skip instead of a blank string. It reads

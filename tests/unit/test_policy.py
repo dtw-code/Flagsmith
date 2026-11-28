@@ -13,7 +13,9 @@ def base():
 
 def test_loads_repo_policy():
     p = pol.load(ROOT / "policy.yaml")
-    assert p.allowed_environments == (119158,) and 119157 not in p.allowed_environments
+    # project 56888 Development. Production (121708) is never listed; neither is the previous
+    # account's 119158, which `guardian setup` replaced via policy.draft.yaml.
+    assert p.allowed_environments == (121707,) and 121708 not in p.allowed_environments
     assert p.metric("9104").criticality == "critical" and p.metric("9104").abs_ceiling == 0.02
     assert p.metric("unknown").kind == "standard"
     assert p.primary_metric_map["9001"] == "9101"
