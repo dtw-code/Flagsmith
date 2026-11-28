@@ -12,7 +12,7 @@ from . import doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOCK_FILE = ".guardian/fixture_clock.json"
-USAGE = ("usage: guardian run [--live|--replay] [--port N] [--host H] [--no-auth | --auth github] [--base-url URL] [--poll-seconds N] | sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|github-login|llm|metrics|slack|approval] [--check] [--rotate NAME] | refresh [<experiment id>...] [--environment N] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live|--replay] | inbox [--live|--replay] | review <proposal_id> [--live|--replay] [--web [--port N]] | cleanup <proposal_id> [--web [--port N]] | finish <proposal_id> [--web [--port N]] | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
+USAGE = ("usage: guardian run [--live [--dry-run]|--replay] [--port N] [--host H] [--no-auth | --auth github] [--base-url URL] [--poll-seconds N] | sim --feature NAME --event NAME --users N [--rate arm=0.1] [--send] | report [--project N] [--environment N] [--offline] [--json-only] | setup [--profile demo|sandbox|live] [--only flagsmith|github|github-login|llm|metrics|slack|approval] [--check] [--rotate NAME] | refresh [<experiment id>...] [--environment N] | doctor [--fixtures] | verdicts [--live] [--detail] [--project N] [--environment N] | verdicts-detail [--live] | watch [--cycles N] [--advance] [--live|--replay] | inbox [--live|--replay] | review <proposal_id> [--live|--replay] [--web [--port N]] | cleanup <proposal_id> [--web [--port N]] | finish <proposal_id> [--web [--port N]] | github seed-base|status|fake-merge <n> | demo init-repo | demo run <scenario|all|list> [--interactive] | demo chaos [--runs N] [--seed S] | sandbox seed|status|teardown | "
          "flags stale [--repo PATH] [--live|--replay] | audit show --proposal <id> | --experiment <id> | audit verify | fixtures advance|reset")
 
 
@@ -502,6 +502,35 @@ def _flags_stale(a: list[str]) -> int:
     return 0
 
 
+SOURCE_FLAG_COMMANDS = ("watch", "review", "inbox", "audit", "flags", "run")
+SOURCE_FLAGS = ("--replay", "--live", "--dry-run")
+
+
+def apply_source_flags(cmd: str, a: list[str]) -> list[str]:
+    """Read `--replay` / `--live` / `--dry-run` into the environment; return the args without them.
+
+    `--live` used to switch READS only, leaving GUARDIAN_MODE at its dry_run default. So
+    `guardian run --live` printed "mode DRY_RUN", and an approved proposal stopped at the preview
+    with nothing on screen to say the flag had not done what its name says. A flag that means half
+    of live is worse than one that means neither, so it now means both: live reads and live writes.
+    `--dry-run` is the explicit way back to the old pairing, for watching live data without arming
+    anything. A replay never sets a mode - `preflight` refuses a replay in live mode, and this must
+    not manufacture that clash.
+
+    Separate from `main` because testing it through `main` means dispatching the command, and for
+    `run` that starts a real server against the real project.
+    """
+    if cmd not in SOURCE_FLAG_COMMANDS:
+        return a
+    if "--replay" in a:                                             # recorded live payloads, no network (D-I7-01)
+        os.environ["RESULTS_SOURCE"] = "mcp"
+        os.environ["GUARDIAN_REPLAY_DIR"] = os.environ.get("GUARDIAN_REPLAY_DIR") or "fixtures/replay_661"
+    elif "--live" in a:
+        os.environ["RESULTS_SOURCE"] = "mcp"
+        os.environ["GUARDIAN_MODE"] = "dry_run" if "--dry-run" in a else "live"
+    return a if cmd == "watch" else [x for x in a if x not in SOURCE_FLAGS]
+
+
 def main(argv: list[str] | None = None) -> int:
     if not os.environ.get("GUARDIAN_NO_DOTENV"):                    # scenario runs must not pick up real settings from a local .env
         load_dotenv(ROOT / ".env")
@@ -510,14 +539,7 @@ def main(argv: list[str] | None = None) -> int:
         print(USAGE)
         return 2
     cmd = a[0]
-    if cmd in ("watch", "review", "inbox", "audit", "flags", "run"):
-        if "--replay" in a:                                         # recorded live payloads, no network (D-I7-01)
-            os.environ["RESULTS_SOURCE"] = "mcp"
-            os.environ["GUARDIAN_REPLAY_DIR"] = os.environ.get("GUARDIAN_REPLAY_DIR") or "fixtures/replay_661"
-        elif "--live" in a:
-            os.environ["RESULTS_SOURCE"] = "mcp"
-        if cmd != "watch":
-            a = [x for x in a if x not in ("--replay", "--live")]
+    a = apply_source_flags(cmd, a)
     if cmd == "doctor":
         return doctor.run(a[1:])
     if cmd in ("verdicts", "verdicts-detail"):

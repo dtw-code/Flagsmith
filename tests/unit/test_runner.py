@@ -170,3 +170,57 @@ def test_the_draft_is_pointed_at_when_one_exists(tmp_path):
     c = environments_check(_cfg(121707), _policy(119158), tmp_path)
     assert not c.ok and "policy.draft.yaml" in c.detail
     assert "merge it into policy.yaml" in c.detail
+
+
+# ------------------------------------------------- `--live` means live: reads AND writes
+def _flags(argv, cmd="run", monkeypatch=None):
+    """What `apply_source_flags` leaves in the environment. It is deliberately not `main`:
+    driving `main(["run", ...])` dispatches the command and starts a real server."""
+    import os
+    from unittest import mock
+    from guardian.cli import apply_source_flags
+    with mock.patch.dict(os.environ, {}, clear=False):
+        for k in ("RESULTS_SOURCE", "GUARDIAN_MODE", "GUARDIAN_REPLAY_DIR"):
+            os.environ.pop(k, None)
+        rest = apply_source_flags(cmd, [cmd, *argv])
+        return os.environ.get("RESULTS_SOURCE"), os.environ.get("GUARDIAN_MODE"), rest
+
+
+def test_live_arms_writes_not_only_reads():
+    """It set RESULTS_SOURCE alone, so `run --live` printed DRY_RUN and applied nothing."""
+    src, mode, _ = _flags(["--live"])
+    assert (src, mode) == ("mcp", "live")
+
+
+def test_dry_run_is_the_explicit_way_back_to_live_reads_only():
+    """Watching live numbers without arming anything stays available, by saying so."""
+    assert _flags(["--live", "--dry-run"])[:2] == ("mcp", "dry_run")
+
+
+def test_a_replay_never_arms_writes():
+    """`preflight` refuses a replay in live mode; the flag must not manufacture that clash."""
+    src, mode, _ = _flags(["--replay"])
+    assert src == "mcp" and mode is None
+
+
+def test_replay_wins_over_live_rather_than_arming_both():
+    src, mode, _ = _flags(["--replay", "--live"])
+    assert src == "mcp" and mode is None
+
+
+def test_without_a_flag_nothing_is_armed():
+    assert _flags([])[:2] == (None, None)
+
+
+def test_the_flags_are_consumed_before_the_command_sees_them():
+    assert _flags(["--live", "--dry-run", "--port", "8765"])[2] == ["run", "--port", "8765"]
+
+
+def test_watch_keeps_its_own_copy_of_the_flags():
+    """`watch` parses them itself, so they must survive for it."""
+    assert "--live" in _flags(["--live"], cmd="watch")[2]
+
+
+def test_a_command_that_takes_no_source_flag_is_untouched():
+    src, mode, rest = _flags(["--live"], cmd="doctor")
+    assert (src, mode) == (None, None) and rest == ["doctor", "--live"]
