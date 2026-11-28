@@ -1371,3 +1371,50 @@ DATA_UNTRUSTED / `unsupported_aggregation`, which is `D-N-03` demonstrated on li
 
 Not done: no rollback was proposed or approved against 1542 - the run stopped at the verdict, and
 `policy.yaml` was widened in memory only, so the repo's approved policy still judges occurrence alone.
+
+`D-N-09` **`mean` APPROVED in policy.yaml for metric 1613, and verified through the normal runner.**
+After `D-N-08` settled the arithmetic against live experiment 1542, the user approved widening the
+approved policy: `supported_aggregations: [occurrence, mean]`, `metrics."1613": {kind: standard,
+criticality: standard}`, `primary_metric_map."1542": "1613"`. `allow_computed_inference` stays **false** -
+Flagsmith reports an inference for 1613, so nothing needs the computed path, and leaving it off keeps every
+number on these rows Flagsmith's own.
+
+1613 is deliberately `standard` rather than `failure_rate`: a ceiling would need `ceiling_unit: absolute`
+and a number in milliseconds, and no live run has shown what an acceptable lesson load time is. Control is
+at 1608 ms and the arms at 1186 and 1737, so any ceiling guessed now would decide the verdict by itself -
+and a control-side breach is SYSTEMIC_FAILURE, which would mask the real harm on Variant_2.
+`min_sum_mean` is left at 0, so the mean family's volume floor is effectively off; 1542's sums are five
+digits so nothing is gated by it, but a real floor is still an unmade decision.
+
+Then the whole path, not just the ladder: preflight OK (policy v2 loads with the new keys,
+`allowed_environments [121707]` covers this install), `guardian refresh 1542`, and one
+`guardian watch --cycles 1` over live Flagsmith with `RESULTS_SOURCE=mcp`, `GUARDIAN_MODE=dry_run`.
+It evaluated all three live experiments and created **`prop_8ba080439f02`, kind ROLLBACK, HARMFUL_VARIANT,
+1542** - the first proposal this system has ever produced from a mean-aggregation metric. Soak check over
+that cycle: 13 reads, no write, no duplicate, audit chain intact.
+
+**The safe state is `Variant_1`, not control.** `stats.evaluate` picks the best non-harmful arm that clears
+`winner_min_win_probability` on every harmed metric, and Variant_1 is 26% faster than control with
+`chance_to_win` 1.0, so rolling back to control would be worse than moving to it. The two-step plan reads:
+(1) contain - set the experiment rollout to 0% (reversible), (2) end the experiment and serve Variant_1
+(option 38451) to everyone (irreversible). A2/A3 wording calls that a rollback, which it is in the sense
+that matters - it removes the harmful arm - but the arm it lands on is a variation.
+
+Dry-run approval through the same ApprovalDecision JSON a person produces (no bypass): both steps logged
+`PLANNED` with `dry_run=1`, `DRY_RUN_PREVIEW` in the audit trail, chain intact. Flagsmith re-read afterwards
+is byte-identical to the recorded `from_state` - still `running`, `rollout_percentage` 100, split 33/33,
+`rollout_decision` null. The guarantee is structural, not conventional: `gateway/core.py` returns
+`WriteResult("DRY_RUN", ...)` before it ever reaches `self.backends[...].call(...)`.
+
+Not done: the proposal stands APPROVED in dry run and was never executed live, so experiment 1542 is
+untouched and still serving three arms.
+
+`D-N-10` **Three tests had to be rewritten when `mean` was approved, which is the point of having them.**
+`test_the_default_policy_judges_occurrence_only`, `test_a_mean_metric_is_refused_until_policy_names_its_aggregation`
+and `test_the_shipped_policy_refuses_it` all asserted "off by default" by reading policy.yaml, so approving
+`mean` contradicted them. They were conflating two different facts. Now: the **library** default is asserted
+on `pol.Policy()` (what a fresh install gets, and still occurrence-only), the **gate** is asserted against an
+explicitly occurrence-only policy, and the **approved** values get their own test naming 1613 and 1542 so
+they cannot come or go unnoticed. `test_mean_live.py` additionally asserts that the committed policy.yaml,
+with no in-memory override, reproduces the verdict the live monitor cycle produced - the configuration in
+the repo is now the configuration that was tested.

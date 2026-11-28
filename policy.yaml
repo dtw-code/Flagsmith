@@ -37,7 +37,7 @@ wilson_z: 1.96
 # HARMFUL_VARIANT on Variant_2. To judge it for real, add `mean` below plus:
 #     metrics:            "1613": { kind: standard, criticality: standard }
 #     primary_metric_map: "1542": "1613"
-supported_aggregations: [occurrence]
+supported_aggregations: [occurrence, mean]   # `mean` APPROVED 2026-11-28 for metric 1613 (D-N-08)
 min_sum_mean: 0                         # mean-family volume floor; raise it before real traffic
 mean_z: 1.959963985                     # the EXACT 95% quantile Flagsmith itself uses, solved out of
 #                                         live experiment 1542 (D-N-07). Normal, not t (D-N-02)
@@ -102,6 +102,12 @@ metrics:
   "363": { kind: standard,     criticality: standard }                       # payment_completed_metric (increase)
   "380": { kind: standard,     criticality: standard }                       # Payment Success Rate (increase)
   "643": { kind: standard,     criticality: standard }                       # parity_payment_success (increase)
+  # The first MEAN-family metric judged here (aggregation `mean`, a per-identity latency in ms, not a
+  # rate). `standard` deliberately: a ceiling would need `ceiling_unit: absolute` and a number in ms,
+  # and no live run has shown what an acceptable lesson load time is. Control sits at 1608 ms and the
+  # arms at 1186 and 1737, so any ceiling guessed now would decide the verdict by itself - and a
+  # control-side breach is SYSTEMIC_FAILURE, which would mask the real harm on Variant_2.
+  "1613": { kind: standard,     criticality: standard }                      # lesson_load_ms (decrease, MEAN)
   # ---- dummy fixture metrics: the scenario suite depends on these, do not remove ----
   "9104": { kind: failure_rate, criticality: critical, abs_ceiling: 0.02 }   # payment_failure
   "9106": { kind: failure_rate, criticality: critical, abs_ceiling: 0.05 }   # checkout_error
@@ -123,6 +129,7 @@ metrics:
 # experiment's own declared metric; they still take precedence over inference.
 primary_metric_map:
   # ---- live ----
+  "1542": "1613"  # lesson loading                 -> lesson_load_ms  (mean family)
   "661": "381"    # Guardian Payment Failure Test  -> Payment Failure Rate
   "657": "643"    # Parity Check A/A Test          -> parity_payment_success
   "654": "380"    # payment_broski                 -> Payment Success Rate

@@ -70,10 +70,26 @@ def test_hash_is_stable_and_sensitive():
 
 
 # ---------------------------------------------------------------- mean family (K)
-def test_the_default_policy_judges_occurrence_only():
-    """The feature ships dark: loading the repo's policy must not widen what is judged."""
-    assert pol.load(ROOT / "policy.yaml").supported_aggregations == ("occurrence",)
-    assert pol.load(ROOT / "policy.yaml").allow_computed_inference is False
+def test_the_library_default_judges_occurrence_only():
+    """A fresh install judges the one family ever verified against a real payload, and computes no
+    inference of its own. THIS repo's policy.yaml has since approved `mean` (see the next test), so
+    the invariant has to be asserted on the dataclass default rather than on the loaded file."""
+    assert pol.Policy().supported_aggregations == ("occurrence",)
+    assert pol.Policy().allow_computed_inference is False
+
+
+def test_the_approved_policy_enables_mean_for_metric_1613():
+    """Approved 2026-11-28 after experiment 1542 was judged live (D-N-08).
+
+    Pinned here because it is a threshold decision: `mean` in this list is what lets experiment 1542
+    reach a verdict at all, and it should not come or go without someone changing this test too.
+    """
+    p = pol.load(ROOT / "policy.yaml")
+    assert p.supported_aggregations == ("occurrence", "mean")
+    assert p.metric("1613") == pol.MetricPolicy(kind="standard", criticality="standard")
+    assert p.primary_metric_map["1542"] == "1613"
+    # Still off: Flagsmith reports an inference for 1613, so nothing needs the computed path.
+    assert p.allow_computed_inference is False
 
 
 def test_supported_aggregations_accepts_the_four_flagsmith_declares():

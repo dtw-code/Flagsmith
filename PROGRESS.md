@@ -4,7 +4,7 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **N built and VERIFIED LIVE on experiment 1542; still off by default** · 2026-11-28
+Last updated: **N built, verified live, and `mean` APPROVED in policy.yaml** · 2026-11-28
 
 **N (mean/aggregate metrics) — built, uncommitted:** the calculation engine judged `occurrence` only; it now
 has a second metric family (`count`/`sum`/`mean`) sharing the same ladder. New `guardian/aggregates.py`
@@ -21,9 +21,17 @@ and `guardian.aggregates` reproduces Flagsmith's own lift/probability to floatin
 read HARMFUL_VARIANT -> create_rollback_proposal on `Variant_2`; the same evidence reads DATA_UNTRUSTED under
 the shipped policy. Payloads recorded in `fixtures/real/*_1542.json`, asserted by
 `tests/fixtures/test_mean_live.py`. Rulings `D-N-07..08`, findings in `SPIKE_FINDINGS.md`.
-Open: widening the repo's `policy.yaml` is a human decision (it is still occurrence-only, and 1542 was judged
-with an in-memory override); `guardian sim` cannot generate mean data because it sends no event `value`; no
-`S` scenario drives a mean metric end to end; no rollback was proposed against 1542.
+**`mean` is now APPROVED in `policy.yaml`** (`D-N-09`): `supported_aggregations: [occurrence, mean]`, metric
+`1613` as standard/standard, `primary_metric_map "1542": "1613"`. `allow_computed_inference` stays false -
+Flagsmith reports an inference for 1613, so every number on those rows is its own. Verified through the
+normal path: preflight OK, `guardian refresh 1542`, one `guardian watch --cycles 1` over live Flagsmith
+(`RESULTS_SOURCE=mcp`, `GUARDIAN_MODE=dry_run`) created **`prop_8ba080439f02`, ROLLBACK, HARMFUL_VARIANT** -
+the first proposal ever produced here from a mean metric. Safe state is **`Variant_1`, not control** (it is
+26% faster with chance_to_win 1.0). Dry-run approval logged both plan steps `PLANNED dry_run=1`, audit chain
+intact, and Flagsmith re-read afterwards is identical to the recorded `from_state`.
+Open: experiment 1542 is UNTOUCHED - the proposal stands APPROVED in dry run and was never executed live;
+`min_sum_mean` is still 0, so the mean volume floor is effectively off; `guardian sim` cannot generate mean
+data because it sends no event `value`; no `S` scenario drives a mean metric end to end.
 
 **J (single command + web UI) — phases 0-3 built, uncommitted:** `guardian run` (`guardian/runner/`, `guardian/web/ui.py`),
 tests `tests/unit/test_runner.py`, `tests/fixtures/test_runner_web.py`; rulings `D-J-01..08`, note `checkpoints/J0.md`.

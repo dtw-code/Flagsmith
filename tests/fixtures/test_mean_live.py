@@ -29,15 +29,13 @@ from guardian import aggregates as agg, mapping, policy as pol, stats, verdicts
 EXP, METRIC = 1542, "1613"
 EVIDENCE = verdicts.real_evidence(EXP)
 
-# What an operator adds to policy.yaml to judge this experiment; the shipped policy judges occurrence
-# only, which `test_the_shipped_policy_refuses_it` asserts.
-BASE = pol.load(ROOT / "policy.yaml")
-LIVE = replace(
-    BASE,
-    supported_aggregations=("occurrence", "mean"),
-    metrics={**BASE.metrics, METRIC: pol.MetricPolicy(kind="standard", criticality="standard")},
-    primary_metric_map={**BASE.primary_metric_map, str(EXP): METRIC},
-)
+# policy.yaml itself now judges this experiment: `mean` was approved on 2026-11-28 after the live run
+# below, together with an entry for metric 1613 and 1542 -> 1613 in `primary_metric_map` (D-N-08). So
+# LIVE is the approved policy, unmodified - which is what makes the end-to-end assertions here real
+# rather than a statement about a policy nobody has agreed to.
+LIVE = pol.load(ROOT / "policy.yaml")
+# The gate still refuses the metric when a policy does not name its aggregation.
+OCCURRENCE_ONLY = replace(LIVE, supported_aggregations=("occurrence",))
 
 
 def _snapshot():
@@ -135,10 +133,28 @@ def test_the_interval_implies_the_exact_quantile_not_1_96():
 
 
 # ---------------------------------------------------------------- the ladder end to end
-def test_the_shipped_policy_refuses_it():
-    """Proof on live data that the feature is off by default (D-N-03)."""
-    v = stats.evaluate(EVIDENCE, BASE)
+def test_a_policy_that_does_not_name_mean_refuses_it():
+    """The gate, on live data: without `mean` in `supported_aggregations` this evidence is untrusted
+    however good it looks. This is what every install sees until someone widens that list (D-N-03)."""
+    v = stats.evaluate(EVIDENCE, OCCURRENCE_ONLY)
     assert v.verdict == "DATA_UNTRUSTED" and "unsupported_aggregation" in v.codes()
+
+
+def test_the_approved_policy_reaches_the_verdict_with_no_override():
+    """The committed policy.yaml, unmodified, produces the verdict the live monitor cycle produced.
+
+    This is the assertion that the configuration in the repo is the configuration that was tested:
+    `guardian watch` over live Flagsmith created a HARMFUL_VARIANT rollback proposal for 1542 on
+    2026-11-28, and this reproduces it from the recorded payload with no in-memory tweaks.
+    """
+    v = stats.evaluate(EVIDENCE, LIVE)
+    assert v.verdict == "HARMFUL_VARIANT" and v.harmful_arms == ["Variant_2"]
+    assert v.safe_state == "Variant_1", "the faster arm is the safe state, not control"
+    assert LIVE.primary_metric_map[str(EXP)] == METRIC
+    # ...and it goes unused here: harm is decided before the winner rows, so the ladder never asks
+    # which metric is primary. Asserted rather than left implicit, because a reader comparing this
+    # verdict with policy.yaml would otherwise expect to see 1613 named on it.
+    assert v.primary_metric is None
 
 
 def test_the_ladder_reaches_a_real_verdict_once_the_family_is_on():

@@ -471,9 +471,13 @@ def ev_mean(control=(4000, 12.5, 8.0), arm=(4000, 13.4, 8.0), *, name="revenue_p
             "exposures": gen.exposures_obj(block[1], gen.AS_OF, 0)["exposures"], "now": NOW}
 
 
+OCCURRENCE_ONLY = replace(POLICY, supported_aggregations=("occurrence",))
+
+
 def test_a_mean_metric_is_refused_until_policy_names_its_aggregation():
-    """The shipped default. Nothing about adding the family may change this answer."""
-    v = verdict(ev_mean())
+    """The gate itself, asserted against an occurrence-only policy rather than against the repo's
+    policy.yaml - that file has since approved `mean` (D-N-08), and this is a test of the gate."""
+    v = verdict(ev_mean(), OCCURRENCE_ONLY)
     assert v.verdict == "DATA_UNTRUSTED" and "unsupported_aggregation" in v.codes()
 
 
