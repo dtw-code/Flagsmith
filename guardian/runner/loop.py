@@ -221,10 +221,15 @@ class Runner:
         ask = self.asks.active(pid)
         if ask is not None and ask["status"] == "open":
             return self._refresh_if_old(ask, row)
-        if ask is None:
-            held = self.parked.get(pid)
-            if held and held[0] == status and now < held[1]:
-                return False
+        # A park set by an OUTCOME is skipped while an answer is waiting, so a freshly answered gate
+        # is picked up at once instead of sitting out its poll interval. A park set by an ERROR must
+        # not be: `asks.active` also returns an answered-but-unconsumed ask, so a step that crashes
+        # after its gate was answered found `ask is not None` every tick, skipped its own backoff and
+        # retried at tick speed - a crash loop every two seconds, with the backoff written and never
+        # read. The reason for the park decides, not whether an answer happens to be pending.
+        held = self.parked.get(pid)
+        if held and held[0] == status and now < held[1] and (ask is None or pid in self.failures):
+            return False
         waiting = self._llm_hold()
         if waiting and action in LLM_ACTIONS:
             # The model provider has already told us to wait. Driving this proposal would send a
@@ -237,7 +242,9 @@ class Runner:
         except RateLimited as e:
             # Not a failure of this proposal: the provider asked for time and said how much. Park
             # for exactly that rather than counting it towards the generic doubling backoff, which
-            # would punish a proposal for arriving second.
+            # would punish a proposal for arriving second. It still counts as a failure park, so the
+            # hold is honoured while an answered gate is waiting to be consumed.
+            self.failures.setdefault(pid, 0)
             self.parked[pid] = (status, now + e.retry_after)
             self._error(f"{action}:{pid}", e, proposal_id=pid)
             return False

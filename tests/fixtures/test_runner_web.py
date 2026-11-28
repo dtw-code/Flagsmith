@@ -401,7 +401,10 @@ def test_rate_limited_parks_for_exactly_what_the_provider_asked(w):
     assert w.runner._step(row) is False
     _, until = w.runner.parked["prop_x"]
     assert 200 < until - _t.monotonic() <= 240
-    assert "prop_x" not in w.runner.failures, "a rate limit is not a failure of this proposal"
+    # It is marked, at zero: the marker is also what makes the park survive an answered-unconsumed
+    # ask, so a rate-limited proposal cannot be driven again every tick. What must not happen is the
+    # count advancing, which would make the NEXT real failure start part-way up the doubling ladder.
+    assert w.runner.failures.get("prop_x", 0) == 0, "a rate limit is not a failure of this proposal"
 
 
 def test_an_ordinary_failure_still_uses_the_doubling_backoff(w):
@@ -413,3 +416,77 @@ def test_an_ordinary_failure_still_uses_the_doubling_backoff(w):
     assert w.runner.failures["prop_x"] == 1
     _, until = w.runner.parked["prop_x"]
     assert until - _t.monotonic() <= BACKOFF_FIRST
+
+
+# ------------------------------------- an error backoff must survive an answered-but-unconsumed ask
+def _answered_ask(w, pid, gate="A3"):
+    """What `asks.active` returns after a person answers: answered, not yet consumed by the graph."""
+    from guardian.store import db
+    w.conn.execute(
+        "INSERT INTO pending_asks(proposal_id, gate, kind, payload_json, plan_hash, evidence_hash, "
+        "status, created_at, answered_at) VALUES (?,?,?,?,?,?,'answered',?,?)",
+        (pid, gate, "cleanup", "{}", "p" * 64, "e" * 64, db.now_iso(), db.now_iso()))
+    w.conn.commit()
+    got = w.runner.asks.active(pid)
+    assert got is not None and got["status"] == "answered", "the case that defeated the backoff"
+    return got
+
+
+def test_a_crashing_step_backs_off_even_with_an_answer_waiting(w):
+    """`asks.active` returns an answered-unconsumed ask too, so `ask is None` was False every tick,
+    the parked check was skipped, and a step that crashes after its gate was answered retried at
+    tick speed - the same AttributeError every two seconds, for ever."""
+    from guardian.runner.nextstep import CLEANUP, NEXT_STEP
+    status = next(s for s, a in NEXT_STEP.items() if a == CLEANUP)
+    row = {"proposal_id": "prop_x", "status": status}
+    _answered_ask(w, "prop_x")
+    calls = []
+    w.runner._drive = lambda a, p: (calls.append(p), (_ for _ in ()).throw(RuntimeError("boom")))[1]
+    assert w.runner._step(row) is False and len(calls) == 1          # crashes once, parks
+    assert w.runner._step(row) is False and len(calls) == 1          # and is NOT driven again
+    assert w.runner.failures["prop_x"] == 1
+
+
+def test_an_answered_ask_still_short_circuits_an_outcome_park(w):
+    """The reason the park is skipped: a freshly answered gate should not wait out a poll interval.
+    A real proposal row, because `_step` reads the proposal back after driving it."""
+    import time as _t
+    w.tick()
+    pid = w.pid()
+    status = w.status(pid)
+    row = {"proposal_id": pid, "status": status}
+    _answered_ask(w, pid)
+    w.runner.parked[pid] = (status, _t.monotonic() + 10 ** 6)        # parked by an outcome, not an error
+    assert pid not in w.runner.failures
+    calls = []
+    w.runner._drive = lambda a, p: (calls.append(p), {"outcome": "deferred"})[1]
+    w.runner._step(row)
+    assert calls == [pid], "an answer must still be picked up at once"
+
+
+def test_with_no_ask_the_park_holds_as_before(w):
+    import time as _t
+    from guardian.runner.nextstep import CLEANUP, NEXT_STEP
+    status = next(s for s, a in NEXT_STEP.items() if a == CLEANUP)
+    row = {"proposal_id": "prop_z", "status": status}
+    w.runner.parked["prop_z"] = (status, _t.monotonic() + 10 ** 6)
+    w.runner._drive = lambda a, p: (_ for _ in ()).throw(AssertionError("must not be driven"))
+    assert w.runner._step(row) is False
+
+
+def test_a_rate_limited_proposal_is_not_driven_again_next_tick(w):
+    """The same hole the crash loop fell through: an answered ask must not bypass this park either."""
+    from guardian.coder import RateLimited
+    from guardian.runner.nextstep import CLEANUP, NEXT_STEP
+    status = next(s for s, a in NEXT_STEP.items() if a == CLEANUP)
+    row = {"proposal_id": "prop_r", "status": status}
+    _answered_ask(w, "prop_r")
+    calls = []
+
+    def drive(a, p):
+        calls.append(p)
+        raise RateLimited("429", retry_after=300.0)
+
+    w.runner._drive = drive
+    assert w.runner._step(row) is False and len(calls) == 1
+    assert w.runner._step(row) is False and len(calls) == 1
