@@ -348,3 +348,35 @@ Experiment **661 "Guardian Payment Failure Test"** was ended for good on 2026-11
   proposing again.
 
 Audit chain verified (45 events). The A1 token was consumed exactly once per step, 17:24:41 and 17:24:43.
+
+
+## Mean-aggregation metrics (SETTLED live, 2026-11-28, experiment 1542)
+
+`aggregation` is one of `count`, `sum`, `mean`, `occurrence` (the `create_metric` enum). Project 56888
+Development carries one of each kind in use: 1611 `daily_return` and 1612 `lesson_completed` are
+`occurrence`, **1613 `lesson_load_ms` is `aggregation: mean`, `direction: down`**, on running experiment
+1542 "lesson loading" (3 arms, n = 77/77/74). Recorded in `fixtures/real/call_get_experiment*_1542.json`.
+
+A mean metric's results block has the SAME shape as an occurrence one - `variants:{<arm>:{n,sum,sum_squares}}`
+plus `inference:{<arm>:{lift,ci_low,ci_high,chance_to_win}}` - and every field is populated:
+
+| fact | mean metric (1613) | occurrence metric (380) |
+| --- | --- | --- |
+| `inference` present | **yes**, for both treatment arms | yes |
+| `sum_squares` | real second moment (212,948,038 vs sum 123,820) | `== sum` (0/1 squared is itself) |
+| metric value | `sum/n`, in the metric's units (1608.05 ms) | `sum/n`, a rate in [0,1] |
+| `lift` | relative to control | relative to control |
+| interval | symmetric about the lift | symmetric about the lift |
+| `chance_to_win` | the metric's GOOD direction (faster arm 1.0) | good direction (S3) |
+| z behind the interval | **1.959963985**, the exact 95% quantile - not 1.96 | not measured |
+
+So the four conventions the ladder was calibrated on hold for both families, and the interval is a
+log-ratio delta method on the two means: `r = mean_arm/mean_control`,
+`se_lift = r * sqrt((se_c/mean_c)^2 + (se_a/mean_a)^2)`, `P(higher) = Phi(lift/se_lift)`.
+`guardian.aggregates` implements exactly that and reproduces Flagsmith's own numbers on this payload
+(lift and probability to floating point, interval to 1e-11).
+
+**What the SDK must send.** A mean metric aggregates the event's `value`, which `guardian sim` does not
+send - it posts `{event, timestamp, identifier, feature_name}` only. So the simulator cannot generate data
+for a mean metric as it stands; 1542's data did not come from it. `SDKExperimentationEvent` does declare an
+optional `value`, so this is an addition to `sim`, not a limitation of the API.

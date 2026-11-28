@@ -333,5 +333,8 @@
    },
    "note": "cycle 3 effect fades"
   }
- ]
+ ],
+ "policy_overrides": {
+  "confirmation_cycles": 2
+ }
 }

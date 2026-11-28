@@ -1,4 +1,6 @@
-"""Dummy fixtures E1..E14 reach their intended verdicts; they share their shape with the real recorded payloads."""
+"""Dummy fixtures reach their intended verdicts; they share their shape with the real recorded payloads.
+
+E1..E14 are the demo world, M15..M19 the mean family. Both go through the same ladder."""
 import json
 from dataclasses import replace
 from datetime import timedelta
@@ -10,7 +12,8 @@ from guardian import policy as pol, stats, verdicts
 
 gen = load_generator()
 POLICY = pol.load(ROOT / "policy.yaml")
-FILES = sorted((ROOT / "fixtures" / "dummy").glob("E*.json"))
+FILES = verdicts.dummy_files()
+DEMO = [p for p in FILES if p.stem.startswith("E")]
 DYNAMIC = {"variants", "inference", "new_identities", "converted_identities"}   # keys are arm names
 
 
@@ -28,15 +31,17 @@ def real(name):
     return json.loads((ROOT / "fixtures" / "real" / name).read_text(encoding="utf-8"))["structured_content"]
 
 
-def test_there_are_14_scenarios():
-    assert len(FILES) == 14
+def test_there_are_14_demo_scenarios_and_5_mean_ones():
+    """The demo world is fixed at 14: `sources/fixture.py` serves it, so growing it would move the
+    monitor tests, the soak and S1..S14. The mean scenarios are counted apart for that reason."""
+    assert len(DEMO) == 14 and len(FILES) == 19
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
 def test_scenario_reaches_intended_verdict(path):
     prior = 0
+    pol_ = verdicts.fixture_policy(path, POLICY)      # the fixture declares the policy it needs
     for sid, i, ev, exp in verdicts.dummy_steps(path):
-        pol_ = replace(POLICY, confirmation_cycles=2) if sid == "E14" else POLICY
         v = stats.evaluate(ev, pol_, prior_consecutive=prior)
         assert v.verdict == exp["verdict"], (sid, i, v.verdict, v.codes())
         for k in ("candidates", "priority", "alert", "safe_state"):
@@ -89,10 +94,18 @@ def test_fixtures_cannot_contradict_their_counts():
             res = st["results"]["results"]
             if not res:
                 continue
+            aggs = {x["aggregation"] for x in doc["get_experiment"]["metrics"]}
             for m in res["payload"]["metrics"]:
                 c = m["variants"]["control"]
                 for arm, v in m["variants"].items():
-                    assert v["sum_squares"] == v["sum"]
+                    if aggs == {"occurrence"}:
+                        # An occurrence value is a 0/1 indicator, so squaring it changes nothing.
+                        # That identity is what makes the equality a real check here - and what makes
+                        # it meaningless for a mean metric, whose spread lives in `sum_squares`.
+                        assert v["sum_squares"] == v["sum"], (path.stem, arm)
+                    else:
+                        back = (v["sum_squares"] - v["sum"] ** 2 / v["n"]) / (v["n"] - 1)
+                        assert back >= 0, (path.stem, arm, "sum_squares contradicts sum")
                 for arm, i in m["inference"].items():
                     v = m["variants"][arm]
                     expected = (v["sum"] / v["n"]) / (c["sum"] / c["n"]) - 1

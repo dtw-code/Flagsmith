@@ -4,7 +4,26 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I12 complete — every milestone is done** · 2026-11-27
+Last updated: **N built and VERIFIED LIVE on experiment 1542; still off by default** · 2026-11-28
+
+**N (mean/aggregate metrics) — built, uncommitted:** the calculation engine judged `occurrence` only; it now
+has a second metric family (`count`/`sum`/`mean`) sharing the same ladder. New `guardian/aggregates.py`
+(mean, variance from `sum_squares`, log-ratio inference, mean CI bound), policy keys
+`supported_aggregations` / `allow_computed_inference` / `min_sum_mean` / `mean_z` /
+`zero_baseline_tolerance` and per-metric `ceiling_unit`, fixtures `M15..M19`, tests
+`tests/unit/test_aggregates.py` plus the mean block of `test_stats.py`; rulings `D-N-01..06`.
+**All of it is off by default** (`supported_aggregations: [occurrence]`), so no verdict moved — fast gate 786
+pass, `demo run all` 14/14.
+**Verified live on experiment 1542** (metric 1613 `lesson_load_ms`, `aggregation: mean`, the sandbox had one
+all along): Flagsmith DOES report a full inference for a mean metric, `sum_squares` is a real second moment,
+and `guardian.aggregates` reproduces Flagsmith's own lift/probability to floating point and its interval to
+1e-11 once `mean_z` is the exact 95% quantile (`D-N-07`). End to end: `guardian refresh 1542` then the ladder
+read HARMFUL_VARIANT -> create_rollback_proposal on `Variant_2`; the same evidence reads DATA_UNTRUSTED under
+the shipped policy. Payloads recorded in `fixtures/real/*_1542.json`, asserted by
+`tests/fixtures/test_mean_live.py`. Rulings `D-N-07..08`, findings in `SPIKE_FINDINGS.md`.
+Open: widening the repo's `policy.yaml` is a human decision (it is still occurrence-only, and 1542 was judged
+with an in-memory override); `guardian sim` cannot generate mean data because it sends no event `value`; no
+`S` scenario drives a mean metric end to end; no rollback was proposed against 1542.
 
 **J (single command + web UI) — phases 0-3 built, uncommitted:** `guardian run` (`guardian/runner/`, `guardian/web/ui.py`),
 tests `tests/unit/test_runner.py`, `tests/fixtures/test_runner_web.py`; rulings `D-J-01..08`, note `checkpoints/J0.md`.

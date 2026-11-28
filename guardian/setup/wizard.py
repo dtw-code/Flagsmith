@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 import yaml
 
+from ..stats import FAMILIES, MEAN as MEAN_FAMILY
 from . import validators as V
 from .config import (Config, DEMO_PROJECT_ID, EnvRef, PROFILES, is_production_name,
                      normalise_api_base, prod_phrase, save as save_config)
@@ -426,12 +427,15 @@ class Wizard:
                 continue
             # The id is what policy.yaml keys on, and the name is what a person can answer about,
             # so carry both and write the id (D-I5-03).
+            # `aggregation` comes along because it decides what a ceiling MEANS: on a mean-family
+            # metric a ceiling is in the metric's own units, and a draft that said `rate` would load
+            # fine and then be refused at evaluation time with ceiling_unit_mismatch.
             metrics = [(str(m.get("metric")), m.get("metric_name") or str(m.get("metric")),
-                        str(m.get("expected_direction") or ""))
+                        str(m.get("expected_direction") or ""), str(m.get("aggregation") or ""))
                        for m in (detail or {}).get("metrics", []) if m.get("metric") is not None]
             if not metrics:
                 continue
-            labels = [f"{mid} {name}" for mid, name, _ in metrics]
+            labels = [f"{mid} {name}" for mid, name, _, _ in metrics]
             if len(labels) == 1:
                 # Nothing to decide. Prompting would print the same string as the only choice and
                 # as the default, and wait for an answer that cannot differ.
@@ -441,10 +445,12 @@ class Wizard:
                 chosen = self.ch.ask_choice(f"Experiment {eid} ({exp.get('name')}) primary metric",
                                             labels, labels[0])
             draft["primary_metric_map"][str(eid)] = chosen.split(" ", 1)[0]
-            for mid, name, direction in metrics:
+            for mid, name, direction, aggregation in metrics:
                 if mid in draft["metrics"]:
                     continue
-                hint = f"  {mid} {name}" + (f" (expected {direction})" if direction else "")
+                units = FAMILIES.get(aggregation) == MEAN_FAMILY
+                hint = (f"  {mid} {name}" + (f" (expected {direction})" if direction else "")
+                        + (f" [{aggregation}: a per-identity quantity, not a rate]" if units else ""))
                 # `kind` and `criticality` use policy.yaml's own vocabulary, not a friendlier one:
                 # the strict loader refuses anything else, so a draft in other words cannot merge.
                 kind = self.ch.ask_choice(f"{hint}: kind", ["standard", "failure_rate"], "standard")
@@ -452,11 +458,14 @@ class Wizard:
                 entry: dict[str, Any] = {"kind": kind,
                                          "criticality": "critical" if crit else "standard"}
                 if kind == "failure_rate":
-                    raw = self.ch.ask_text(f"{hint}: abs_ceiling, or blank for none", "")
+                    where = "in the metric's own units" if units else "as a rate in (0,1)"
+                    raw = self.ch.ask_text(f"{hint}: abs_ceiling {where}, or blank for none", "")
                     try:
                         entry["abs_ceiling"] = float(raw) if raw.strip() else None
                     except ValueError:
                         entry["abs_ceiling"] = None
+                    if entry["abs_ceiling"] is not None and units:
+                        entry["ceiling_unit"] = "absolute"
                 draft["metrics"][mid] = entry
         p = self._merge_policy_draft(draft)
         return self._record("metrics", OK,

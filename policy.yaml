@@ -15,6 +15,41 @@ min_runtime_hours: 0                    # demo only; use 168 for real traffic
 g5_tolerance: 0.000001
 wilson_z: 1.96
 
+# ---- metric families (D-N-01..04) -------------------------------------------------------------
+# Which aggregations the engine will judge. Flagsmith declares four: occurrence, count, sum, mean.
+# `occurrence` is a rate in [0,1]; the other three are a per-identity QUANTITY and are judged by the
+# same ladder through guardian/aggregates.py, which reads the spread out of `sum_squares`.
+#
+# This ships as occurrence alone, which is the only family ever verified against a real payload, so
+# nothing about mean support is live until someone widens this line. To turn it on:
+#   1. add the aggregations you want, e.g. [occurrence, mean, sum]
+#   2. give every mean metric a `metrics` entry; a ceiling needs `ceiling_unit: absolute` and the
+#      number in the metric's own units (250 for 250 ms). A `rate` ceiling on a mean metric is
+#      refused with `ceiling_unit_mismatch` rather than compared against it
+#   3. set `min_sum_mean` to a real volume floor - the conversion floor below does NOT apply to a
+#      mean metric (5 "conversions" and 5 milliseconds are not the same claim), so 0 means the
+#      summed-value gate is effectively off
+#   4. check `guardian verdicts --live` before trusting anything: it prints the family, the bound and
+#      `[computed by guardian]` wherever a number is ours rather than Flagsmith's
+#
+# VERIFIED LIVE (D-N-08): experiment 1542 / metric 1613 `lesson_load_ms` is a real `mean` metric in this
+# very environment. Flagsmith reports a full inference for it, and with the family on, the ladder reads
+# HARMFUL_VARIANT on Variant_2. To judge it for real, add `mean` below plus:
+#     metrics:            "1613": { kind: standard, criticality: standard }
+#     primary_metric_map: "1542": "1613"
+supported_aggregations: [occurrence]
+min_sum_mean: 0                         # mean-family volume floor; raise it before real traffic
+mean_z: 1.959963985                     # the EXACT 95% quantile Flagsmith itself uses, solved out of
+#                                         live experiment 1542 (D-N-07). Normal, not t (D-N-02)
+zero_baseline_tolerance: 0.000000001    # a control mean at or below this has no relative lift
+
+# Whether the engine may compute `lift`/interval/win probability itself for a MEAN metric when
+# Flagsmith sends no inference block. Whether it ever does for a mean metric is UNVERIFIED - no
+# recorded payload has one. A Flagsmith-supplied inference is never overridden either way; this only
+# covers its absence, the row then says `inference_source: guardian`, and the verdict carries
+# `inference_computed`. With this off, such a metric reports `computed_inference_disabled` and blocks.
+allow_computed_inference: false
+
 # sample ratio mismatch (Flagsmith docs: one in a thousand, at least 100 identities)
 srm_p_threshold: 0.001
 srm_min_identities: 100
@@ -73,6 +108,12 @@ metrics:
   "9107": { kind: failure_rate, criticality: critical, abs_ceiling: 0.05 }   # login_failure
   "9105": { kind: standard,     criticality: standard }                      # ticket_rate
   "9108": { kind: standard,     criticality: standard }                      # refund_rate
+  # ---- dummy MEAN-family metrics (E15..E19). `ceiling_unit: absolute` is what lets a ceiling be
+  # written in the metric's own units; with the default `rate` the loader would refuse 250, and the
+  # engine refuses a rate ceiling on a mean metric rather than compare the two (ceiling_unit_mismatch).
+  "9113": { kind: failure_rate, criticality: critical, abs_ceiling: 250, ceiling_unit: absolute }  # latency_ms (decrease), ms
+  "9114": { kind: standard,     criticality: standard }                      # revenue_per_user (increase)
+  "9115": { kind: standard,     criticality: standard }                      # retries (not_increase)
 
 # experiment id -> primary metric id. The payload carries no `is_primary`, so this map is how a
 # person says which of SEVERAL goal metrics decides a winner. An experiment with exactly one goal

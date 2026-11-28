@@ -1291,3 +1291,83 @@ visible in the place that would make someone ask. It is out of the default run a
 summary says it was not asked so that a step vanishing does not read as a bug. The one thing it owned that is *not* a
 survey - `allowed_environments` (`D-L-03`) - moved to step 3, where the environment is chosen, so a clone still gets it.
 Both steps now write through `_merge_policy_draft`, which extends `policy.draft.yaml` rather than replacing it.
+
+## D-N — the mean metric family in the calculation engine
+
+`D-N-01` **Two families, one ladder.** Flagsmith declares four aggregations (`count`, `sum`, `mean`,
+`occurrence`); the engine judged only `occurrence`. The gap was never a missing mean - every metric's value
+is already `sum/n` - it was that three pieces of arithmetic assumed that value is a *proportion*:
+`wilson_lower` raises `math domain error` once `sum/n > 1`, `min_conversions_occurrence` compares a summed
+quantity against 5 "conversions" and so passes trivially, and `abs_ceiling` was validated into (0,1) so a
+250 ms ceiling could not be written. So `count`/`sum`/`mean` become ONE new family, `mean`, which differs
+from `proportion` only in those three places. Every gate, threshold and verdict is shared: a family is a
+reading of the numbers, not a second set of rules.
+
+`D-N-02` **A computed inference is normal, not Student's t.** The ladder runs on `lift`, `ci_low`, `ci_high`
+and `chance_to_win`, which Flagsmith computes. Whether it populates them for a mean metric was UNVERIFIED when
+this was built - **now SETTLED, it does** (`D-N-08`). Since `sum_squares`
+is already in the payload, `guardian/aggregates.py` can form the same four numbers itself. It uses the
+log-ratio form the recorded occurrence payload shows (`r = value_arm / value_control`, `se_lift = r * se_log`,
+`P = Phi(lift / se_lift)`) so that the approved thresholds keep their meaning across both families, and the
+normal CDF rather than t: there is no scipy, and the ladder refuses any arm under 50 identities, where z and
+t differ by under 3%. Revisit if `min_identities_per_variation` ever drops below ~30.
+
+`D-N-03` **Everything new is off by default.** `supported_aggregations` defaults to `("occurrence",)` and
+`allow_computed_inference` to false, so merging this changes no verdict anywhere. Widening the repo's
+`policy.yaml` is a separate, human decision - the same rule every other threshold here follows. The mean
+scenarios carry their own `policy_overrides`, which is also the proof that the default is inert.
+
+`D-N-04` **A number Flagsmith sent is never replaced by one we computed.** A complete inference block always
+wins, opt-in or not; ours is a fallback for its absence, not a second opinion. Each row records
+`inference_source` (`flagsmith` | `guardian`), `guardian verdicts` prints `[computed by guardian]`, and the
+verdict carries an info reason `inference_computed`. With the opt-in off, a mean metric lacking an inference
+reports `computed_inference_disabled` naming the policy key, then blocks as before. Computing for an
+*occurrence* metric is deliberately out of scope: it already works, and it would move live verdicts.
+
+`D-N-05` **The mean scenarios are `M15..M19`, not `E15..E19`.** `sources/fixture.py` globs `E*.json` and
+serves each as a live experiment, so the E set *is* the demo world that the monitor tests, the soak and
+S1..S14 run over. Adding to it moved pinned counts in `test_sources` and nine `test_monitor` assertions for
+no gain - under the shipped policy every mean fixture reads DATA_UNTRUSTED anyway. The verdict table reads
+both sets (`verdicts.dummy_files`); the fixture source still serves only the demo world.
+
+`D-N-06` **`ceiling_unit` instead of a third `kind`.** A mean ceiling is in the metric's own units, so the
+(0,1) validation cannot simply be dropped - that check is what catches `60` typed for `0.60`. `ceiling_unit:
+rate | absolute` is orthogonal to `kind` (which still decides *whether* a ceiling is active) and costs one
+line of validation. A `rate` ceiling on a mean metric is refused at evaluation time with
+`ceiling_unit_mismatch` rather than compared: 0.60 against a 180 ms latency breaches instantly, and a
+control-side breach is SYSTEMIC_FAILURE, which outranks everything below it.
+
+`D-N-07` **`mean_z` is 1.959963985, the exact two-sided 95% quantile, not 1.96.** Solved out of live
+experiment 1542: dividing each reported interval half-width by the standard error our own formula produces
+gives z = 1.959963985 to nine places for *both* arms, which is `NormalDist().inv_cdf(0.975)`. With 1.96 a
+computed interval is out by ~1e-6; with the exact quantile it matches Flagsmith's to 1e-11. Small either way,
+but a number the row attributes to a Flagsmith-equivalent calculation should not carry our rounding.
+`wilson_z` stays 1.96: it is an approved threshold on a different interval, and moving it would move verdicts.
+
+`D-N-08` **SETTLED live: Flagsmith reports a full inference for a mean metric, and our own arithmetic
+reproduces it.** Live experiment 1542 ("lesson loading", project 56888 Development) carries metric 1613
+`lesson_load_ms`, `aggregation: mean`, `direction: down`, three arms, n = 77/77/74. Recorded in
+`fixtures/real/call_get_experiment{,_results,_exposures}_1542.json` and asserted by
+`tests/fixtures/test_mean_live.py`. What it establishes, none of it previously verified:
+
+* `lift`, `ci_low`, `ci_high` and `chance_to_win` are all present for both treatment arms, so the computed
+  path is a fallback for an absence we have not actually seen - not the normal case.
+* `sum_squares` is a genuine second moment (212,948,038 against a sum of 123,820), unlike occurrence where
+  `sum_squares == sum` because a 0/1 value squared is itself.
+* `metric_value` is `sum/n` (1608.05 ms), `lift` is relative, the interval is symmetric about the lift, and
+  `chance_to_win` is in the metric's GOOD direction - the faster arm has 1.0, the slower 0.0328. The same
+  four conventions the occurrence ladder was calibrated on, which is what makes one ladder legitimate for
+  both families.
+* **Our inference reproduces theirs**: lift and win probability to floating point (5e-17 and 0.0), interval
+  to 1e-11. Stripping Flagsmith's inference and recomputing from the moments gives the same verdict and the
+  same harmful arm.
+
+End to end on that experiment: stale on arrival (as_of 69 minutes old, past `max_results_age_minutes`), so
+`guardian refresh 1542` recomputed it (202, nothing served changed), and the ladder then read
+**HARMFUL_VARIANT -> create_rollback_proposal**, harmful arm `Variant_2` - the arm 8% slower than control
+with `chance_to_win` 0.0328, under the 0.05 harm bar. `Variant_1` is 26% faster with `chance_to_win` 1.0, but
+harm outranks a winner, which is the ladder working. Under the shipped policy the same evidence reads
+DATA_UNTRUSTED / `unsupported_aggregation`, which is `D-N-03` demonstrated on live data rather than argued.
+
+Not done: no rollback was proposed or approved against 1542 - the run stopped at the verdict, and
+`policy.yaml` was widened in memory only, so the repo's approved policy still judges occurrence alone.

@@ -25,6 +25,31 @@ from .policy import Policy, load
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def dummy_files() -> list[Path]:
+    """Every ladder fixture: the demo world (E) and the mean-family scenarios (M).
+
+    `sources/fixture.py` globs `E*.json` alone, because that set IS the demo world it serves. The
+    verdict table is a different question - it asks what the ladder makes of each recorded payload -
+    so it reads both, and each M fixture brings the policy it needs (D-N-05).
+    """
+    d = ROOT / "fixtures" / "dummy"
+    return sorted([*d.glob("E*.json"), *d.glob("M*.json")])
+
+
+def fixture_policy(path: Path, policy: Policy) -> Policy:
+    """`policy.yaml`, with whatever the fixture declares it needs in `policy_overrides`.
+
+    A scenario that only reaches its verdict under a different threshold has to say so somewhere.
+    It used to be said in code - `replace(policy, confirmation_cycles=2) if sid == "E14"` in three
+    places - which meant the fixture and its policy lived apart and a second such scenario needed a
+    second special case. Now the fixture carries it, and the mean-family scenarios use the same door
+    to switch `supported_aggregations` on without widening the repo's approved policy.
+    """
+    ov = (json.loads(path.read_text(encoding="utf-8")).get("policy_overrides") or {}).items()
+    # Tuple-typed policy fields arrive from JSON as lists; everything else is already the right type.
+    return replace(policy, **{k: tuple(v) if isinstance(getattr(policy, k), tuple) else v for k, v in ov})
+
+
 def dummy_steps(path: Path):
     doc = json.loads(path.read_text(encoding="utf-8"))
     for i, st in enumerate(doc["steps"]):
@@ -63,10 +88,10 @@ def live_rows(evidence_by_id: dict[int, dict], policy: Policy | None = None) -> 
 def table(policy: Policy | None = None) -> list[dict]:
     policy = policy or load(ROOT / "policy.yaml")
     out = []
-    for p in sorted((ROOT / "fixtures" / "dummy").glob("E*.json")):
+    for p in dummy_files():
         prior = 0
+        pol = fixture_policy(p, policy)
         for sid, i, ev, exp in dummy_steps(p):
-            pol = replace(policy, confirmation_cycles=2) if sid == "E14" else policy   # cycle-stability scenario
             v = stats.evaluate(ev, pol, prior_consecutive=prior)
             out.append({"id": f"{sid}.{i + 1}" if sid == "E14" else sid, "source": "dummy", "verdict": v.verdict,
                         "priority": v.priority, "next": v.next_node, "candidates": v.candidates, "alert": v.alert,
@@ -92,11 +117,22 @@ def detail(policy: Policy | None = None) -> str:
     """Per metric and arm numbers behind every verdict, for the human threshold review."""
     policy = policy or load(ROOT / "policy.yaml")
     lines = []
-    for p in sorted((ROOT / "fixtures" / "dummy").glob("E*.json")):
+    for p in dummy_files():
+        pol = fixture_policy(p, policy)
+        prior = 0
         for sid, i, ev, exp in dummy_steps(p):
+            # Every step is evaluated so `prior_consecutive` accumulates exactly as it does in
+            # `table()` and in the monitor; only the chosen step is printed. Before fixtures carried
+            # their own policy this loop used the base policy and no prior count, so a multi-cycle
+            # scenario was shown under thresholds it never runs under: E14's confirmed winner read as
+            # a winner here only because `confirmation_cycles` was silently 1 in this view and 2
+            # everywhere else. This is the artefact a person signs thresholds off against, so the
+            # numbers in it have to come from the policy the scenario actually runs under.
+            v = stats.evaluate(ev, pol, prior_consecutive=prior)
+            prior = prior + 1 if v.winner_seen else 0
             if sid == "E14" and i != 1:
                 continue
-            lines.extend(explain(sid, stats.evaluate(ev, policy)))
+            lines.extend(explain(sid, v))
     return "\n".join(lines)
 
 
@@ -112,15 +148,21 @@ def explain(label: str, v) -> list[str]:
     if v.primary_metric is not None:
         out.append(f"    primary metric: {v.primary_metric}")
     for r in v.rows:
-        ceil = (f" ceiling={r['ceiling']:.3f} wilson_arm={r['wilson_low_arm']:.4f}"
-                f" wilson_ctrl={r['wilson_low_control']:.4f}"
+        # A proportion row keeps the Wilson wording it has always had; a mean row says `bound_`,
+        # because the number is the end of a mean's interval and calling it Wilson would misname it.
+        word = "wilson" if r.get("family", "proportion") == "proportion" else "bound"
+        ceil = (f" ceiling={r['ceiling']:.3f} {word}_arm={r['bound_arm']:.4f}"
+                f" {word}_ctrl={r['bound_control']:.4f}"
                 + ("  BREACH" if r.get("breach_arm") else "")) if r["ceiling"] is not None else ""
         inf = (f"lift={r['lift']:+.3f} ci=[{r['ci_low']:+.3f},{r['ci_high']:+.3f}] "
                f"chance={r['chance_to_win']:.3f} win_n={r['win_n']:.3f}"
                if r.get("win_n") is not None else "inference not computed yet")
+        # Say so when the numbers are ours rather than Flagsmith's: this view is what a person reads
+        # to approve a threshold, and the provenance of a number is part of what they are approving.
+        src = "" if r.get("inference_source", "flagsmith") == "flagsmith" else "  [computed by guardian]"
         out.append(f"    metric {r['metric']} {r['metric_name']} [{r['direction']}, {r['role']}] "
                    f"{r['arm']}: n={r['n_control']}/{r['n_arm']} "
-                   f"{r['rate_control']:.4f} -> {r['rate_arm']:.4f} {inf}{ceil}")
+                   f"{r['rate_control']:.4f} -> {r['rate_arm']:.4f} {inf}{ceil}{src}")
     for rs in v.reasons:
         out.append(f"    - {rs['code']}: {rs['text']}")
     return out

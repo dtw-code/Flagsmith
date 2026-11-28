@@ -1,4 +1,13 @@
-"""Deterministic generator for the dummy experiments E1..E14 (slice section 6).
+"""Deterministic generator for the dummy experiments (slice section 6).
+
+Two sets, deliberately named apart:
+  E1..E14   the DEMO WORLD. `guardian.sources.fixture` globs `E*.json` and serves each one as a live
+            experiment, so this set is what the monitor, the soak and scenarios S1..S14 run over.
+            Adding to it changes those stories, so it is fixed.
+  M15..M19  the MEAN FAMILY's ladder scenarios. Evaluated by `verdicts` and the fixture tests, and
+            NOT part of the demo world - every one of them needs a `policy_overrides` the approved
+            policy.yaml does not grant, so as live experiments they would only ever read
+            DATA_UNTRUSTED and clutter the demo for nothing (D-N-05).
 
 Output shapes mirror the real B0 payloads in fixtures/real (same key sets; a contract test checks this).
 
@@ -23,6 +32,11 @@ ENV_ID, ENV_KEY = 119158, "fs_test_FAKE_0000"   # Development (public client key
 AS_OF = "2026-11-25T12:00:00.000000Z"
 Z95 = 1.96
 SCHEMA_Z = 1.96
+# The MEAN path uses the exact two-sided 95% quantile, because that is the one Flagsmith was measured
+# to use on live experiment 1542 (D-N-07/08) and these fixtures imitate Flagsmith. The occurrence path
+# keeps 1.96: no real occurrence payload has been solved for its z, and E3's intervals are tuned to
+# clear zero under 1.96, so changing it there would move fixtures for a fact we do not have.
+Z95_MEAN = 1.959963985
 
 # metric name -> (id, expected_direction)
 METRICS = {
@@ -30,6 +44,8 @@ METRICS = {
     "payment_failure": (9104, "decrease"), "ticket_rate": (9105, "decrease"), "checkout_error": (9106, "decrease"),
     "login_failure": (9107, "decrease"), "refund_rate": (9108, "not_increase"), "revenue_signal": (9109, "increase"),
     "weird_metric": (9110, "sideways"), "profile_metric": (9111, "increase"), "nav_metric": (9112, "increase"),
+    # mean family (aggregation `mean`/`sum`/`count`): a per-identity quantity, not a rate
+    "latency_ms": (9113, "decrease"), "revenue_per_user": (9114, "increase"), "retries": (9115, "not_increase"),
 }
 
 
@@ -51,6 +67,65 @@ def derive(control: tuple[int, int], arm: tuple[int, int], sign: int) -> dict:
 def check_consistency(control, arm, inf):
     (nc, sc), (na, sa) = control, arm
     assert abs(inf["lift"] - ((sa / na) / (sc / nc) - 1)) < 1e-12, "lift contradicts counts"
+
+
+# ---------------------------------------------------------------- mean family
+def moments(n: int, mean: float, sd: float) -> tuple[float, float]:
+    """(sum, sum_squares) for n identities with this mean and sample standard deviation.
+
+    Inverts s^2 = (sum(x^2) - (sum x)^2 / n) / (n - 1), which is what `guardian.aggregates` reads
+    back. Generating from mean and sd rather than from raw moments keeps the fixtures legible: a
+    latency metric is written as "250 ms, sd 60", not as a pair of seven-digit sums.
+    """
+    total = n * mean
+    return total, sd * sd * (n - 1) + n * mean * mean
+
+
+def derive_mean(control: tuple[int, float, float], arm: tuple[int, float, float], sign: int) -> dict:
+    """The inference a mean metric would carry, in the same log-ratio form as the occurrence one.
+
+    Deliberately the same arithmetic as `guardian.aggregates.inference`: a fixture whose expected
+    verdict came from a different formula than the engine's would test nothing. The engine is the
+    thing under test, so these two must agree by construction and a unit test pins them together.
+    """
+    (nc, mc, sdc), (na, ma, sda) = control, arm
+    se_c, se_a = sdc / math.sqrt(nc), sda / math.sqrt(na)
+    r = ma / mc
+    lift = r - 1
+    se_lift = r * math.sqrt((se_c / mc) ** 2 + (se_a / ma) ** 2)
+    p_higher = phi(lift / se_lift)
+    return {"lift": lift, "ci_low": lift - Z95_MEAN * se_lift, "ci_high": lift + Z95_MEAN * se_lift,
+            "chance_to_win": p_higher if sign > 0 else 1 - p_higher}
+
+
+def metric_block_mean(mid: int, control: tuple[int, float, float], arms: dict[str, tuple[int, float, float]], *,
+                      sign: int = 1, override: dict | None = None, no_inference: bool = False) -> tuple[dict, dict]:
+    """A mean-family metric block. Arms are (n, mean, sd) - `sum_squares` carries the spread.
+
+    `no_inference=True` leaves the `inference` block empty, which is the case the engine may compute
+    for itself: whether Flagsmith populates inference for a mean metric is UNVERIFIED, so both the
+    "it does" and "it does not" worlds need a fixture.
+    """
+    variants, inference = {}, {}
+    for name, spec in [("control", control), *arms.items()]:
+        n, mean, sd = spec
+        total, sq = moments(n, mean, sd)
+        variants[name] = {"n": n, "sum": float(total), "sum_squares": float(sq)}
+        back = (sq - total * total / n) / (n - 1)
+        assert abs(math.sqrt(max(back, 0.0)) - sd) < 1e-9, "moments contradict the requested sd"
+        assert abs(total / n - mean) < 1e-12, "moments contradict the requested mean"
+    for name, spec in arms.items():
+        if no_inference:
+            continue
+        inf = derive_mean(control, spec, sign)
+        if override and name in override:
+            inf = {**inf, **override[name]}
+        inference[name] = inf
+    pts = {a: v["n"] for a, v in variants.items()}
+    return {"variants": variants, "inference": inference, "metric_id": mid,
+            "conversions_timeseries": {"points": [{"bucket": "2026-11-25T12:00:00+00:00",
+                                                    "converted_identities": {a: int(v["sum"]) for a, v in variants.items()}}],
+                                       "granularity": "hour"}}, pts
 
 
 def metric_block(mid: int, control: tuple[int, int], arms: dict[str, tuple[int, int]], *, sign: int = 1,
@@ -123,9 +198,17 @@ def step(blocks_pts, *, srm_p=None, excluded=0, as_of=AS_OF, expected=None, note
             "expected": expected or {}, "note": note}
 
 
-def scenario(sid, exp, steps, desc):
-    return {"scenario": sid, "description": desc, "environment_id": ENV_ID, "environment_api_key": ENV_KEY,
-            "get_experiment": exp, "steps": steps}
+def scenario(sid, exp, steps, desc, policy_overrides: dict | None = None):
+    """`policy_overrides` is applied to policy.yaml by `verdicts.fixture_policy` before evaluating.
+
+    It is how a scenario says which policy it needs to mean anything - the mean-family ones need
+    `supported_aggregations` widened, which the repo's approved policy deliberately does not do.
+    """
+    doc = {"scenario": sid, "description": desc, "environment_id": ENV_ID, "environment_api_key": ENV_KEY,
+           "get_experiment": exp, "steps": steps}
+    if policy_overrides:
+        doc["policy_overrides"] = policy_overrides
+    return doc
 
 
 def build() -> dict[str, dict]:
@@ -198,15 +281,61 @@ def build() -> dict[str, dict]:
              expected={"verdict": "WINNER"}, note="cycle 2"),
         step([metric_block(m["purchase"][0], (10400, 437), {"buy_now": (10350, 455)})], srm_p=0.6, as_of=t[2],
              expected={"verdict": "INCONCLUSIVE"}, note="cycle 3 effect fades"),
-    ], "timeline for confirmation and supersession")
+    ], "timeline for confirmation and supersession", {"confirmation_cycles": 2})
+
+    # ---------------------------------------------------------------- mean family (E15..E19)
+    # Every one of these needs `supported_aggregations` widened: the repo's policy.yaml ships with
+    # occurrence alone, so these scenarios are also the proof that the default changes nothing.
+    MEAN_ON = {"supported_aggregations": ["occurrence", "mean"]}
+
+    # E15 a mean metric with a Flagsmith inference: higher is better, variant wins
+    e = experiment_obj(9015, "", "pricing_panel", ["revenue_per_user"], ["tiered"], aggregation="mean")
+    S["M15"] = scenario("M15", e, [step([metric_block_mean(m["revenue_per_user"][0], (4000, 12.50, 8.0),
+                                                           {"tiered": (4000, 13.40, 8.0)})],
+                         srm_p=0.55, expected={"verdict": "WINNER", "candidates": ["tiered"]})],
+                        "mean family, higher-better winner", MEAN_ON)
+
+    # E16 a mean metric with an ABSOLUTE ceiling: the variant's latency breaches 250 ms. Control's
+    # does not, so this is SEVERE_HARM and not SYSTEMIC_FAILURE - the distinction the ceiling exists for.
+    e = experiment_obj(9016, "", "checkout_latency", ["latency_ms"], ["async_path"], aggregation="mean")
+    S["M16"] = scenario("M16", e, [step([metric_block_mean(m["latency_ms"][0], (4000, 180.0, 40.0),
+                                                           {"async_path": (4000, 300.0, 70.0)}, sign=-1)],
+                         srm_p=0.6, expected={"verdict": "SEVERE_HARM", "priority": "HIGH", "alert": True,
+                                              "safe_state": "control", "codes": ["severe_harm"]})],
+                        "mean family, absolute ceiling breached by the variant", MEAN_ON)
+
+    # E17 Flagsmith sent NO inference for a mean metric and the engine is allowed to compute one.
+    # Same numbers as E15, so the computed verdict has to match the reported one.
+    e = experiment_obj(9017, "", "pricing_panel_own", ["revenue_per_user"], ["tiered"], aggregation="mean")
+    S["M17"] = scenario("M17", e, [step([metric_block_mean(m["revenue_per_user"][0], (4000, 12.50, 8.0),
+                                                           {"tiered": (4000, 13.40, 8.0)}, no_inference=True)],
+                         srm_p=0.55, expected={"verdict": "WINNER", "candidates": ["tiered"],
+                                               "codes": ["inference_computed"]})],
+                        "mean family, inference computed by the engine", {**MEAN_ON, "allow_computed_inference": True})
+
+    # E18 the same payload with computing left off: no verdict, and the reason names the policy key.
+    e = experiment_obj(9018, "", "pricing_panel_off", ["revenue_per_user"], ["tiered"], aggregation="mean")
+    S["M18"] = scenario("M18", e, [step([metric_block_mean(m["revenue_per_user"][0], (4000, 12.50, 8.0),
+                                                           {"tiered": (4000, 13.40, 8.0)}, no_inference=True)],
+                         srm_p=0.55, expected={"verdict": "DATA_UNTRUSTED",
+                                               "codes": ["computed_inference_disabled", "missing_inference"]})],
+                        "mean family, computing refused by policy", MEAN_ON)
+
+    # E19 the mean family's own volume floor. The conversion floor would pass this trivially.
+    e = experiment_obj(9019, "", "retry_budget", ["retries"], ["backoff"], aggregation="mean")
+    S["M19"] = scenario("M19", e, [step([metric_block_mean(m["retries"][0], (100, 2.0, 1.0),
+                                                           {"backoff": (100, 1.8, 1.0)}, sign=-1)],
+                         srm_p=0.5, expected={"verdict": "COLLECTING_DATA", "codes": ["collecting_sum"]})],
+                        "mean family, below the summed-value floor", {**MEAN_ON, "min_sum_mean": 1000})
     for k, v in S.items():
         v["get_experiment"]["name"] = f"{v['get_experiment']['feature']['name']}_exp"
     return S
 
 
 def main() -> None:
-    for old in OUT.glob("E*.json"):
-        old.unlink()
+    for pattern in ("E*.json", "M*.json"):
+        for old in OUT.glob(pattern):
+            old.unlink()
     for key, doc in build().items():
         (OUT / f"{key}.json").write_text(json.dumps(doc, indent=1, sort_keys=False) + "\n", encoding="utf-8")
     print("wrote", len(build()), "scenario files to", OUT)

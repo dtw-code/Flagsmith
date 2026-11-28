@@ -67,3 +67,55 @@ def test_hash_is_stable_and_sensitive():
     assert a.policy_hash() == b.policy_hash()
     d = base(); d["winner_min_win_probability"] = 0.975
     assert pol.from_dict(d).policy_hash() != a.policy_hash()
+
+
+# ---------------------------------------------------------------- mean family (K)
+def test_the_default_policy_judges_occurrence_only():
+    """The feature ships dark: loading the repo's policy must not widen what is judged."""
+    assert pol.load(ROOT / "policy.yaml").supported_aggregations == ("occurrence",)
+    assert pol.load(ROOT / "policy.yaml").allow_computed_inference is False
+
+
+def test_supported_aggregations_accepts_the_four_flagsmith_declares():
+    d = base(); d["supported_aggregations"] = list(pol.AGGREGATIONS)
+    assert pol.from_dict(d).supported_aggregations == pol.AGGREGATIONS
+
+
+@pytest.mark.parametrize("val", [["median"], ["occurrence", "p95"], "mean", [1], []])
+def test_supported_aggregations_refuses_anything_else(val):
+    """An aggregation we have never seen a payload for cannot be approved by typing its name."""
+    d = base(); d["supported_aggregations"] = val
+    with pytest.raises(pol.PolicyError):
+        pol.from_dict(d)
+
+
+def test_an_absolute_ceiling_may_exceed_one():
+    d = base(); d["metrics"]["9104"].update(abs_ceiling=250, ceiling_unit="absolute")
+    assert pol.from_dict(d).metric("9104").abs_ceiling == 250
+
+
+def test_a_rate_ceiling_still_has_to_be_a_rate():
+    """The (0,1) check is what catches `60` typed for `0.60`, so `absolute` must be deliberate."""
+    d = base(); d["metrics"]["9104"]["abs_ceiling"] = 250
+    with pytest.raises(pol.PolicyError, match="ceiling_unit: rate"):
+        pol.from_dict(d)
+
+
+@pytest.mark.parametrize("key,val", [
+    ("ceiling_unit", "millis"), ("abs_ceiling", 0),
+])
+def test_bad_absolute_ceiling_refused(key, val):
+    d = base(); d["metrics"]["9104"].update(ceiling_unit="absolute", abs_ceiling=250)
+    d["metrics"]["9104"][key] = val
+    with pytest.raises(pol.PolicyError):
+        pol.from_dict(d)
+
+
+@pytest.mark.parametrize("key,val", [
+    ("min_sum_mean", -1), ("mean_z", -0.1), ("zero_baseline_tolerance", -1e-9),
+    ("allow_computed_inference", "yes"), ("min_sum_mean", "lots"),
+])
+def test_bad_mean_family_values_refused(key, val):
+    d = base(); d[key] = val
+    with pytest.raises(pol.PolicyError):
+        pol.from_dict(d)
