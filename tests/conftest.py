@@ -64,7 +64,7 @@ MARKS = {
         "test_scenarios.py",
         "test_live_read.py",
         "test_live_monitor.py", "test_live_proposal.py", "test_live_apply.py",
-        "test_s3_semantics.py", "test_mean_live.py",
+        "test_s3_semantics.py", "test_mean_live.py", "test_lab_verdicts.py",
         "test_web_gate.py", "test_runner_web.py", "test_runner_notify.py",
     },
     "slow": {

@@ -1,0 +1,72 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"id\":1724,\"feature\":{\"id\":308281,\"name\":\"pricing_layout\",\"type\":\"MULTIVARIATE\",\"initial_value\":\"monthly_first\",\"multivariate_options\":[{\"id\":38694,\"uuid\":\"44e67899-48c4-4527-a387-69e23a731045\",\"type\":\"unicode\",\"integer_value\":null,\"string_value\":\"annual_first\",\"boolean_value\":null,\"default_percentage_allocation\":0.0,\"key\":\"Variant_1\"}]},\"name\":\"E1 pricing layout\",\"hypothesis\":\"Showing the annual plan first lifts upgrades. Expected verdict: WINNER.\",\"status\":\"running\",\"metrics\":[{\"id\":2175,\"metric\":1767,\"metric_name\":\"subscription_started\",\"aggregation\":\"occurrence\",\"direction\":\"up\",\"expected_direction\":\"increase\",\"created_at\":\"2026-11-28T15:59:14.239110Z\"}],\"experiment_rollout\":{\"enabled\":true,\"rollout_percentage\":100.0,\"feature_state_value\":{\"type\":\"string\",\"value\":\"monthly_first\"},\"multivariate_feature_state_values\":[{\"multivariate_feature_option\":38694,\"percentage_allocation\":50.0}],\"audience\":{\"match\":\"any\",\"segments\":[]}},\"created_at\":\"2026-11-28T15:59:14.236560Z\",\"updated_at\":\"2026-11-28T16:01:40.361920Z\",\"started_at\":\"2026-11-28T16:01:40.357969Z\",\"ended_at\":null,\"rollout_decision\":null,\"rollout_variant\":null}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "id": 1724,
+    "feature": {
+      "id": 308281,
+      "name": "pricing_layout",
+      "type": "MULTIVARIATE",
+      "initial_value": "monthly_first",
+      "multivariate_options": [
+        {
+          "id": 38694,
+          "uuid": "44e67899-48c4-4527-a387-69e23a731045",
+          "type": "unicode",
+          "integer_value": null,
+          "string_value": "annual_first",
+          "boolean_value": null,
+          "default_percentage_allocation": 0.0,
+          "key": "Variant_1"
+        }
+      ]
+    },
+    "name": "E1 pricing layout",
+    "hypothesis": "Showing the annual plan first lifts upgrades. Expected verdict: WINNER.",
+    "status": "running",
+    "metrics": [
+      {
+        "id": 2175,
+        "metric": 1767,
+        "metric_name": "subscription_started",
+        "aggregation": "occurrence",
+        "direction": "up",
+        "expected_direction": "increase",
+        "created_at": "2026-11-28T15:59:14.239110Z"
+      }
+    ],
+    "experiment_rollout": {
+      "enabled": true,
+      "rollout_percentage": 100.0,
+      "feature_state_value": {
+        "type": "string",
+        "value": "monthly_first"
+      },
+      "multivariate_feature_state_values": [
+        {
+          "multivariate_feature_option": 38694,
+          "percentage_allocation": 50.0
+        }
+      ],
+      "audience": {
+        "match": "any",
+        "segments": []
+      }
+    },
+    "created_at": "2026-11-28T15:59:14.236560Z",
+    "updated_at": "2026-11-28T16:01:40.361920Z",
+    "started_at": "2026-11-28T16:01:40.357969Z",
+    "ended_at": null,
+    "rollout_decision": null,
+    "rollout_variant": null
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

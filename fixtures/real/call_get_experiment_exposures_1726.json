@@ -1,0 +1,36 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"exposures\":{\"as_of\":\"2026-11-28T16:11:32.410365Z\",\"last_error_at\":null,\"refresh_requested_at\":\"2026-11-28T16:11:32.364683Z\",\"payload\":{\"timeseries\":{\"points\":[{\"bucket\":\"2026-11-28T16:00:00+00:00\",\"new_identities\":{\"control\":1303,\"Variant_1\":1282}}],\"granularity\":\"hour\"},\"excluded_identities\":0},\"is_final\":false}}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "exposures": {
+      "as_of": "2026-11-28T16:11:32.410365Z",
+      "last_error_at": null,
+      "refresh_requested_at": "2026-11-28T16:11:32.364683Z",
+      "payload": {
+        "timeseries": {
+          "points": [
+            {
+              "bucket": "2026-11-28T16:00:00+00:00",
+              "new_identities": {
+                "control": 1303,
+                "Variant_1": 1282
+              }
+            }
+          ],
+          "granularity": "hour"
+        },
+        "excluded_identities": 0
+      },
+      "is_final": false
+    }
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

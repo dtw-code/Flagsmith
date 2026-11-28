@@ -108,6 +108,23 @@ metrics:
   # arms at 1186 and 1737, so any ceiling guessed now would decide the verdict by itself - and a
   # control-side breach is SYSTEMIC_FAILURE, which would mask the real harm on Variant_2.
   "1613": { kind: standard,     criticality: standard }                      # lesson_load_ms (decrease, MEAN)
+  # ---- LearnLoop experiment lab, project 56888 / Development 121707 (2026-11-28) ----------------
+  # Five experiments, one per rung of the ladder, so each verdict can be watched end to end in a real
+  # app. The code that reads these flags is `Flagsmith_dummy_app/experiment_lab`; EXPERIMENTS.md there
+  # says what each arm changes on screen.
+  "1767": { kind: standard,     criticality: standard }                      # subscription_started (increase) - E1 WINNER
+  "1768": { kind: standard,     criticality: standard }                      # quiz_passed (increase) - E2 HARMFUL_VARIANT
+  # The only ceiling in the lab, and the only critical metric besides 381. 0.05 is a realistic support
+  # rate, and BOTH arms of E3 sit near 0.21, so CONTROL's Wilson lower bound breaches it: the verdict is
+  # SYSTEMIC_FAILURE ("a rollback would not help") and it routes to notify_only, not to a rollback
+  # proposal. That is the trap D-I5-02 describes, here on purpose rather than by accident.
+  "1769": { kind: failure_rate, criticality: critical, abs_ceiling: 0.05 }   # support_ticket_opened (decrease) - E3 SYSTEMIC_FAILURE
+  # The lab's MEAN metric (ms per lesson load, not a rate). `standard`: a ceiling would need
+  # `ceiling_unit: absolute` in milliseconds, and a control-side breach would mask the real harm on the
+  # variant - which is the whole point of E4. Control ~1500 ms, variant ~2400 ms.
+  "1770": { kind: standard,     criticality: standard }                      # lesson_load_ms (decrease, MEAN) - E4 SEVERE_HARM
+  "1771": { kind: standard,     criticality: standard }                      # daily_return (increase) - E5
+  "1772": { kind: standard,     criticality: standard }                      # streak_continued (increase) - E5
   # ---- dummy fixture metrics: the scenario suite depends on these, do not remove ----
   "9104": { kind: failure_rate, criticality: critical, abs_ceiling: 0.02 }   # payment_failure
   "9106": { kind: failure_rate, criticality: critical, abs_ceiling: 0.05 }   # checkout_error
@@ -128,7 +145,20 @@ metrics:
 # `no_primary_metric` and can never reach WINNER. Live entries confirmed at I5 from each
 # experiment's own declared metric; they still take precedence over inference.
 primary_metric_map:
-  # ---- live ----
+  # ---- LearnLoop experiment lab (project 56888 / Development 121707) ----
+  # Each of these has ONE goal metric, so an entry is not strictly needed - the ladder would infer it
+  # and say `primary_metric_inferred`. They are written out anyway: the lab exists to be read, and an
+  # inferred primary is a default rather than a decision.
+  "1724": "1767"  # E1 pricing layout   -> subscription_started   (WINNER)
+  "1725": "1768"  # E2 quiz timer       -> quiz_passed            (HARMFUL_VARIANT)
+  "1726": "1769"  # E3 help widget      -> support_ticket_opened  (SYSTEMIC_FAILURE)
+  "1727": "1770"  # E4 lesson loading   -> lesson_load_ms, MEAN   (SEVERE_HARM)
+  # E5 streak reminder (1728) is DELIBERATELY ABSENT. It declares two goal metrics, daily_return and
+  # streak_continued, and with more than one the ladder refuses to choose: it reports
+  # `no_primary_metric` and can never reach WINNER, so the experiment stays INCONCLUSIVE however its
+  # numbers move. Adding an entry here is what would turn it into a winner candidate - which is the
+  # demonstration. Do not "fix" it; `tests/unit/test_policy_live.py` asserts it stays missing.
+  # ---- live (previous project 55611; kept so the recorded-payload tests still pin the thresholds) ----
   "1542": "1613"  # lesson loading                 -> lesson_load_ms  (mean family)
   "661": "381"    # Guardian Payment Failure Test  -> Payment Failure Rate
   "657": "643"    # Parity Check A/A Test          -> parity_payment_success

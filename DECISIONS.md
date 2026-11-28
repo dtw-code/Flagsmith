@@ -1418,3 +1418,53 @@ explicitly occurrence-only policy, and the **approved** values get their own tes
 they cannot come or go unnoticed. `test_mean_live.py` additionally asserts that the committed policy.yaml,
 with no in-memory override, reproduces the verdict the live monitor cycle produced - the configuration in
 the repo is now the configuration that was tested.
+
+`D-LAB-01` **Five experiments, one per rung, rather than five experiments that each look realistic.**
+The guardian's ladder has five reachable outcomes and nothing in the project had ever driven all of them
+from live data: `WINNER` and `SEVERE_HARM` came from recorded payloads of two different experiments in a
+project that no longer exists, and `SYSTEMIC_FAILURE` had only ever been produced by *mutating* a policy
+in a test (`test_a_production_realistic_ceiling_would_mask_the_harm_on_demo_traffic`). The lab assigns one
+flag per verdict and tunes the traffic, not the thresholds, so `policy.yaml` is the shipped file in every
+one of the five. `tests/fixtures/test_lab_verdicts.py` asserts the five verdicts are all different, which
+is the property that would silently rot.
+
+`D-LAB-02` **`support_ticket_opened` carries the only ceiling in the lab, and it is set BELOW control's
+own bound.** That is the opposite of metric 381, whose ceiling has to sit strictly between control and the
+bad variant (`test_the_381_ceiling_sits_in_the_window_that_keeps_the_harm_visible`) or the harm verdict is
+masked. Here the masking IS the demonstration: control at 0.2279 with a Wilson bound of 0.2060 against a
+realistic 0.05 ceiling produces `SYSTEMIC_FAILURE`, `notify_only`, HIGH and an alert — and the variant is
+*slightly better* than control, which changes nothing, because the ceiling check sits above harm and
+winner on the ladder. `D-I5-02` described this trap in prose; the lab makes it observable.
+
+`D-LAB-03` **Experiment 1728 is deliberately absent from `primary_metric_map`, and a test asserts the
+absence.** It declares two goal metrics, and with more than one the ladder refuses to infer a primary
+(the single-metric inference added at `D-L-06` does not apply), so it reports `no_primary_metric` and can
+never reach WINNER whatever its numbers do. The alternative — engineering an A/A experiment — cannot be
+made reliable: under a true null the win probability is uniform, so ~10% of runs land outside
+(0.05, 0.95) however large the sample. Belt and braces: its two lifts are +3.4% and −0.5%, so it would
+read INCONCLUSIVE on the numbers too. `test_the_inconclusive_experiment_has_no_primary_metric_on_purpose`
+exists because the obvious "fix" for a missing map entry is to add one.
+
+`D-LAB-04` **The app's conversion calls were restructured so `keep_patterns` has something to protect.**
+`cleanup.yaml` says every `track_event(` line must survive a cleanup, but the app routed all of them
+through one `once(event, value)` helper — so the guard covered a single line in `flags.py` and none of the
+call sites. `app.py` now has `first_time(event)` for the per-session dedupe and a literal
+`flags.track_event(...)` at each conversion, and `sdk_calls` lists this app's real readers
+(`read_experiment_flag`, `read_flag`, `arm`, `outcome_table`, `serve`) instead of the two names
+`guardian setup` defaults to, which this app never called. A conversion metric outlives the experiment
+that measured it; the config now says so in a way the cleanup validator can enforce.
+
+`D-LAB-05` **One test file per experiment flag, with the arm logic pulled out of `app.py`.**
+`tests/test_app.py` held all 13 flags in one file, so a flag's references spanned ~400 lines and
+`locality_band` would have authorised an edit across the whole file — the opposite of what
+`window_lines: 15` is for. Each flag now occupies one block in `app.py`, one in
+`learnloop/experiments.py`, one in `knobs.py`, one line in `flags.py` and one file in `tests/`. The knob
+tests assert the *margin* each verdict needs (E2's worsening under 25%, E4's over it, E3's control above
+the ceiling), so a later tweak fails a named test instead of quietly moving a verdict.
+
+`D-LAB-06` **A simulator learner costs one identity request, not eleven.** `get_experiment_flag` is
+`get_identity_flags` plus `track_exposure_event`, so `flags.resolve_identity` + `flags.arm_of` send
+Flagsmith exactly what the SDK method sends, with the same four guards, while resolving the identity
+once. 3,000 learners took under two minutes at 16 workers; the per-call path would have been ~33,000
+requests. The two names are separate from `read_experiment_flag` on purpose: the app keeps the simple
+call, and `sdk_calls` still finds both.

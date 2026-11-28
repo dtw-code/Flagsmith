@@ -1,0 +1,108 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"results\":{\"as_of\":\"2026-11-28T16:11:34.181036Z\",\"last_error_at\":null,\"refresh_requested_at\":\"2026-11-28T16:11:34.104695Z\",\"payload\":{\"metrics\":[{\"variants\":{\"control\":{\"n\":1526,\"sum\":454.0,\"sum_squares\":454.0},\"Variant_1\":{\"n\":1534,\"sum\":472.0,\"sum_squares\":472.0}},\"inference\":{\"Variant_1\":{\"lift\":0.0342256862080652,\"ci_low\":-0.07709693233244078,\"ci_high\":0.1455483047485712,\"chance_to_win\":0.7266069184724371}},\"metric_id\":1771,\"conversions_timeseries\":{\"points\":[{\"bucket\":\"2026-11-28T16:00:00+00:00\",\"converted_identities\":{\"control\":454,\"Variant_1\":472}}],\"granularity\":\"hour\"}},{\"variants\":{\"control\":{\"n\":1526,\"sum\":617.0,\"sum_squares\":617.0},\"Variant_1\":{\"n\":1534,\"sum\":617.0,\"sum_squares\":617.0}},\"inference\":{\"Variant_1\":{\"lift\":-0.005215123859191561,\"ci_low\":-0.09099399452968245,\"ci_high\":0.08056374681129931,\"chance_to_win\":0.4525740916207535}},\"metric_id\":1772,\"conversions_timeseries\":{\"points\":[{\"bucket\":\"2026-11-28T16:00:00+00:00\",\"converted_identities\":{\"control\":617,\"Variant_1\":617}}],\"granularity\":\"hour\"}}],\"srm_p_value\":null,\"exposures_timeseries\":{\"points\":[{\"bucket\":\"2026-11-28T16:00:00+00:00\",\"new_identities\":{\"control\":1526,\"Variant_1\":1534}}],\"granularity\":\"hour\"}},\"is_final\":false}}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "results": {
+      "as_of": "2026-11-28T16:11:34.181036Z",
+      "last_error_at": null,
+      "refresh_requested_at": "2026-11-28T16:11:34.104695Z",
+      "payload": {
+        "metrics": [
+          {
+            "variants": {
+              "control": {
+                "n": 1526,
+                "sum": 454.0,
+                "sum_squares": 454.0
+              },
+              "Variant_1": {
+                "n": 1534,
+                "sum": 472.0,
+                "sum_squares": 472.0
+              }
+            },
+            "inference": {
+              "Variant_1": {
+                "lift": 0.0342256862080652,
+                "ci_low": -0.07709693233244078,
+                "ci_high": 0.1455483047485712,
+                "chance_to_win": 0.7266069184724371
+              }
+            },
+            "metric_id": 1771,
+            "conversions_timeseries": {
+              "points": [
+                {
+                  "bucket": "2026-11-28T16:00:00+00:00",
+                  "converted_identities": {
+                    "control": 454,
+                    "Variant_1": 472
+                  }
+                }
+              ],
+              "granularity": "hour"
+            }
+          },
+          {
+            "variants": {
+              "control": {
+                "n": 1526,
+                "sum": 617.0,
+                "sum_squares": 617.0
+              },
+              "Variant_1": {
+                "n": 1534,
+                "sum": 617.0,
+                "sum_squares": 617.0
+              }
+            },
+            "inference": {
+              "Variant_1": {
+                "lift": -0.005215123859191561,
+                "ci_low": -0.09099399452968245,
+                "ci_high": 0.08056374681129931,
+                "chance_to_win": 0.4525740916207535
+              }
+            },
+            "metric_id": 1772,
+            "conversions_timeseries": {
+              "points": [
+                {
+                  "bucket": "2026-11-28T16:00:00+00:00",
+                  "converted_identities": {
+                    "control": 617,
+                    "Variant_1": 617
+                  }
+                }
+              ],
+              "granularity": "hour"
+            }
+          }
+        ],
+        "srm_p_value": null,
+        "exposures_timeseries": {
+          "points": [
+            {
+              "bucket": "2026-11-28T16:00:00+00:00",
+              "new_identities": {
+                "control": 1526,
+                "Variant_1": 1534
+              }
+            }
+          ],
+          "granularity": "hour"
+        }
+      },
+      "is_final": false
+    }
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

@@ -4,7 +4,25 @@
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **N built, verified live, and `mean` APPROVED in policy.yaml** · 2026-11-28
+Last updated: **LAB1 — five live experiments, one per verdict, all five reached** · 2026-11-28
+
+**LAB1 (the experiment lab) — built and verified live, uncommitted.** Project 56888 / Development was empty;
+it now runs **five experiments, one for each rung of the ladder**, driven by the real app at
+`Flagsmith_dummy_app/experiment_lab`. On the first read after ~3,060 simulated learners,
+`guardian verdicts --live` returned **WINNER (1724), HARMFUL_VARIANT (1725), SYSTEMIC_FAILURE (1726),
+SEVERE_HARM (1727) and INCONCLUSIVE (1728)** — no second traffic run, no threshold moved; only the traffic
+is calibrated, `policy.yaml` is the shipped file. 1727's primary metric is **mean**-family
+(`lesson_load_ms`, 1501 → 2384 ms), so the mean path now has a second live confirmation independent of 1542.
+New: `spikes/seed_lab.py` (idempotent provisioner), `spikes/record_lab.py`, `fixtures/real/call_get_*_172[4-8].json`,
+`tests/fixtures/test_lab_verdicts.py` (20 tests), six new tests in `tests/unit/test_policy_live.py`,
+policy entries for metrics 1767–1772. **The app was rewritten around the five** (new `learnloop/experiments.py`,
+retuned `knobs.py`, threaded `sim.py`, one test file per flag, `cleanup.yaml` pointed at its real call names,
+`EXPERIMENTS.md` as the observation guide). Report: `checkpoints/LAB1.md`, rulings `D-LAB-01..06`.
+Three API facts that cost time: `create_feature` silently drops `multivariate_options[].key` and a null key
+means **no exposure is ever sent**; MCP `create_metric` does not declare `definition` (use the Management API
+route `experiment-metrics/`); `create_experiment` attaches inline metrics but echoes `metrics: []`.
+Open: no proposal was created or approved from any of the five, so nothing has been written to a flag; the
+six plain flags exist only as app defaults, not in project 56888.
 
 **N (mean/aggregate metrics) — built, uncommitted:** the calculation engine judged `occurrence` only; it now
 has a second metric family (`count`/`sum`/`mean`) sharing the same ladder. New `guardian/aggregates.py`

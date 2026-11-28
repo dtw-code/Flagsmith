@@ -1,0 +1,62 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"results\":{\"as_of\":\"2026-11-28T16:11:32.870972Z\",\"last_error_at\":null,\"refresh_requested_at\":\"2026-11-28T16:11:32.814523Z\",\"payload\":{\"metrics\":[{\"variants\":{\"control\":{\"n\":1376,\"sum\":2066046.0,\"sum_squares\":3302045462.0},\"Variant_1\":{\"n\":1381,\"sum\":3292274.0,\"sum_squares\":8349361976.0}},\"inference\":{\"Variant_1\":{\"lift\":0.5877449527343263,\"ci_low\":0.5577202815279204,\"ci_high\":0.6177696239407321,\"chance_to_win\":0.0}},\"metric_id\":1770,\"conversions_timeseries\":null}],\"srm_p_value\":null,\"exposures_timeseries\":{\"points\":[{\"bucket\":\"2026-11-28T16:00:00+00:00\",\"new_identities\":{\"control\":1376,\"Variant_1\":1381}}],\"granularity\":\"hour\"}},\"is_final\":false}}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "results": {
+      "as_of": "2026-11-28T16:11:32.870972Z",
+      "last_error_at": null,
+      "refresh_requested_at": "2026-11-28T16:11:32.814523Z",
+      "payload": {
+        "metrics": [
+          {
+            "variants": {
+              "control": {
+                "n": 1376,
+                "sum": 2066046.0,
+                "sum_squares": 3302045462.0
+              },
+              "Variant_1": {
+                "n": 1381,
+                "sum": 3292274.0,
+                "sum_squares": 8349361976.0
+              }
+            },
+            "inference": {
+              "Variant_1": {
+                "lift": 0.5877449527343263,
+                "ci_low": 0.5577202815279204,
+                "ci_high": 0.6177696239407321,
+                "chance_to_win": 0.0
+              }
+            },
+            "metric_id": 1770,
+            "conversions_timeseries": null
+          }
+        ],
+        "srm_p_value": null,
+        "exposures_timeseries": {
+          "points": [
+            {
+              "bucket": "2026-11-28T16:00:00+00:00",
+              "new_identities": {
+                "control": 1376,
+                "Variant_1": 1381
+              }
+            }
+          ],
+          "granularity": "hour"
+        }
+      },
+      "is_final": false
+    }
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

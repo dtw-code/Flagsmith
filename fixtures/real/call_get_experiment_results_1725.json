@@ -1,0 +1,73 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"results\":{\"as_of\":\"2026-11-28T16:11:31.054228Z\",\"last_error_at\":null,\"refresh_requested_at\":\"2026-11-28T16:11:30.915746Z\",\"payload\":{\"metrics\":[{\"variants\":{\"control\":{\"n\":1315,\"sum\":661.0,\"sum_squares\":661.0},\"Variant_1\":{\"n\":1313,\"sum\":567.0,\"sum_squares\":567.0}},\"inference\":{\"Variant_1\":{\"lift\":-0.14090216190244653,\"ci_low\":-0.21145709736128004,\"ci_high\":-0.07034722644361303,\"chance_to_win\":0.00004536011627637171}},\"metric_id\":1768,\"conversions_timeseries\":{\"points\":[{\"bucket\":\"2026-11-28T16:00:00+00:00\",\"converted_identities\":{\"control\":661,\"Variant_1\":567}}],\"granularity\":\"hour\"}}],\"srm_p_value\":null,\"exposures_timeseries\":{\"points\":[{\"bucket\":\"2026-11-28T16:00:00+00:00\",\"new_identities\":{\"control\":1315,\"Variant_1\":1313}}],\"granularity\":\"hour\"}},\"is_final\":false}}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "results": {
+      "as_of": "2026-11-28T16:11:31.054228Z",
+      "last_error_at": null,
+      "refresh_requested_at": "2026-11-28T16:11:30.915746Z",
+      "payload": {
+        "metrics": [
+          {
+            "variants": {
+              "control": {
+                "n": 1315,
+                "sum": 661.0,
+                "sum_squares": 661.0
+              },
+              "Variant_1": {
+                "n": 1313,
+                "sum": 567.0,
+                "sum_squares": 567.0
+              }
+            },
+            "inference": {
+              "Variant_1": {
+                "lift": -0.14090216190244653,
+                "ci_low": -0.21145709736128004,
+                "ci_high": -0.07034722644361303,
+                "chance_to_win": 4.536011627637171e-05
+              }
+            },
+            "metric_id": 1768,
+            "conversions_timeseries": {
+              "points": [
+                {
+                  "bucket": "2026-11-28T16:00:00+00:00",
+                  "converted_identities": {
+                    "control": 661,
+                    "Variant_1": 567
+                  }
+                }
+              ],
+              "granularity": "hour"
+            }
+          }
+        ],
+        "srm_p_value": null,
+        "exposures_timeseries": {
+          "points": [
+            {
+              "bucket": "2026-11-28T16:00:00+00:00",
+              "new_identities": {
+                "control": 1315,
+                "Variant_1": 1313
+              }
+            }
+          ],
+          "granularity": "hour"
+        }
+      },
+      "is_final": false
+    }
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

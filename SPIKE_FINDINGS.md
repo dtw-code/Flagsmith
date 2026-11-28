@@ -380,3 +380,40 @@ log-ratio delta method on the two means: `r = mean_arm/mean_control`,
 send - it posts `{event, timestamp, identifier, feature_name}` only. So the simulator cannot generate data
 for a mean metric as it stands; 1542's data did not come from it. `SDKExperimentationEvent` does declare an
 optional `value`, so this is an addition to `sim`, not a limitation of the API.
+
+
+## Creating a flag, a metric and an experiment through the API (SETTLED live, 2026-11-28, project 56888)
+
+The whole lab in `checkpoints/LAB1.md` was created by `spikes/seed_lab.py`. Three things do not work
+the way the tool list suggests, and each one fails in a way that looks like something else.
+
+**1. `create_feature` accepts `multivariate_options[].key` and stores `null`.** B1 recorded this and it
+is still true. It is not cosmetic: the SDK sends an exposure only when `flag.variant` is set
+(`get_experiment_flag` checks it explicitly), so a null key means **Flagsmith receives no exposures at
+all** and the experiment looks like a traffic problem rather than a configuration one.
+`update_feature_multivariate_option` **does** accept `key` — full body, `project_pk` + `feature_pk` +
+`id__path` + `feature`, pattern `^[-a-zA-Z0-9_]+$`. Set it in a second pass straight after creating the
+feature, before starting the experiment. Results arms are then keyed `control`, `Variant_1`, ….
+
+**2. MCP `create_metric` does not declare `definition`,** so the server strips it and the API answers
+`400 {'definition': ['This field is required.']}`. There is no way to pass it through that tool. Use
+`POST /api/v1/environments/{environment_api_key}/experiment-metrics/` with the full body:
+`{name, description, aggregation, direction, definition: {event: "<event>", version: 1}}`.
+`aggregation` ∈ `count|sum|mean|occurrence`, `direction` ∈ `up|down|informational`.
+
+**3. `create_experiment` attaches inline `metrics` but does not echo them.** The create response shows
+`"metrics": []` while `get_experiment` shows them attached, and re-posting to
+`.../experiments/{id}/metrics/` answers `400 {"metric":["Metric is already attached to this
+experiment."]}`. Read the experiment back; do not trust the create response. Inline `metrics[].metric`
+is a **string** in `ExperimentMetricInline` and is accepted as one.
+
+`experiment_rollout` on create takes the full object (`enabled`, `rollout_percentage`,
+`feature_state_value {type, value}`, `multivariate_feature_state_values[]`, optional `audience`). For
+one variant, `percentage_allocation: 50` leaves control the other half; `audience` omitted means all
+identities. `POST .../experiments/{id}/start/` then answers `200` with `status: "running"`.
+
+**Events still only arrive through the SDK.** `POST /api/v1/events/` answers
+`404 "This environment does not store events in Flagsmith."` on this project too. A simulator learner
+therefore costs one `get_identity_flags` plus one `track_exposure_event` per experiment — which is
+exactly what `get_experiment_flag` does internally, so resolving the identity once and recording the
+exposures by hand sends Flagsmith identical data at a fraction of the requests (`D-LAB-06`).
