@@ -1,6 +1,8 @@
-# Demo runbook
+# Runbook
 
-Two ways to show this working. **Path A** is the fake world: safe, repeatable, nothing real is
+Step by step, start to finish. The [README](../README.md) is the front door; this is the walkthrough.
+
+Two ways to run it. **Path A** is the fake world: safe, repeatable, nothing real is
 touched, about ten minutes. **Path B** is the live path against real Flagsmith and real GitHub, and
 parts of it cannot be undone.
 
@@ -123,6 +125,10 @@ correct behaviour and not a bug (`D-I5-04`, `D-I8-09`). A 429 is a ~120-second p
 cooldown, not a failure. Evidence goes stale after 30 minutes and the gate re-checks before it
 writes, so refresh immediately before a review.
 
+**`guardian run` does this for you.** It asks for the recompute before every cycle, so this step is
+only for driving the path by hand. Turn it off with `refresh_before_cycle: false` in `policy.yaml`
+and you are back to typing the command (`D-M-06`).
+
 ### B4. The verdict, and the numbers behind it
 ```powershell
 .venv\Scripts\python.exe -m guardian verdicts --live --detail
@@ -152,6 +158,13 @@ recorded edits are committed — a test run's byproducts are put back first (`D-
 
 A3 shows you the exact diff. Approving pushes the branch and opens the pull request, and verifies
 against GitHub that the pull request points at the commit you approved. **It never merges.**
+
+**One pull request per repository at a time.** Several experiments can finish together, and every
+cleanup branches from the same commit, so two of them verified in isolation say nothing about the two
+merged. The first to reach A3 holds the repository; the others wait (the proposals view says which one
+they are waiting for) and, once it lands and you pull, each is **thrown away and rebuilt** on the new
+tip so its diff and its test numbers are about the tree it actually merges into. Expect a second
+A2/A3 pair for a cleanup that waited: that is the rebuild, not a repeat (`D-M-01..04`).
 
 ### B7. You merge, and you deploy
 By hand, on GitHub. Deploy before the next step: an instance still running the old code will read a

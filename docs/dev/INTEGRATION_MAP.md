@@ -120,7 +120,7 @@ Tiers come from the measured suite (§4) and drive **when** a module is imported
 | `spikes/{call,mgmt,shift_v2}.py`, `probe.sh` | — | — | keep | `spikes/` | Needed for the I4 re-spikes |
 | `SPIKE_FINDINGS.md` (80 ln) | — | — | merge | `SPIKE_FINDINGS.md` | B0 + B1; B1 is the only source for the S4 route |
 | `DECISIONS.md` (58 entries) | — | — | merge | `DECISIONS.md` | Renumbered `D-2B-01..58` |
-| `README.md`, `checkpoints/B1..B9.md` | — | — | keep | `docs/phase2b/` | Reference; rewritten in I12 |
+| `README.md`, `checkpoints/B1..B9.md` | — | — | keep | `docs/dev/phase2b/` | Reference; rewritten in I12 |
 | `.guardian/` | — | — | drop | — | Local runtime state |
 
 ## 3. CLI surface at I0 (recorded, as §3 requires)

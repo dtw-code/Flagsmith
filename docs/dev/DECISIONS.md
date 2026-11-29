@@ -1490,3 +1490,139 @@ generate_edits` hard-resets an unclean worktree to `base_sha` on its next run), 
 three already-created worktrees so "Retry cleanup" succeeds without recreating the jobs. No guardian
 code changed: this was entirely a target-repo configuration bug, the kind `cleanup.yaml`'s own header
 comment warns a `test` command is required and judged on.
+
+---
+
+## M — concurrent cleanups and the live `guardian run` chain (2026-11-29)
+
+`D-M-01` **Two cleanups that cross A3 at the same time produced two pull requests that each looked
+verified and were not, so A3 is now a queue per target repository.** `load_job` takes `base_sha =
+git.head_sha(target repo)` and the guardian never moves that HEAD, so every concurrent cleanup
+branches from the SAME commit; each baseline, verification, diff, diff-hash and residual-reference
+list therefore describes the pre-merge tree. "N tests passed" at A3 was evidence about branch + base,
+never about branch + base + the other cleanup, and once the first PR merged the second one's whole
+A3 evidence described a tree that no longer existed. This was not hypothetical: the archived live
+state of 2026-11-29 holds `prop_0c8fe736c875` (quiz_timer) at PR_RAISED and `prop_0da814332652`
+(pricing_layout) at PR_PENDING_APPROVAL with a third job at BASELINED, **all three on base
+`86820e2799`** — one PR open and a second A3 question already waiting on the same commit. New
+`guardian/cleanup_lane.py`: the first cleanup to reach A3 holds its repository's lane (states
+PR_PENDING_APPROVAL and PR_RAISED), and `request_a3` returns `pr_in_flight` for every other cleanup
+on that repository instead of asking. Nothing is auto-approved and nothing is merged by this; the
+lane only decides which cleanup is allowed to ask.
+
+`D-M-02` **The lane is taken when the first cleanup ASKS, not when it pushes.** Gating on PR_RAISED
+alone would let two A3 questions open in the same tick, and a person answering both in a row still
+gets two pull requests on one commit. PR_MERGED does **not** hold the lane: the code is in the base
+branch by then, so the next cleanup can honestly build on it while the flag deletion (A4) runs
+independently.
+
+`D-M-03` **A cleanup whose base has moved is thrown away and rebuilt, never approved.**
+`cleanup_lane.base_moved` compares the job's `base_sha` with the tip of the LOCAL base branch — what
+`load_job` would branch from if it started now, which is the only comparison that terminates;
+comparing against the remote would rebuild onto the same commit for ever on a checkout nobody has
+pulled. `request_a3` and `check_a3` both check it, because the diff hash cannot: neither the worktree
+nor its base pointer changes when main moves, so what a person approved still hashes the same while
+no longer being what gets merged. `rebuild_on_new_base` resets our own worktree to the new tip, clears
+`file_edits`, `verification_runs`, `pull_requests` and the job's artefacts, sets `base_sha` and job
+status `A2_OK`, and the existing graph regenerates the edits, re-runs the repository's own checks and
+asks A3 again with the new numbers. A base that has DIVERGED is left to `unrelated_base`, which
+refuses: rebuilding onto an unrelated line would be worse than either.
+
+`D-M-04` **`commit` can commit again after a rebuild.** The action log is append-only, so A2 step 102
+stays "done" for ever and a rebuilt job would have been offered as a pull request with no commit on
+its branch at all. Same shape as the existing worktree recreate (`D-I9-14`): its own `:again`
+idempotency key, logged and audited, taken only when the step reads SKIPPED **and** the worktree head
+is still `base_sha`.
+
+`D-M-05` **A pull request closed without merging stops holding the lane.** `check_merged` now records
+`pull_requests.status='CLOSED'` and `lane.holder` skips it. The proposal stays PR_RAISED, because
+reopening or redoing it is a person's call — but with the lane in place, leaving it held would have
+blocked every other cleanup on that repository for ever, a wedge the lane itself introduced.
+
+`D-M-06` **`guardian run --live` could not raise its first alert at all, so the runner asks for the
+recompute itself.** Results carry an `as_of` from the last recompute only, so on a real project every
+experiment reads `stale_results`, every verdict is DATA_UNTRUSTED (`D-I5-04`, `D-I8-09`) and the
+monitor cycles for ever over data it will not trust. `guardian refresh` fixed that when a person typed
+it; a service has to do it itself. New `refresh.recompute_port` (environment key resolved from the
+source, allow-list, production refusal, kill switch, audit row and `{}` body all unchanged) is built
+into the live runtime as `Runtime.recompute` and called by `Runner._recompute` before each cycle,
+under the new policy key `refresh_before_cycle` (default **true**; `false` is the way back to the
+hand-typed command). A recompute that fails is logged and the cycle still runs — the staleness gate is
+still there and will say DATA_UNTRUSTED.
+
+`D-M-07` **Preflight now demands the two things the live chain needed and never checked.** The coder's
+key: `build_coder` silently falls back to the SCRIPTED coder when `OPENROUTER_API_KEY` is absent, so a
+live run started green, a person approved A2, and the cleanup then stopped at `generate_edits` with
+`no_coder`. And the target repository: `load_job` answered "is it a git top level of its own, and is
+it clean" only after that same A2 approval. Both are local checks, so both belong at startup with
+everything else.
+
+`D-M-08` **The base a cleanup is judged against is the one ON THE REMOTE, not the one in the
+operator's checkout.** `D-M-03` compared `base_sha` with the local base branch, on the reasoning that
+this is what `load_job` reads and the only comparison that terminates. That was wrong, and it failed
+on the first real pair of experiments: a pull request is merged **on GitHub**, which does not move the
+checkout, so the local branch sits on the commit the cleanup was built on for ever. `experiment_lab`
+on 2026-11-29: local `main` stayed at `75db9d0875` while the remote went to `cdcb7e8121` carrying pull
+request 1's merge; `base_moved` therefore answered None, the quiz_timer cleanup was never rebuilt, and
+[pull request 2](https://github.com/dtw-code/experiment_lab/pull/2) opened against a base it had never
+been verified against and conflicted on `tests/test_flags_client.py` — the file both cleanups edited.
+The lane itself worked: quiz_timer's PR was raised 22 s after lesson_loading reached FLAG_DELETED, and
+`CLEANUP_REBUILT` and `CLEANUP_RECOMMITTED` each fired once, so serialisation and the rebuild machinery
+were sound. Only the question they asked was the wrong one.
+
+`cleanup_lane.remote_tip` now fetches the base branch into `refs/guardian/base-<branch>` — guardian's
+own ref namespace, so no branch of the operator's is touched and they never have to pull — and
+`base_moved` prefers it, falling back to the local branch when there is no remote to ask. It still
+terminates: a rebuild resets onto the commit returned and records it as the new `base_sha`, so the
+next call compares that commit with itself. A remote that is BEHIND a local branch with unpushed
+commits is not a move, because the old base must be an ancestor of the candidate.
+
+`D-M-09` **`unrelated_base` had to learn the same thing, and exactly that much.** A cleanup rebuilt
+onto the remote tip is deliberately AHEAD of the operator's local branch, which judged against the
+local ref alone reads as "built on a commit that is not on main" — so the rebuild that had just made
+the job correct would have wedged it. The fetched remote ref is now accepted as the base too. Being
+ahead of the base is **not** in itself enough: a cleanup branched from someone's working branch is
+ahead of main as well, and that is the case this gate exists to refuse
+(`test_a_cleanup_branched_off_an_unrelated_branch_is_refused` pins it). What makes the rebuilt one
+acceptable is that its commit is ON the remote's base branch. The rule is therefore strictly one
+acceptance wider than before, so nothing that passed this gate before can fail it now.
+
+`D-M-10` **`keep_patterns` protected prose, which made a file impossible to remove.** `cleanup.validate`
+compared the multiset of every line CONTAINING a keep pattern, across the whole file, with no notion of
+code versus comment. `experiment_lab`'s `tests/test_exp_pricing_layout.py` says in its own docstring that
+`cleanup.yaml` protects every `track_event(` line — and that sentence alone made the file undeletable,
+because removing the file removes the line. The file exists only for that experiment, so the pricing_layout
+cleanup had no legal move: three attempts, all `keep_pattern_changed`, then CLEANUP_FAILED. It is a per-file
+lottery — quiz_timer passed because its docstring happens not to mention the pattern. `cleanup.code_only`
+now blanks comments and string literals (same length, same columns, Python only; anything else and anything
+that will not tokenize is returned untouched, so their behaviour is exactly as before) and
+`keep_pattern_lines` matches against that. The guard is unchanged where it matters: a call's name and
+bracket are code, and all six `flags.track_event(` calls in `app.py` are still protected, while the prose
+line in the same file no longer is.
+
+`D-M-11` **A red test suite is feedback, not the end of the cleanup.** `generate_edits` retried three times
+and fed the validator's problems back to the model; `verify` had no loop at all, so a single failing test
+went straight to `fail()`. That is the wrong shape for this job: removing a flag invalidates assumptions in
+shared tests that never name the flag, and the information needed to fix it — the exact test id — was
+already sitting in `after["test"]["failed"]` and was never shown to anyone but the operator. `experiment_lab`'s
+lesson_loading died this way on `tests/test_sim.py::test_a_learner_not_enrolled_produces_no_exposure_and_no_events`,
+which asserts no events when nobody is enrolled and broke because `lesson_load_ms` is a product metric that
+correctly outlives the flag. The test sat at lines 57-60 and the flag's own band in that file was 56-98, so
+the fix was **legal and in reach** — the model simply got one shot. The repository's own checks now run
+inside the existing attempt budget: green ends it, red becomes `feedback` naming the failing tests and the
+worktree is reset for another go. Nothing is loosened — the validator still runs first every time, `cl.compare`
+is still the judge, and the budget is the same three attempts.
+
+Two things that had to hold while doing it. The worktree is **not** reset after the LAST attempt, because the
+alert tells the operator it is kept for them to look at and a reset would wipe the one thing they were pointed
+at (`test_s11_red_tests_offer_no_pr_and_keep_the_worktree` pins it). And the checks do not run twice on the
+normal path: `generate_edits` records the run through the shared `_record_verification` and sets `CHECKED`,
+and `verify` returns early on that status rather than running the suite again. `verify` still fails closed —
+the status is only ever set after `cl.compare` came back empty, and a rebuild (`D-M-03`) clears it along with
+the stored runs.
+
+`D-M-12` **A failing test says whether a cleanup is even allowed to fix it.** A file with no reference to the
+flag is untouchable by rule, so a model told only "this test fails" can spend every remaining attempt trying
+to edit something it may not, and an operator cannot tell a cleanup's bug from their own. `_reach_hints` adds
+one line per failing test, in the model's feedback and in the final failure message, saying whether that file
+mentions the flag at all.

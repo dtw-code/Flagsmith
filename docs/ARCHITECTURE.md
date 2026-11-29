@@ -380,11 +380,11 @@ notifier that cannot work says why on the Runner card rather than failing quietl
 
 | Need | File |
 | --- | --- |
-| Why something is the way it is | `DECISIONS.md` — grep it before re-litigating |
+| Why something is the way it is | `docs/dev/DECISIONS.md` — grep it before re-litigating |
 | What the live Flagsmith calls really return | `SPIKE_FINDINGS.md` |
 | Where each module came from | `INTEGRATION_MAP.md` |
-| Per-milestone reports | `checkpoints/I*.md` |
-| Resume point for a new session | `PROGRESS.md` |
+| Per-milestone reports | `docs/dev/checkpoints/*.md` |
+| Resume point for a new session | `docs/dev/PROGRESS.md` |
 | The service, asks and web UI | `guardian/runner/`, `guardian/web/ui.py`, `guardian/web/auth.py`; rulings `D-J-01..11` |
 | Slack notices | `guardian/notify/`; rulings `D-K-01..09` |
 | How to run or demo it | `docs/RUNBOOK.md` |

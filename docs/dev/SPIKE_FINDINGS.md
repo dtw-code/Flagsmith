@@ -166,7 +166,7 @@ available). It affects only the test instrument, never the decision path.
 ## Which environment key (settled at I2, from the recorded payload and a live run)
 
 `list_project_environments` returns **one** key field per environment: `api_key`, 22 characters,
-no prefix (e.g. `PHdJeihFuN7pb3DwibkJof`). That is the **client-side** environment key, and it is
+no prefix (e.g. `PRODFAKE00000000000000`). That is the **client-side** environment key, and it is
 the value every experiment tool takes as `environment_api_key` (B0 Q1). The payload contains **no**
 server-side key at all; server-side keys are a separate resource and always start with `ser.`.
 

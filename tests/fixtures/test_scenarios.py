@@ -122,19 +122,61 @@ def test_the_chaos_checks_are_not_vacuous(tmp_path):
         assert any(v.startswith("I3") for v in chaos._violations(c, conn, pid, 9001, None, probe))                # stuck half way
 
 
-# ------------------------------------------------------------------------------------ README
-def test_every_command_in_the_readme_exists():
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
+# ---------------------------------------------------------------------------- README and docs
+# The user-facing docs are README.md plus docs/*.md (docs/dev/ is build history and is not checked).
+# Every command they print must exist, every scenario must be described somewhere, and every
+# environment key they name in backticks must be in .env.example.
+DOC_FILES = ["README.md", "docs/RUNBOOK.md", "docs/CONFIGURATION.md", "docs/TESTING.md", "docs/PROMPTS.md",
+             "docs/ARCHITECTURE.md", "docs/TEST_READINESS_PROMPT.md"]
+STATE_WORDS = ("GUARDIAN_MODE", "PENDING_APPROVAL", "APPROVED", "SHIFTING", "APPLIED", "VERIFIED", "CLEANUP_OFFERED",
+               "CLEANUP_RUNNING", "PR_PENDING_APPROVAL", "PR_RAISED", "PR_MERGED", "FLAG_DELETED", "REJECTED",
+               "SUPERSEDED", "PARTIAL", "FAILED", "UNVERIFIED", "SIMULATED", "DATA_UNTRUSTED", "SYSTEMIC_FAILURE",
+               "DELETE", "HIGH", "MIT")
+
+
+def _docs() -> dict[str, str]:
+    out = {}
+    for rel in DOC_FILES:
+        f = ROOT / rel
+        assert f.exists(), f"{rel} is linked from the docs set but does not exist"
+        out[rel] = f.read_text(encoding="utf-8")
+    return out
+
+
+def test_every_command_in_the_docs_exists():
+    docs = _docs()
+    text = "\n".join(docs.values())
     commands = re.findall(r"-m guardian ([a-z\-]+)(?: ([a-z\-]+))?", text)
     assert len(commands) >= 15
     known = set(re.findall(r"(?:^|\| )([a-z\-]+)(?= |\[|$)", cli.USAGE.replace("usage: guardian ", "")))
     for cmd, sub in commands:
-        assert cmd in known, f"README uses `guardian {cmd}` which the CLI does not list"
-    for sid in scenarios.SCENARIOS:
-        assert f"| {sid} |" in text, f"README does not describe {sid}"
+        assert cmd in known, f"the docs use `guardian {cmd}` which the CLI does not list"
+
+
+def test_every_scenario_is_described_in_the_docs():
+    text = "\n".join(_docs().values())
     for sid, (name, _, _) in scenarios.SCENARIOS.items():
-        assert name in text
-    assert "requirements.txt" in text and (ROOT / "requirements.txt").exists()
-    for key in re.findall(r"`([A-Z][A-Z_]{4,})`", text):
-        assert key in (ROOT / ".env.example").read_text() or key in ("GUARDIAN_MODE", "PENDING_APPROVAL", "APPROVED", "SHIFTING", "APPLIED", "VERIFIED", "CLEANUP_OFFERED",
-                                                                    "CLEANUP_RUNNING", "PR_PENDING_APPROVAL", "PR_RAISED", "PR_MERGED", "FLAG_DELETED", "REJECTED", "SUPERSEDED", "PARTIAL", "FAILED", "UNVERIFIED", "SIMULATED"), key
+        assert f"| {sid} |" in text, f"the docs do not describe {sid}"
+        assert name in text, f"the docs do not name scenario {name}"
+
+
+def test_the_readme_starts_a_new_user_off():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "requirements.txt" in readme and (ROOT / "requirements.txt").exists()
+    # The three commands the README promises as the whole live path.
+    for step in ("-m guardian setup", "-m guardian refresh", "-m guardian run --live"):
+        assert step in readme, f"the README no longer shows `{step}`"
+    for linked in ("docs/RUNBOOK.md", "docs/CONFIGURATION.md", "docs/TESTING.md", "LICENSE"):
+        assert linked in readme and (ROOT / linked).exists()
+
+
+# Only the docs that tell a person which keys to set: ARCHITECTURE and the prompts talk about
+# states and node names in the same shape, and are not a key reference.
+KEY_DOCS = ["README.md", "docs/CONFIGURATION.md", "docs/RUNBOOK.md"]
+
+
+def test_every_env_key_named_in_the_docs_is_in_env_example():
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    for rel, text in ((rel, t) for rel, t in _docs().items() if rel in KEY_DOCS):
+        for key in re.findall(r"`([A-Z][A-Z_]{4,})`", text):
+            assert key in example or key in STATE_WORDS, f"{rel} names `{key}`, which .env.example does not"

@@ -1,5 +1,7 @@
 # PROGRESS.md — resume point
 
+*(Build history. Users want the [README](../../README.md) and [docs/RUNBOOK.md](../RUNBOOK.md); the rest of this folder is indexed in [docs/dev/README.md](README.md).)*
+
 **Read this file first, and only this file, when starting a milestone.** It exists so no session
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
@@ -50,6 +52,33 @@ intact, and Flagsmith re-read afterwards is identical to the recorded `from_stat
 Open: experiment 1542 is UNTOUCHED - the proposal stands APPROVED in dry run and was never executed live;
 `min_sum_mean` is still 0, so the mean volume floor is effectively off; `guardian sim` cannot generate mean
 data because it sends no event `value`; no `S` scenario drives a mean metric end to end.
+
+**M (concurrent cleanups + the live `guardian run` chain) — built, uncommitted.** Two experiments crossing A3
+at the same time each branched from the SAME commit (`load_job` takes `git.head_sha` and the guardian never moves
+it), so each one's baseline, diff, diff-hash and residual list described the pre-merge tree: "N tests passed" at A3
+was never evidence about the two together, and after the first merge the second A3 showed a tree that no longer
+existed. **It had already happened** - `.guardian/archive-20261129-053925/live.db` has quiz_timer at PR_RAISED,
+pricing_layout at PR_PENDING_APPROVAL and lesson_loading at BASELINED, all three on base `86820e2799`. Locality and
+`touches_other_flag` meant it was never corruption of each other's flag reads, but an unverified COMBINATION shown as
+two verified changes. Now: new **`guardian/cleanup_lane.py`** - A3 is a queue per target repository (first to the gate
+holds it; others get `pr_in_flight` and are never asked), a job whose base has moved is **thrown away and rebuilt** on
+the new tip and re-asks A3 with fresh numbers, `commit` can commit again after that rebuild, and a PR closed without
+merging stops holding the lane. For live: **`Runner._recompute`** asks Flagsmith to recompute before each cycle
+(policy key `refresh_before_cycle`, default true) - without it every live experiment read `stale_results` for ever and
+`guardian run --live` could **never raise its first alert**; preflight now demands the coder key and checks the target
+repo. Tests `tests/unit/test_cleanup_lane.py` (13), `tests/fixtures/test_cleanup_lane_graph.py` (9, slow tier), four
+in `test_runner.py`. Rulings `D-M-01..07`, report `checkpoints/M1.md`.
+**It then ran live on two experiments and found the one thing it still had wrong (`D-M-08`).** The lane
+serialised them correctly (quiz_timer's PR 22 s after lesson_loading reached FLAG_DELETED, one `CLEANUP_REBUILT`,
+one `CLEANUP_RECOMMITTED`, 106 recomputes), but the rebuild compared `base_sha` with the **local** base branch -
+and a PR is merged on GitHub, which does not move a checkout. `experiment_lab` local main stayed at `75db9d0875`
+while the remote went to `cdcb7e8121`, so nothing rebuilt and PR 2 conflicted on `tests/test_flags_client.py`.
+`cleanup_lane.remote_tip` now fetches the base into `refs/guardian/base-<branch>` (guardian's own namespace -
+no branch of the operator's is touched and they never pull) and that is what a job is judged against;
+`unrelated_base` accepts that ref too, one acceptance wider than before and no more (`D-M-09`).
+Open: **PR 2 is still open and conflicted** - a PR_RAISED proposal never re-enters the cleanup graph, so the fix
+prevents the next one rather than mending that one. The rest of `guardian run --live` is now proven on real
+infrastructure: alert, A1, A2, A3, a merged PR and a deleted flag all happened (lesson_loading, PR 1).
 
 **J (single command + web UI) — phases 0-3 built, uncommitted:** `guardian run` (`guardian/runner/`, `guardian/web/ui.py`),
 tests `tests/unit/test_runner.py`, `tests/fixtures/test_runner_web.py`; rulings `D-J-01..08`, note `checkpoints/J0.md`.
