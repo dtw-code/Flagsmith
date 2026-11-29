@@ -108,3 +108,71 @@ def test_apply_edits_is_unchanged_by_any_of_this():
     files = {"a.py": "x = 1\n"}
     new, spans, probs = apply_edits(files, [{"path": "a.py", "old": "x = 1", "new": "x = 2"}])
     assert probs == [] and new["a.py"] == "x = 2\n" and spans["a.py"] == [(1, 1)]
+
+
+# ------------------------------------------------------------------ keep_patterns guards CODE, not prose
+from guardian.cleanup import code_only, keep_pattern_lines   # noqa: E402
+
+PROSE_FILE = '''"""E1 pricing_layout.
+
+The conversion event outlives the flag: `cleanup.yaml` protects every `track_event(` line.
+"""
+
+
+def test_one():
+    assert 1 == 1
+'''
+
+CALL_FILE = '''def checkout(uid):
+    # track_event( is mentioned here in a comment
+    note = "see track_event( in the docs"
+    if get_flag("pricing_layout"):
+        note = "annual"
+    track_event("purchase", uid)
+    return note
+'''
+
+
+def test_a_docstring_that_merely_mentions_the_pattern_is_not_protected():
+    """experiment_lab's tests/test_exp_pricing_layout.py said in its own docstring that cleanup.yaml
+    protects every `track_event(` line. That sentence made the file undeletable and the pricing_layout
+    cleanup failed three attempts running on keep_pattern_changed."""
+    assert "track_event(" in PROSE_FILE
+    assert keep_pattern_lines(PROSE_FILE, "track_event(", "tests/test_exp_pricing_layout.py") == []
+
+
+def test_a_real_call_is_still_protected_and_a_comment_is_not():
+    got = keep_pattern_lines(CALL_FILE, "track_event(", "shop.py")
+    assert got == ['    track_event("purchase", uid)']            # the call only: not the comment, not the string
+
+
+def test_removing_the_prose_is_allowed_but_removing_the_call_is_not():
+    cfg_ = cfg(keep_patterns=["track_event("])
+    old = {"a.py": PROSE_FILE}
+    gone = {"a.py": ""}                                           # the whole file emptied, as a removal would
+    probs, _ = validate(old, gone, {"a.py": [(1, len(PROSE_FILE.splitlines()))]}, "pricing_layout", cfg_)
+    assert "keep_pattern_changed" not in {p.code for p in probs}
+
+    old2 = {"shop.py": CALL_FILE}
+    new2 = {"shop.py": CALL_FILE.replace('    track_event("purchase", uid)\n', "")}
+    probs2, _ = validate(old2, new2, {"shop.py": [(6, 6)]}, "pricing_layout", cfg(keep_patterns=["track_event("]))
+    assert "keep_pattern_changed" in {p.code for p in probs2}
+
+
+def test_a_file_that_is_not_python_keeps_the_old_behaviour():
+    js = "// track_event( in a comment\ntrackEvent('buy');\n"
+    assert code_only(js, "app.js") == js
+    assert len(keep_pattern_lines(js, "track_event(", "app.js")) == 1       # the comment still counts, as before
+
+
+def test_python_that_will_not_tokenize_falls_back_to_counting_every_line():
+    broken = 'def f(:\n    # track_event( here\n'
+    assert code_only(broken, "b.py") == broken
+    assert len(keep_pattern_lines(broken, "track_event(", "b.py")) == 1
+
+
+def test_masking_preserves_every_line_and_column():
+    masked = code_only(CALL_FILE, "shop.py")
+    assert len(masked) == len(CALL_FILE)
+    assert masked.splitlines()[0] == CALL_FILE.splitlines()[0]              # code untouched
+    assert masked.splitlines()[1].strip() == ""                             # the comment is blank

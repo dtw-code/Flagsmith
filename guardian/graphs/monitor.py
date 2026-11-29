@@ -50,6 +50,7 @@ class Runtime:
     readback_wait: float = 5.0
     prober: Any = None                                  # identity probe: serve(proposal_row, identity) -> variation key or "control"
     notices: Any = None                                 # notify.setup.Notices: the one-way Slack sink, or a disabled one
+    recompute: Any = None                               # refresh.recompute_port: ask Flagsmith to recompute before reading
     evidence_dir: Path = Path(".guardian/evidence")
     sleep: Callable[[float], None] = time.sleep
     advance_clock: bool = False                         # fixtures: one clock step per cycle

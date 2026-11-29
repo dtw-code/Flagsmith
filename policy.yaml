@@ -203,3 +203,9 @@ prod_name_markers: ["prod"]
 probe_identities: 20
 kill_switch_file: .guardian_stop
 results_source: fixtures
+
+# Ask Flagsmith to recompute each experiment's results before a monitor cycle reads them. On a real
+# project results carry an `as_of` from the last recompute only, so without this every experiment
+# reads stale_results, every verdict is DATA_UNTRUSTED and `guardian run --live` never raises an
+# alert at all (D-I5-04, D-I8-09). It changes nothing that is served and needs no approval.
+refresh_before_cycle: true

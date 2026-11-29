@@ -85,6 +85,31 @@ def request_recompute(*, api_base: str, api_key: str, environment_key: str, envi
     return rep
 
 
+def recompute_port(*, api_base: str, api_key: str, policy, source, conn=None, kill_switch=None):
+    """A `recompute(environment_id, experiment_ids)` the monitor loop can call before it reads.
+
+    `guardian refresh` was a command a person typed, which is fine for a spike and useless for a
+    service: results only carry an `as_of` from the last recompute, so on a real environment every
+    experiment reads `stale_results`, every verdict is DATA_UNTRUSTED, and `guardian run --live`
+    monitors for ever without ever raising the alert the whole chain starts with. The runner asks for
+    the recompute itself now, and this is the one place that knows how.
+
+    It resolves the environment key from the source (never from state), and everything the hand-typed
+    command enforces still applies: the environment allow-list, production refusal, the kill switch,
+    the audit row, and `{}` as the body so an experiment's own configuration can never be overwritten.
+    """
+    def recompute(environment_id: int, experiment_ids: list[int]) -> RefreshReport:
+        env = next((e for e in source.environments() if e.id == int(environment_id)), None)
+        if env is None or not env.api_key:
+            raise RefreshRefused(f"no environment key is known for environment {environment_id}")
+        return request_recompute(api_base=api_base, api_key=api_key, environment_key=env.api_key,
+                                 environment_id=int(environment_id),
+                                 experiment_ids=[int(i) for i in experiment_ids],
+                                 allowed_environments=tuple(policy.allowed_environments),
+                                 conn=conn, kill_switch=kill_switch)
+    return recompute
+
+
 def _detail(text: str) -> str:
     """The route's own wording, which carries the seconds remaining."""
     import json as _json

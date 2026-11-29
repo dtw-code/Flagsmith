@@ -96,6 +96,12 @@ class Policy:
     probe_identities: int = 20
     kill_switch_file: str = ".guardian_stop"
     results_source: str = "fixtures"  # fixtures | mcp
+    # Ask Flagsmith to recompute an experiment's results before each monitor cycle reads them. On a
+    # real environment results carry an `as_of` from the last recompute only, so without this every
+    # verdict is DATA_UNTRUSTED on `stale_results` and no alert is ever raised (`D-I5-04`, `D-I8-09`).
+    # It changes nothing that is served and needs no approval; false is the way back to the old
+    # behaviour, where a person ran `guardian refresh` by hand.
+    refresh_before_cycle: bool = True
 
     def metric(self, metric_id: Any) -> MetricPolicy:
         return self.metrics.get(str(metric_id), MetricPolicy())

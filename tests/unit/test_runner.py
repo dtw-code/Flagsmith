@@ -224,3 +224,84 @@ def test_watch_keeps_its_own_copy_of_the_flags():
 def test_a_command_that_takes_no_source_flag_is_untouched():
     src, mode, rest = _flags(["--live"], cmd="doctor")
     assert (src, mode) == (None, None) and rest == ["doctor", "--live"]
+
+
+# ------------------------------------------------- the live chain: the recompute and what preflight demands
+def test_a_configured_coder_makes_its_key_required():
+    """`build_coder` falls back to the SCRIPTED coder when the key is missing, so without this the
+    cleanup is approved at A2 and then stops at `generate_edits` - after a person has said yes."""
+    assert "OPENROUTER_API_KEY" not in required_secrets("live", "mcp", "real")
+    assert "OPENROUTER_API_KEY" in required_secrets("live", "mcp", "real", coder=True)
+
+
+def test_the_target_repository_is_checked_at_startup(tmp_path):
+    from guardian.adapters import git
+    from guardian.runner.preflight import repo_check
+    from guardian.setup.config import Config
+
+    cfg = Config()
+    cfg.target_repo_path = ""
+    assert repo_check(cfg).ok                                   # no cleanup configured is not a failure
+    cfg.target_repo_path = str(tmp_path / "nope")
+    assert not repo_check(cfg).ok
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git.run(["init", "-q", "-b", "main"], repo)
+    (repo / "a.txt").write_text("x", encoding="utf-8")
+    git.run(["add", "-A"], repo)
+    git.run([*git.IDENT, "commit", "-q", "-m", "one"], repo)
+    cfg.target_repo_path = str(repo)
+    assert repo_check(cfg).ok and "main" in repo_check(cfg).detail
+    (repo / "b.txt").write_text("y", encoding="utf-8")
+    assert "uncommitted changes" in repo_check(cfg).detail      # a cleanup would refuse: say so now
+
+
+class _Src:
+    def __init__(self, ids):
+        self.ids = ids
+
+    def discover_experiments(self, project_id=None, *, environment_id=None, statuses=None):
+        return [type("S", (), {"experiment_id": i})() for i in self.ids.get(environment_id, [])]
+
+
+class _Rt:
+    def __init__(self, conn, recompute, envs, ids):
+        from dataclasses import replace
+
+        from guardian.policy import Policy
+        self.conn, self.recompute, self.source = conn, recompute, _Src(ids)
+        self.policy = replace(Policy(), allowed_environments=tuple(envs))
+
+
+def _runner(rt):
+    from guardian.runner.loop import Runner
+    r = Runner(lambda ch: rt, db_path=":memory:", checkpoint_path=":memory:")
+    r.rt = rt
+    return r
+
+
+def test_the_cycle_asks_for_a_recompute_before_it_reads():
+    """On a real project results carry an `as_of` from the last recompute only, so without this every
+    verdict is DATA_UNTRUSTED on stale_results and `guardian run --live` never raises an alert."""
+    conn, _ = make_world()
+    seen = []
+
+    class Rep:
+        problems: list = []
+    _runner(_Rt(conn, lambda env, ids: (seen.append((env, ids)), Rep())[1], [7, 8], {7: [1, 2], 8: []}))._recompute()
+    assert seen == [(7, [1, 2])]                                 # the empty environment is not asked about
+
+
+def test_a_recompute_that_fails_never_stops_the_cycle():
+    conn, _ = make_world()
+
+    def boom(env, ids):
+        raise RuntimeError("502 from the warehouse")
+    r = _runner(_Rt(conn, boom, [7], {7: [1]}))
+    r._recompute()                                               # does not raise: the staleness gate still protects us
+    assert r.errors and r.errors[-1]["where"] == "recompute"
+
+
+def test_no_recompute_port_is_not_an_error():
+    conn, _ = make_world()
+    _runner(_Rt(conn, None, [7], {7: [1]}))._recompute()

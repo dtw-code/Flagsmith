@@ -190,6 +190,7 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
     and faking freshness for an irreversible call is exactly what must not happen (`D-I8-03`).
     """
     from .gateway.mcp_client import McpTransport, TransportError
+    from .refresh import recompute_port
     from .sources.mcp import McpResultsSource
 
     if mode not in ("dry_run", "live"):
@@ -265,6 +266,13 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
                                 base_branch=cfg.github.default_branch)
         except GithubError as e:
             raise NotWired(str(e)) from e
+    # The pre-cycle recompute (allowed in dry_run too: it changes nothing that is served, `refresh.py`).
+    # A replay has no network and a pinned clock, so there is nothing to ask and nothing to ask it of.
+    recompute = None
+    if not replay and policy.refresh_before_cycle:
+        recompute = recompute_port(api_base=cfg.flagsmith.api_url,
+                                   api_key=broker.require("FLAGSMITH_API_KEY", "ask for a results recompute"),
+                                   policy=policy, source=source, conn=conn, kill_switch=gw.kill_switch)
     worktree_root = os.environ.get("WORKTREE_ROOT", ".guardian/live_worktrees")
     if mode == "live":                      # dry_run keeps its I8 guarantee: no write backend of any kind exists
         gw.backends.setdefault("git", GitBackend(worktree_root, github.remote_url,
@@ -276,4 +284,4 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
                    max_cycles=max_cycles, prober=prober, repo_path=repo, worktree_root=worktree_root,
                    cleanup_dir=os.environ.get("CLEANUP_DIR", ".guardian/live_cleanup"),
                    github=github, coder=build_coder(cfg, broker, channel=channel),
-                   notices=build_notices(cfg, broker), **extra)
+                   notices=build_notices(cfg, broker), recompute=recompute, **extra)

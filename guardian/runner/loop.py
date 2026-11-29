@@ -23,7 +23,11 @@ from .nextstep import CLEANUP, FINISH, NEXT_STEP, REVIEW
 
 HOLD = {"not_pending", "not_ready", "deferred", "dry_run_preview", "approved_no_preview", "approved", "no_references",
         "rejected", "pr_approved", "already_deleted", "deleted", "superseded", "voided"}   # nothing to do until the state changes
-POLL = {"not_merged": 120.0, "github_error": 300.0}                                       # seconds between read-only polls
+POLL = {"not_merged": 120.0, "github_error": 300.0,
+        # Waiting for another cleanup to land on the same repository: a cheap local check, so look often.
+        "pr_in_flight": 120.0,
+        # The base moved and the cleanup is being rebuilt on it. There is work to do right now, not later.
+        "rebuilding": 0.0}                                                                # seconds between read-only polls
 DEFAULT_PARK = 300.0
 BACKOFF_FIRST, BACKOFF_CAP = 30.0, 900.0
 PASSES = 10                                                                               # progress passes within one tick
@@ -143,9 +147,39 @@ class Runner:
         # whole feature exists to send.
         self._drain()
 
+    def _recompute(self) -> None:
+        """Ask Flagsmith to recompute results before the cycle reads them.
+
+        Without this, `guardian run --live` against a real project monitors for ever and raises
+        nothing: results carry an `as_of` from the last recompute only, so every experiment reads
+        `stale_results`, every verdict is DATA_UNTRUSTED, and the chain never reaches its first alert.
+        `guardian refresh` did this when a person typed it; a service has to do it itself.
+
+        It changes nothing that is served, so it is allowed in dry_run too, and the route is rate
+        limited per experiment (~120 s) and answers 429 when a recompute is already under way - which
+        is what we wanted, so that is a note and not a failure. A recompute that cannot be asked for is
+        never a reason to skip the cycle: the staleness gate is still there and says DATA_UNTRUSTED.
+        """
+        rt = self.rt
+        if rt.recompute is None:
+            return
+        for env_id in rt.policy.allowed_environments:
+            try:
+                ids = [int(s.experiment_id) for s in rt.source.discover_experiments(environment_id=env_id)]
+                if not ids:
+                    continue
+                rep = rt.recompute(env_id, ids)
+            except Exception as e:  # noqa: BLE001 - never let the recompute stop the read it exists to help
+                self._error("recompute", e)
+                continue
+            if rep.problems:
+                audit.append(rt.conn, "RESULTS_REFRESH_PROBLEMS", "runner",
+                             payload={"environment_id": int(env_id), "problems": rep.problems[:8]})
+
     def _monitor(self, interval: float) -> None:
         from ..graphs.monitor import run_monitor
         rt = self.rt
+        self._recompute()
         try:
             state = run_monitor(rt, max_cycles=1)
             self.cycles += 1

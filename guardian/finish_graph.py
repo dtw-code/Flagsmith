@@ -131,6 +131,13 @@ def build_finish_graph(rt: Runtime, checkpointer):
             return {"outcome": "github_error", "reason": str(e)[:200]}
         if not live["merged"]:
             if live["state"] == "closed":
+                # Record the closure, so this cleanup stops holding the repository's pull-request lane
+                # (`cleanup_lane`). The proposal stays PR_RAISED: whether to reopen or redo it is a
+                # person's call, but no other cleanup should wait on a decision already taken.
+                with db.txn(conn):
+                    conn.execute("UPDATE pull_requests SET status='CLOSED' WHERE job_id=?", (pr["job_id"],))
+                    audit.append(conn, "PR_CLOSED", "system", run_id=run_id, proposal_id=pid, node="check_merged",
+                                 payload={"pr_url": live["url"], "pr_number": live["number"]})
                 return {"outcome": "pr_closed", "reason": f"the PR was closed without merging ({live['url']}); the flag stays"}
             return {"outcome": "not_merged", "reason": f"the PR is not merged yet ({live['url']}). Merge it yourself, deploy, then run finish again. The flag stays."}
         db.transition(conn, pid, "PR_MERGED", actor="system", node="check_merged", run_id=run_id,

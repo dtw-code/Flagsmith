@@ -54,7 +54,7 @@ MARKS = {
         "test_policy_live.py", "test_refresh.py", "test_coder_openrouter.py", "test_cleanup_limits.py",
         "test_web_channel.py", "test_runner.py", "test_auth.py",
         "test_notify.py", "test_notify_wiring.py",
-        "test_aggregates.py",
+        "test_aggregates.py", "test_cleanup_lane.py",
     },
     "fixtures": {
         "test_fixtures.py", "test_monitor.py", "test_proposal.py", "test_apply.py",
@@ -68,7 +68,7 @@ MARKS = {
         "test_web_gate.py", "test_runner_web.py", "test_runner_notify.py",
     },
     "slow": {
-        "test_cleanup.py", "test_publish.py",
+        "test_cleanup.py", "test_cleanup_lane_graph.py", "test_publish.py",
         "test_apply_crash.py", "test_cleanup_crash.py", "test_finish_crash.py",
         "test_proposal_crash.py", "test_runner_crash.py",
     },

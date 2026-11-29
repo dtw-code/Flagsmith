@@ -19,6 +19,7 @@ import contextvars
 from ..gateway.core import WRITE_REGISTRY
 from ..runner import loop as runner_loop
 from ..runner.asks import AskRefused, AskStore, ack_required, current_approver
+from .. import cleanup_lane
 from ..runner.nextstep import NEXT_STEP, TERMINAL, WAITING_FOR
 from ..store import audit, db
 from . import auth as authmod
@@ -749,6 +750,16 @@ def build_ui(ui: Ui):
                           f"<input type=hidden name=csrf_token value='{_esc(ui.csrf)}'><button class='sec sm' type=submit>Retry cleanup</button></form></div>")
             if p["status"] == "APPROVED" and (runner_loop.get_status(c).get("mode") or ui.mode) == "dry_run":
                 wait = "nothing: dry run records the preview and writes nothing"
+            if p["status"] == "CLEANUP_RUNNING":
+                # Waiting for another cleanup's pull request to land is not "the runner editing in a
+                # worktree", which is what the status alone says. `WAITING_FOR` is keyed by status and
+                # cannot tell them apart, so the queue is read here - one indexed lookup per row.
+                job = c.execute("SELECT repo FROM cleanup_jobs WHERE proposal_id=?", (p["proposal_id"],)).fetchone()
+                held = cleanup_lane.holder(c, job["repo"], exclude_pid=p["proposal_id"]) if job else None
+                if held:
+                    pr = f"pull request #{held['pr_number']}" if held["pr_number"] else "A3 approval"
+                    wait = (f"the cleanup of {held['feature_name']} to land ({pr}) — two cleanups branched from the "
+                            "same commit are each verified without the other, so this one is rebuilt on the new base afterwards")
             needs_you = bool(ask and ask["status"] == "open")
             out.append(f"<div class='card{' needs' if needs_you else ''}'>"
                        f"<div class=prop-head><div><h3>{_esc(p['feature_name'])}</h3>"

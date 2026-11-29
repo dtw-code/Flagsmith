@@ -558,3 +558,55 @@ def test_a_fresh_a3_approval_still_goes_straight_to_the_push(tmp_path):
     rt.channel = ScriptedChannel([])
     res = clean(rt, pid, tmp_path)
     assert res["stage"] == "push_branch", f"a valid approval must not be re-asked: {res}"
+
+
+# ------------------------------------------------------------------------------------ a red suite is feedback, not the end
+def _red():
+    """A diff that passes every validator and still changes behaviour, so the repo's own tests catch it."""
+    bad = good()
+    bad[2] = {**bad[2], "new": '    return "Buy now!!"\n'}
+    return bad
+
+
+def test_a_red_suite_is_fed_back_to_the_model_and_a_second_try_can_succeed(tmp_path):
+    """`verify` had no retry: one collateral test ended the cleanup even where the fix was legal and
+    the model was never told. Removing a flag invalidates assumptions in shared tests that never name
+    it, which is exactly when another go is worth having."""
+    coder = ScriptedCoder([_red(), good()])                     # first diff goes red, second is the real one
+    rt, conn, source, store, repo, pid = verified_world(tmp_path, coder=coder)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "pr_raised", res                   # it recovered instead of failing
+    assert coder.calls == 2
+    told = coder.feedback[1]                                    # what the second attempt was given
+    assert any("tests that passed before now fail" in f for f in told), told
+    retries = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "VERIFICATION_RETRY"]
+    assert len(retries) == 1 and retries[0]["left"] == 2 and retries[0]["failed_tests"]
+    # the losing attempt left nothing behind: the accepted diff is the only thing committed
+    wt = Path(job(conn, pid)["worktree_path"])
+    assert "Buy now!!" not in (wt / "shop.py").read_text()
+    assert git.run(["rev-list", "--count", f"{job(conn, pid)['base_sha']}..HEAD"], wt) == "1"
+
+
+def test_the_checks_run_once_when_the_first_diff_is_already_green(tmp_path):
+    """The retry must not cost a second suite run on the normal path: `verify` reuses what
+    `generate_edits` already recorded rather than running everything again."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    assert clean(rt, pid, tmp_path)["outcome"] == "pr_raised"
+    done = [e for e in audit.show(conn, pid) if e["type"] == "VERIFICATION_DONE"]
+    assert len(done) == 1 and done[0]["detail"]["problems"] == []
+    runs = {r["kind"] for r in conn.execute("SELECT kind FROM verification_runs WHERE job_id=?", (f"job_{pid}",))}
+    assert runs == {f"{p}_{k}" for p in ("baseline", "after") for k in ("lint", "build", "test")}
+
+
+def test_a_failing_test_in_a_file_the_cleanup_may_not_touch_says_so(tmp_path):
+    """Fix 3: a file with no reference to the flag is untouchable by rule, so the model must not burn
+    attempts on it and the operator needs to know the failure is theirs."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path, coder=ScriptedCoder([_red()]))
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "verification_failed"
+    hint = [f for f in rt.coder.feedback[1] if "no reference to" in f or "mentions" in f]
+    assert hint, rt.coder.feedback[1]
+    assert "checkout_cta" in hint[0]
