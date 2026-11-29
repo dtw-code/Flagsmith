@@ -1081,3 +1081,47 @@ def test_the_summary_describes_the_reasons_the_verdict_actually_gives(tmp_path):
     said = "\n".join(w.ch.said)
     assert "metric_undeclared" in said
     assert "SEVERAL goal" in said and "one goal metric is taken as primary" in said
+
+
+# ------------------------------------------- which GitHub a pull request reaches is recorded, not assumed
+def good_github(path: str, args: dict, token: str | None = None):
+    """Enough of the GitHub API for step 6: an identity, and a repo it may push to."""
+    if path == "GET /user":
+        return {"login": "dtw-code"}
+    if path.startswith("GET /repos/"):
+        return {"permissions": {"push": True}, "default_branch": "main"}
+    return {}
+
+
+def test_a_verified_token_records_real_github(tmp_path):
+    """Setup collected a repo, a token and a default branch, verified them, and then left the mode
+    at its "fake" default, so the install opened `fake://` pull requests while every banner named
+    the real repository."""
+    ch = ScriptedSetupChannel(texts=["dtw-code/experiment_lab"], secrets=["ghp_" + "x" * 30])
+    w = Wizard(ch, keyed_store(tmp_path), Probes(github_call=good_github), root=tmp_path)
+    assert w.cfg.github.mode == "fake", "the safe default before anything is verified"
+    r = w.step6_github()
+    assert r.status == OK, r.detail
+    assert w.cfg.github.mode == "real"
+    assert "real GitHub" in r.detail, "and it says so, rather than leaving it to be discovered"
+
+
+def test_the_mode_round_trips_through_guardian_yaml(tmp_path):
+    cfg = C.Config(profile="live")
+    cfg.github.mode = "real"
+    C.save(cfg, root=tmp_path)
+    assert C.load(root=tmp_path).github.mode == "real"
+    assert C.Config().github.mode == "fake", "fake stays the default for a config that says nothing"
+
+
+def test_the_environment_still_overrides_for_one_run(tmp_path, monkeypatch):
+    """GITHUB_MODE was the only way to say this; it stays the one-off override it always was."""
+    from guardian.app import github_mode_for
+    cfg = C.Config()
+    cfg.github.mode = "real"
+    assert github_mode_for(cfg) == "real"
+    monkeypatch.setenv("GITHUB_MODE", "fake")
+    assert github_mode_for(cfg) == "fake"
+    monkeypatch.delenv("GITHUB_MODE")
+    cfg.github.mode = ""
+    assert github_mode_for(cfg) == "fake", "an empty value is not a third mode"

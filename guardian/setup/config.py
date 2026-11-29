@@ -84,6 +84,12 @@ class Github:
     repo: str = ""                          # owner/name
     default_branch: str = ""                # read from the API, never typed
     auth: str = "token"                     # gh | token. `gh` is absent on this machine (V10)
+    # fake | real. Whether a push and a pull request reach GitHub or the local stand-in.
+    # It lived only in the GITHUB_MODE environment variable, defaulting to "fake", and setup never
+    # set it - so an install that had given a repo, a verified token and a default branch still
+    # opened `fake://` pull requests, with nothing on screen to say which GitHub it meant. Setup now
+    # records what it verified; the environment variable still overrides, for a one-off run.
+    mode: str = "fake"
 
 
 @dataclass
@@ -163,7 +169,7 @@ class Config:
                 "target_environments": [env(e) for e in self.flagsmith.target_environments],
             },
             "github": {"repo": self.github.repo, "default_branch": self.github.default_branch,
-                       "auth": self.github.auth},
+                       "auth": self.github.auth, "mode": self.github.mode},
             "target_repo_path": self.target_repo_path,
             "llm": {"enabled": self.llm.enabled, "narrator_model": self.llm.narrator_model,
                     "coder_model": self.llm.coder_model, "llm_for_code": self.llm.llm_for_code},

@@ -78,6 +78,7 @@ def run(root: Path = ROOT) -> Preflight:
 
     mode = os.environ.get("GUARDIAN_MODE", "dry_run")
     pf = Preflight(mode=mode, live=mode == "live")
+    gh_mode = os.environ.get("GITHUB_MODE", "")          # replaced by the config's value once it loads
     try:
         policy = load_policy(root / "policy.yaml")
         pf.checks.append(Check("policy", True, f"policy.yaml v{policy.policy_version} loaded, no unknown keys"))
@@ -99,11 +100,19 @@ def run(root: Path = ROOT) -> Preflight:
                     f", repo {os.environ.get('TARGET_REPO_PATH') or cfg.target_repo_path or '(demo repo)'}"
         if policy is not None and pf.source == "mcp":
             pf.checks.append(environments_check(cfg, policy, root))
+        # Which GitHub a pull request reaches was invisible: the banner named the real repository
+        # while the adapter opened `fake://` ones.
+        from .. import app as appmod
+        gh_mode = appmod.github_mode_for(cfg)                                              # noqa: F841 - read below
+        pf.checks.append(Check("github", gh_mode in ("fake", "real"),
+                               (f"REAL: pull requests are opened on github.com/{cfg.github.repo}" if gh_mode == "real"
+                                else "fake: pull requests go to the local stand-in, not github.com"
+                                if gh_mode == "fake" else f"github.mode must be fake or real, got {gh_mode!r}")))
     except Exception as e:  # noqa: BLE001
         pf.checks.append(Check("config", False, f"guardian.yaml did not load: {e}"))
     store = SecretStore(path=root / ".env")
     have = set(store.names_present()) | {k for k in ("APPROVAL_HMAC_SECRET", "FLAGSMITH_API_KEY", "FLAGSMITH_CLIENT_ENV_KEY", "GITHUB_TOKEN", "OPENROUTER_API_KEY") if os.environ.get(k)}
-    need = required_secrets(mode, pf.source, os.environ.get("GITHUB_MODE", "fake"))
+    need = required_secrets(mode, pf.source, gh_mode or "fake")
     missing = [n for n in need if n not in have]
     pf.checks.append(Check("credentials", not missing,
                            "present: " + (", ".join(n for n in need if n in have) or "none needed")

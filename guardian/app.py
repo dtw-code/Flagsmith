@@ -34,6 +34,17 @@ class NotWired(Exception):
     pass
 
 
+def github_mode_for(cfg) -> str:
+    """fake | real, from `guardian.yaml` unless the environment overrides it for one run.
+
+    It used to be read from GITHUB_MODE alone, defaulting to "fake". Setup never set that variable,
+    so an install with a verified token and repository still opened `fake://` pull requests while
+    every banner named the real repository - there was nothing anywhere saying which GitHub was
+    meant. The config now answers, and the variable remains the one-off override it always was.
+    """
+    return os.environ.get("GITHUB_MODE") or getattr(getattr(cfg, "github", None), "mode", "") or "fake"
+
+
 def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=None) -> Runtime:
     policy = load(ROOT / "policy.yaml")
     cfg = load_config(root=ROOT)
@@ -60,7 +71,7 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
     store = FakeFlagStore(source.docs, path=os.environ.get("FAKE_STORE_PATH", FAKE_STORE_FILE))
     source.overlay = store
     worktree_root = os.environ.get("WORKTREE_ROOT", ".guardian/worktrees")
-    github_mode = os.environ.get("GITHUB_MODE", "fake")
+    github_mode = github_mode_for(cfg)
     if github_mode == "real":                                       # a real repository: needs GITHUB_REPO and a fine-grained GITHUB_TOKEN
         try:
             # `broker.require` is an argument here, so a missing token used to escape as MissingSecret before
@@ -247,7 +258,7 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
     repo = os.environ.get("TARGET_REPO_PATH") or cfg.target_repo_path or None
     github = FakeGithub(os.environ.get("FAKE_GITHUB_PATH", FAKE_GITHUB_FILE), os.environ.get("FAKE_REMOTE_PATH", FAKE_REMOTE),
                         base_branch=cfg.github.default_branch)
-    if os.environ.get("GITHUB_MODE") == "real":
+    if github_mode_for(cfg) == "real":
         try:
             github = RealGithub(os.environ.get("GITHUB_REPO") or cfg.github.repo,
                                 broker.require("GITHUB_TOKEN", "push a branch and open a pull request"),
@@ -258,7 +269,7 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
     if mode == "live":                      # dry_run keeps its I8 guarantee: no write backend of any kind exists
         gw.backends.setdefault("git", GitBackend(worktree_root, github.remote_url,
                                                  broker.optional("GITHUB_TOKEN", "git push")
-                                                 if os.environ.get("GITHUB_MODE") == "real" else None))
+                                                 if github_mode_for(cfg) == "real" else None))
         gw.backends.setdefault("gh", GhBackend(github))
     return Runtime(policy=policy, conn=conn, gateway=gw, channel=channel or CliChannel(), source=source,
                    evidence_dir=Path(".guardian/evidence"), advance_clock=False, wait_between_cycles=True,

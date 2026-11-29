@@ -301,8 +301,13 @@ class Wizard:
         if m:
             self.cfg.github.default_branch = m
         self.cfg.github.auth = "token"
+        # The token just answered for this repository, so real GitHub is what this install can do.
+        # Leaving the mode at its "fake" default here is how an install ended up opening
+        # `fake://github.com/fake-owner/fake-repo/pull/1` while the banner named the real repo.
+        self.cfg.github.mode = "real"
         where = self.store.set("GITHUB_TOKEN", token)
-        return self._record("github", OK, f"{detail}; stored in {where} ({tail(token)})")
+        return self._record("github", OK, f"{detail}; stored in {where} ({tail(token)}); "
+                                          "pull requests will be opened on real GitHub")
 
     def step7_target_repo(self) -> StepResult:
         # Said here because this is the moment a person first names the repository a model will edit. A cleanup is
