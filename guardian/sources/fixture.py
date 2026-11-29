@@ -63,6 +63,20 @@ class FixtureResultsSource:
         self.overlay = None            # a FakeFlagStore: live flag/experiment state laid over the static fixtures
         self.calls: list[tuple[str, dict]] = []
 
+    def monitored_environments(self, policy) -> tuple[int, ...]:
+        """This world's own non-production environment ids, by the same name markers live uses.
+
+        The fixture world is a closed simulation - nothing here reaches Flagsmith - but it still has
+        environment ids of its own, and they are not the ones `policy.allowed_environments` names.
+        That key is about where a REAL write may land, so it follows whichever Flagsmith project this
+        install is pointed at; borrowing it for the fixtures meant that changing project silently
+        emptied the entire fixture world. Production is excluded here exactly as it is live, so the
+        allow-list is still being demonstrated rather than bypassed.
+        """
+        marks = tuple(str(m).lower() for m in policy.prod_name_markers)
+        return tuple(e["id"] for e in self._envs["result"]
+                     if not any(m in str(e.get("name", "")).lower() for m in marks))
+
     def _real(self, name: str) -> dict:
         return json.loads((self.real / name).read_text(encoding="utf-8"))["structured_content"]
 

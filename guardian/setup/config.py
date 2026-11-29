@@ -33,6 +33,11 @@ DEMO_FLAG_PREFIX = "guardian_demo_"
 # typed `PROD <env name>` at setup (plan section 6). Matched case-insensitively as a substring.
 PROD_NAME_MARKERS = ("prod", "production", "live", "release")
 
+# The notice kinds `slack.notify` may name. Spelled out here rather than imported from
+# `guardian.notify`, so reading a config file does not drag in the store; a unit test asserts the two
+# lists are the same, which is what stops them drifting.
+NOTICE_KINDS = ("ask", "alert", "reminder", "info")
+
 # profile -> adapter choices (plan section 5 adapter table). A single key may be overridden.
 PROFILE_ADAPTERS: dict[str, dict[str, str]] = {
     "demo":    {"results": "fixtures", "flags": "fake",    "github": "fake", "coder": "scripted", "channel": "cli"},
@@ -79,6 +84,12 @@ class Github:
     repo: str = ""                          # owner/name
     default_branch: str = ""                # read from the API, never typed
     auth: str = "token"                     # gh | token. `gh` is absent on this machine (V10)
+    # fake | real. Whether a push and a pull request reach GitHub or the local stand-in.
+    # It lived only in the GITHUB_MODE environment variable, defaulting to "fake", and setup never
+    # set it - so an install that had given a repo, a verified token and a default branch still
+    # opened `fake://` pull requests, with nothing on screen to say which GitHub it meant. Setup now
+    # records what it verified; the environment variable still overrides, for a one-off run.
+    mode: str = "fake"
 
 
 @dataclass
@@ -90,13 +101,32 @@ class Llm:
 
 
 @dataclass
+class Slack:
+    """One-way notices (K1). There is no inbound route, so none of this can approve anything.
+
+    `notify` is which kinds go out, and the default is the set a person needs to do their job: an ask
+    is the whole point, an alert is something they must know about, a reminder is because nothing is
+    ever auto-approved and a forgotten gate just sits there. `info` is off, because "PR raised" and
+    "flag deleted" are pleasant and not actionable, and a channel nobody reads is worse than no channel.
+    """
+    enabled: bool = False
+    channel: str = ""                       # the channel id, not the name: a renamed channel must not redirect notices
+    notify: list[str] = field(default_factory=lambda: ["ask", "alert", "reminder"])
+    remind_after_minutes: int = 240
+
+
+@dataclass
 class Config:
     config_version: int = CONFIG_VERSION
     profile: str = "demo"
     flagsmith: Flagsmith = field(default_factory=Flagsmith)
     github: Github = field(default_factory=Github)
-    target_repo_path: str = "fixtures/demo_app"
+    target_repo_path: str = ""              # no default: it is one path on one machine (D-L-01)
     llm: Llm = field(default_factory=Llm)
+    slack: Slack = field(default_factory=Slack)
+    # Where a notice tells a person to go. The default is this machine, which is right while the UI is
+    # localhost only; a team link needs a reachable address and the GitHub login (`--auth github`).
+    public_url: str = "http://127.0.0.1:8765"
     channels: list[str] = field(default_factory=lambda: ["cli"])
     adapters: dict[str, str] = field(default_factory=dict)
     completed_steps: list[str] = field(default_factory=list)
@@ -139,10 +169,13 @@ class Config:
                 "target_environments": [env(e) for e in self.flagsmith.target_environments],
             },
             "github": {"repo": self.github.repo, "default_branch": self.github.default_branch,
-                       "auth": self.github.auth},
+                       "auth": self.github.auth, "mode": self.github.mode},
             "target_repo_path": self.target_repo_path,
             "llm": {"enabled": self.llm.enabled, "narrator_model": self.llm.narrator_model,
                     "coder_model": self.llm.coder_model, "llm_for_code": self.llm.llm_for_code},
+            "slack": {"enabled": self.slack.enabled, "channel": self.slack.channel,
+                      "notify": list(self.slack.notify), "remind_after_minutes": self.slack.remind_after_minutes},
+            "public_url": self.public_url,
             "channels": list(self.channels),
             "adapters": dict(self.adapters),
             "completed_steps": list(self.completed_steps),
@@ -173,6 +206,22 @@ def demo_config() -> Config:
     return c
 
 
+def normalise_api_base(url: str) -> str:
+    """The Management API HOST, without the `/api/v1` its callers add for themselves.
+
+    Every caller builds its own path onto this value - `mgmt_api.build` prepends `BASE_PATH`, and
+    `sim/traffic.py` appends `/api/v1/events/` - so an `api_url` that already ends in `/api/v1`
+    produces `/api/v1/api/v1/...` and a 404 on every call: `guardian refresh`, event posting, and
+    the live `MgmtBackend` writes alike. `guardian.yaml` is per-install and untracked (`D-L-07`),
+    so a wrong value survives in a checkout with nothing to say so. Normalise on read instead of
+    trusting what was written, and `save()` then writes the clean value back.
+    """
+    u = (url or "").strip().rstrip("/")
+    while u.endswith("/api/v1"):
+        u = u[: -len("/api/v1")].rstrip("/")
+    return u
+
+
 def load(path: Path | None = None, *, root: Path | None = None, for_setup: bool = False) -> Config:
     """Read `guardian.yaml`.
 
@@ -195,16 +244,24 @@ def load(path: Path | None = None, *, root: Path | None = None, for_setup: bool 
     fs_raw = raw.pop("flagsmith", {}) or {}
     gh_raw = raw.pop("github", {}) or {}
     llm_raw = raw.pop("llm", {}) or {}
+    slack_raw = raw.pop("slack", {}) or {}
     sandbox_raw = fs_raw.pop("sandbox_environment", {}) or {}
     targets_raw = fs_raw.pop("target_environments", []) or []
     fs = _strict(Flagsmith, fs_raw, f"{p}: flagsmith")
+    fs.api_url = normalise_api_base(fs.api_url)
     fs.sandbox_environment = _strict(EnvRef, sandbox_raw, f"{p}: flagsmith.sandbox_environment")
     fs.target_environments = [_strict(EnvRef, t or {}, f"{p}: flagsmith.target_environments[{i}]")
                               for i, t in enumerate(targets_raw)]
     cfg = _strict(Config, {**raw, "config_version": CONFIG_VERSION}, str(p))
     cfg.flagsmith, cfg.github, cfg.llm = fs, _strict(Github, gh_raw, f"{p}: github"), _strict(Llm, llm_raw, f"{p}: llm")
+    cfg.slack = _strict(Slack, slack_raw, f"{p}: slack")
     if cfg.profile not in PROFILES:
         raise ConfigError(f"{p}: profile must be one of {PROFILES}, got {cfg.profile!r}")
+    unknown_kinds = sorted(set(cfg.slack.notify) - set(NOTICE_KINDS))
+    if unknown_kinds:
+        raise ConfigError(f"{p}: slack.notify has unknown kind(s) {unknown_kinds}; known: {list(NOTICE_KINDS)}")
+    if cfg.slack.enabled and not cfg.slack.channel:
+        raise ConfigError(f"{p}: slack.enabled is true but slack.channel is empty; notices would have nowhere to go")
     for name in cfg.adapters:
         cfg.adapter(name)                     # raises on an unknown adapter name
     return cfg
@@ -241,6 +298,6 @@ def required_secrets(cfg: "Config") -> list[str]:
     needed = set() if cfg.profile == "demo" else {"APPROVAL_HMAC_SECRET"}
     for name in ("results", "flags", "github", "coder"):
         needed.update(ADAPTER_SECRETS.get((name, cfg.adapter(name)), ()))
-    if "slack" in cfg.channels:
+    if cfg.slack.enabled or "slack" in cfg.channels:
         needed.add("SLACK_BOT_TOKEN")
     return sorted(needed)

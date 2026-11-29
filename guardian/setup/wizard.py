@@ -20,9 +20,10 @@ from typing import Any, Callable
 
 import yaml
 
+from ..stats import FAMILIES, MEAN as MEAN_FAMILY
 from . import validators as V
 from .config import (Config, DEMO_PROJECT_ID, EnvRef, PROFILES, is_production_name,
-                     prod_phrase, save as save_config)
+                     normalise_api_base, prod_phrase, save as save_config)
 from .store import SecretStore, tail
 
 OK, SKIPPED, FAILED = "ok", "skipped", "failed"
@@ -37,8 +38,9 @@ DISABLES = {
     "github":        ["pushing a branch and opening a pull request (gate A3)"],
     "target_repo":   ["code cleanup (gate A2) and the pull request"],
     "llm":           ["model-written cleanup diffs (cleanup becomes report-only)", "the model narrator (templates are used)"],
-    "metrics":       ["per-experiment primary metrics; policy keeps its placeholders until I5"],
+    "metrics":       ["the drafted per-experiment primary metrics (policy.yaml keeps whatever it already says)"],
     "slack":         ["the Slack channel"],
+    "github_login":  ["GitHub login for the web UI (answers are recorded as `local-operator`)"],
 }
 
 
@@ -63,7 +65,9 @@ class Probes:
     github_call: Callable[[str, dict], Any] | None = None       # ("GET /repos/o/n", args) -> payload
     run_cmd: Callable[[list[str]], Any] | None = None           # -> exit code, or captured stdout
     llm_call: Callable[[str], Any] | None = None                # (model id) -> structured dict
-    slack_post: Callable[[str], Any] | None = None
+    # (text, token, channel) -> payload. Takes the credentials as arguments so step 10 can verify a
+    # token and channel the person has just typed and not yet stored, exactly as `mcp_call` does.
+    slack_post: Callable[[str, str, str], Any] | None = None
 
 
 # Routes recorded in B1 that the Management API must still expose (wizard step 5).
@@ -71,6 +75,12 @@ REQUIRED_MGMT_PATHS = [
     "/api/v1/environments/{}/experiments/{}/complete/",
     "/api/v1/projects/{}/features/{}/",
 ]
+
+
+def _path_example() -> str:
+    """An example target-repository path for this platform. Generic on purpose: no real user name."""
+    import os
+    return "C:/code/my-app" if os.name == "nt" else "/home/you/code/my-app"
 
 
 DRAFT_HEADER = (
@@ -83,6 +93,10 @@ DRAFT_HEADER = (
     "# A ceiling is compared against the Wilson LOWER bound, and a ceiling the CONTROL arm\n"
     "# breaches yields SYSTEMIC_FAILURE - which routes to notify_only and produces no rollback\n"
     "# proposal. Check a candidate ceiling against live control rates before approving it.\n"
+    "#\n"
+    "# `allowed_environments` is the sandbox environment you chose. It is the gateway's own list of\n"
+    "# places a write may land, so until policy.yaml names YOUR environment every write is refused.\n"
+    "# It deliberately holds the sandbox only: add a target environment by hand, never by setup.\n"
 )
 
 
@@ -210,15 +224,28 @@ class Wizard:
                 continue
             targets.append(EnvRef(id=e.get("id"), name=name))
         self.cfg.flagsmith.target_environments = targets
+        # `allowed_environments` is the gateway's own list of places a write may land, and it is the
+        # one policy value a clone cannot discover: inheriting `[119158]` means every write in the
+        # new install is refused without that being the stated reason (D-L-03). Drafted here, where
+        # the environment was just chosen - and the sandbox only, because widening where a write may
+        # land is not something setup should do quietly.
+        drafted = ""
+        if sandbox.get("id"):
+            p = self._merge_policy_draft({"allowed_environments": [sandbox["id"]]})
+            # Step 9 says this about the metrics it drafts; this step said nothing, and it is the one
+            # whose draft decides whether ANY experiment is monitored. Leave it unmerged and discovery
+            # filters every environment out, which looks like a quiet day rather than a broken install.
+            drafted = (f"; allowed_environments [{sandbox['id']}] drafted into {p.name} - "
+                       "until a person merges it into policy.yaml nothing here is monitored")
         names = ", ".join(t.name for t in targets) or "none (sandbox only)"
         return self._record("targets", OK, f"project {self.cfg.flagsmith.project_id}, "
-                                           f"sandbox {sandbox.get('name')}, targets: {names}")
+                                           f"sandbox {sandbox.get('name')}, targets: {names}{drafted}")
 
     def step4_client_key(self) -> StepResult:
         """Offered from the step-3 payload: B0 shows each environment carries its own api_key."""
         key = None
         sid = self.cfg.flagsmith.sandbox_environment.id
-        for e in self._env_payload:
+        for e in self._environments():
             if e.get("id") == sid and e.get("api_key"):
                 if self.ch.confirm(f"Use the client key already listed for {e.get('name')}?"):
                     key = str(e["api_key"])
@@ -242,7 +269,7 @@ class Wizard:
         base = self.ch.ask_text("Management API base URL (empty to skip)", self.cfg.flagsmith.api_url or "")
         if not base.strip():
             return self._record("management_api", SKIPPED, "no base URL")
-        self.cfg.flagsmith.api_url = base.strip()
+        self.cfg.flagsmith.api_url = normalise_api_base(base)   # a pasted ".../api/v1" would 404 every route
         if self.p.fetch_openapi is None:
             return self._record("management_api", OK, f"{base} recorded; routes not checked (no fetcher wired)")
         ok, detail = V.management_api(self.p.fetch_openapi, REQUIRED_MGMT_PATHS)
@@ -274,10 +301,27 @@ class Wizard:
         if m:
             self.cfg.github.default_branch = m
         self.cfg.github.auth = "token"
+        # The token just answered for this repository, so real GitHub is what this install can do.
+        # Leaving the mode at its "fake" default here is how an install ended up opening
+        # `fake://github.com/fake-owner/fake-repo/pull/1` while the banner named the real repo.
+        self.cfg.github.mode = "real"
         where = self.store.set("GITHUB_TOKEN", token)
-        return self._record("github", OK, f"{detail}; stored in {where} ({tail(token)})")
+        return self._record("github", OK, f"{detail}; stored in {where} ({tail(token)}); "
+                                          "pull requests will be opened on real GitHub")
 
     def step7_target_repo(self) -> StepResult:
+        # Said here because this is the moment a person first names the repository a model will edit. A cleanup is
+        # judged by running that repository's own tests before and after the edits, so a repository without tests
+        # cannot be judged at all and `baseline` refuses it (`D-I12-05`).
+        self._say("Before a cleanup may run on a repository, that repository needs a test suite.\n"
+                  "  A cleanup is accepted or refused by running YOUR tests before and after the edits, so with no\n"
+                  "  tests there is nothing to judge it by, and `guardian cleanup` will refuse the repository.\n"
+                  "  If it has none yet: run the prompt in docs/TEST_READINESS_PROMPT.md on it ONCE, with any coding\n"
+                  "  agent, before pointing this tool at it. That is a one-off; you do not repeat it per cleanup.")
+        self._say("  Give the repository's own folder - its own git top level, whose `origin` is the GitHub repo\n"
+                  "  named in the previous step. A folder inside another repository is refused, because a cleanup\n"
+                  "  would then be editing the outer one.\n"
+                  f"  example: {_path_example()}")
         path = self.ch.ask_text("Local path of the repository to clean up (empty to skip)",
                                 self.cfg.target_repo_path or "")
         if not path.strip():
@@ -330,14 +374,51 @@ class Wizard:
         return self._record("llm", OK, f"narrator={narrator or '-'} coder={coder or '-'} "
                                        f"llm_for_code={consent}; stored in {where} ({tail(key)})")
 
+    def _merge_policy_draft(self, updates: dict) -> Path:
+        """Write or extend `policy.draft.yaml`. Never `policy.yaml`: a threshold is approved by a
+        person, and a file setup can edit is a file nobody reviews."""
+        p = self.root / "policy.draft.yaml"
+        body: dict[str, Any] = {}
+        if p.exists():
+            try:
+                body = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+            except Exception:                                 # noqa: BLE001  (a hand-broken draft is not fatal)
+                body = {}
+        body.update(updates)
+        p.write_text(DRAFT_HEADER + yaml.safe_dump(body, sort_keys=False), encoding="utf-8")
+        return p
+
+    def _environments(self) -> list[dict]:
+        """The project's environment listing, fetched if this run has not already seen one.
+
+        `_env_payload` is filled by step 3, so a step that needs it works in a full run and silently
+        does nothing under `--only`, where step 3 never executes. That hit step 9 in particular:
+        `guardian setup --only metrics` - the documented way to draft metric entries without
+        re-running the whole wizard - reported "no environment client key in the listing" every time
+        and drafted nothing. `guardian.yaml` already records the project, so the listing is one call
+        away rather than a reason to give up.
+        """
+        if self._env_payload:
+            return self._env_payload
+        pid = self.cfg.flagsmith.project_id
+        if self.p.mcp_call is None or not pid:
+            return []
+        try:
+            self._env_payload = V._results(self._mcp("list_project_environments", {"id": pid}))
+        except Exception:                                     # noqa: BLE001 - caller reports the skip
+            self._env_payload = []
+        return self._env_payload
+
     def step9_metrics(self) -> StepResult:
         """Drafts `policy.draft.yaml`, NOT policy.yaml: the live values are approved at I5."""
         if self.p.mcp_call is None or not self.cfg.flagsmith.sandbox_environment.id:
             return self._record("metrics", SKIPPED, "no Flagsmith key, so experiments cannot be listed")
-        env_key = next((str(e.get("api_key")) for e in self._env_payload
-                        if e.get("id") == self.cfg.flagsmith.sandbox_environment.id and e.get("api_key")), None)
+        sid = self.cfg.flagsmith.sandbox_environment.id
+        env_key = next((str(e.get("api_key")) for e in self._environments()
+                        if e.get("id") == sid and e.get("api_key")), None)
         if not env_key:
-            return self._record("metrics", SKIPPED, "no environment client key in the listing")
+            return self._record("metrics", SKIPPED,
+                                f"environment {sid} carries no client key in the project listing")
         try:
             exps = V._results(self._mcp("list_experiments", {"environment_api_key": env_key}))
         except Exception as e:
@@ -351,19 +432,30 @@ class Wizard:
                 continue
             # The id is what policy.yaml keys on, and the name is what a person can answer about,
             # so carry both and write the id (D-I5-03).
+            # `aggregation` comes along because it decides what a ceiling MEANS: on a mean-family
+            # metric a ceiling is in the metric's own units, and a draft that said `rate` would load
+            # fine and then be refused at evaluation time with ceiling_unit_mismatch.
             metrics = [(str(m.get("metric")), m.get("metric_name") or str(m.get("metric")),
-                        str(m.get("expected_direction") or ""))
+                        str(m.get("expected_direction") or ""), str(m.get("aggregation") or ""))
                        for m in (detail or {}).get("metrics", []) if m.get("metric") is not None]
             if not metrics:
                 continue
-            labels = [f"{mid} {name}" for mid, name, _ in metrics]
-            chosen = self.ch.ask_choice(f"Experiment {eid} ({exp.get('name')}) primary metric",
-                                        labels, labels[0])
+            labels = [f"{mid} {name}" for mid, name, _, _ in metrics]
+            if len(labels) == 1:
+                # Nothing to decide. Prompting would print the same string as the only choice and
+                # as the default, and wait for an answer that cannot differ.
+                chosen = labels[0]
+                self._say(f"Experiment {eid} ({exp.get('name')}): one metric, {chosen} - taken as primary")
+            else:
+                chosen = self.ch.ask_choice(f"Experiment {eid} ({exp.get('name')}) primary metric",
+                                            labels, labels[0])
             draft["primary_metric_map"][str(eid)] = chosen.split(" ", 1)[0]
-            for mid, name, direction in metrics:
+            for mid, name, direction, aggregation in metrics:
                 if mid in draft["metrics"]:
                     continue
-                hint = f"  {mid} {name}" + (f" (expected {direction})" if direction else "")
+                units = FAMILIES.get(aggregation) == MEAN_FAMILY
+                hint = (f"  {mid} {name}" + (f" (expected {direction})" if direction else "")
+                        + (f" [{aggregation}: a per-identity quantity, not a rate]" if units else ""))
                 # `kind` and `criticality` use policy.yaml's own vocabulary, not a friendlier one:
                 # the strict loader refuses anything else, so a draft in other words cannot merge.
                 kind = self.ch.ask_choice(f"{hint}: kind", ["standard", "failure_rate"], "standard")
@@ -371,33 +463,95 @@ class Wizard:
                 entry: dict[str, Any] = {"kind": kind,
                                          "criticality": "critical" if crit else "standard"}
                 if kind == "failure_rate":
-                    raw = self.ch.ask_text(f"{hint}: abs_ceiling, or blank for none", "")
+                    where = "in the metric's own units" if units else "as a rate in (0,1)"
+                    raw = self.ch.ask_text(f"{hint}: abs_ceiling {where}, or blank for none", "")
                     try:
                         entry["abs_ceiling"] = float(raw) if raw.strip() else None
                     except ValueError:
                         entry["abs_ceiling"] = None
+                    if entry["abs_ceiling"] is not None and units:
+                        entry["ceiling_unit"] = "absolute"
                 draft["metrics"][mid] = entry
-        p = self.root / "policy.draft.yaml"
-        p.write_text(DRAFT_HEADER + yaml.safe_dump(draft, sort_keys=False), encoding="utf-8")
+        p = self._merge_policy_draft(draft)
         return self._record("metrics", OK,
                             f"{len(draft['primary_metric_map'])} experiment(s) and "
                             f"{len(draft['metrics'])} metric(s) drafted into {p.name}; "
                             "nothing is approved until a person merges it into policy.yaml")
 
     def step10_slack(self) -> StepResult:
-        if not self.ch.confirm("Add the Slack channel? (off by default)"):
+        """One-way notices (K1/K2): a message says a gate is open; the person answers in the web UI.
+
+        Off on a bare Enter, like every other optional step. Two things worth knowing:
+
+        * **The channel id, not the name.** `#approvals` can be renamed or point somewhere else later;
+          `C0123ABCD` cannot. Slack accepts both and a renamed channel would silently redirect notices.
+        * **The token is verified by posting.** It used to be stored unverified, because `cli.py` builds
+          `live_probes` without Slack arguments and the poster was always `None` - so a typo surfaced
+          as silence weeks later. The poster now takes the token and channel as arguments, the way
+          `mcp_caller` takes the key, so the test message goes out before anything is written.
+        """
+        if not self.ch.confirm("Send Slack notices when an approval is needed? (off by default)"):
             return self._record("slack", SKIPPED, "not requested")
-        token = self._ask_secret("SLACK_BOT_TOKEN", "A bot token that may post to the review channel.")
+        token = self._ask_secret("SLACK_BOT_TOKEN", "A bot token (xoxb-...) that may post to the review channel.")
         if not token:
             return self._record("slack", SKIPPED, "no token")
+        self._say("  The channel ID, not its name: `#approvals` can be renamed or repointed later and notices\n"
+                  "  would follow it silently. In Slack, right-click the channel -> View channel details, and it\n"
+                  "  is the last line of that panel. It starts with C (or G for a private channel).\n"
+                  "  The bot must also be invited to the channel: `/invite @your-app` in it. A bot that was never\n"
+                  "  invited gets `not_in_channel`, which is permanent and not retried.\n"
+                  "  example: C0123ABCD")
+        channel = (self.ch.ask_text("Channel ID (not the name, e.g. C0123ABCD)") or "").strip()
+        if not channel:
+            return self._record("slack", SKIPPED, "no channel")
         if self.p.slack_post is not None:
-            ok, detail = V.slack_token(self.p.slack_post)
+            ok, detail = V.slack_token(lambda text: self.p.slack_post(text, token, channel))
             if not ok:
                 return self._record("slack", FAILED, detail)
         where = self.store.set("SLACK_BOT_TOKEN", token)
-        if "slack" not in self.cfg.channels:
-            self.cfg.channels.append("slack")
-        return self._record("slack", OK, f"stored in {where} ({tail(token)})")
+        self.cfg.slack.enabled = True
+        self.cfg.slack.channel = channel
+        return self._record("slack", OK, f"stored in {where} ({tail(token)}); notices to {channel}: "
+                                         + ", ".join(self.cfg.slack.notify))
+
+    def step10b_github_login(self) -> StepResult:
+        """The web UI's GitHub login (J5). Optional, and off on a bare Enter like every other extra.
+
+        This step did not exist until L: `guardian run --auth github` read three values that nothing
+        ever asked for, so the only way to get a login was to edit `.env` by hand after reading the
+        source. The session secret is GENERATED here rather than asked for, the same reasoning as the
+        approval secret - a person typing 32 random characters types a weak one.
+
+        Nothing is verified by calling GitHub: an OAuth app cannot be checked without a browser
+        round trip through a real redirect, so this stores what it is given and `guardian run` says
+        on startup whether login came up. The client secret is never echoed.
+        """
+        self._say("Optional. The UI is localhost-only and records answers as `local-operator` without it.\n"
+                  "  With it, only owners and admins of the configured repository may approve, and every\n"
+                  "  approval carries the GitHub login that gave it.\n"
+                  "  You need an OAuth app: github.com/settings/developers -> New OAuth App. Its callback URL\n"
+                  "  must be exactly <base url>/auth/callback - for a local run that is\n"
+                  "  http://127.0.0.1:8765/auth/callback.\n"
+                  "  Once these are set, `guardian run` turns login on by itself; no flag is needed.")
+        if not self.ch.confirm("Set up GitHub login for the web UI? (off by default)"):
+            return self._record("github_login", SKIPPED, "not requested")
+        client_id = (self.ch.ask_text("GITHUB_OAUTH_CLIENT_ID (e.g. Iv1.0123456789abcdef, empty to skip)", "") or "").strip()
+        if not client_id:
+            return self._record("github_login", SKIPPED, "no client id")
+        secret = self._ask_secret("GITHUB_OAUTH_CLIENT_SECRET", "The OAuth app's client secret. Not the fine-grained PAT from the GitHub step.")
+        if not secret:
+            return self._record("github_login", SKIPPED, "no client secret")
+        self.store.set("GITHUB_OAUTH_CLIENT_ID", client_id)
+        where = self.store.set("GITHUB_OAUTH_CLIENT_SECRET", secret)
+        made = ""
+        if not self.store.get("GUARDIAN_SESSION_SECRET"):
+            self.store.set("GUARDIAN_SESSION_SECRET", _secrets.token_hex(32))
+            made = "; session secret generated"
+        repo = self.cfg.github.repo
+        note = f"logins checked against {repo}" if repo else ("no repository is configured yet, so nothing can be "
+                                                              "checked: run the github step, or set GITHUB_REPO")
+        return self._record("github_login", OK if repo else FAILED,
+                            f"stored in {where} ({tail(secret)}){made}; {note}")
 
     def step11_approval_secret(self) -> StepResult:
         """GENERATED, never asked for. The one secret the person does not choose."""
@@ -428,7 +582,14 @@ class Wizard:
             lines += ["", "Nothing was skipped."]
         self.cfg.completed_steps.append("summary")
         path = save_config(self.cfg, root=self.root)
-        lines += ["", f"Wrote {path.name}. Secrets are NOT in it.", "Now run: guardian doctor"]
+        if not any(r.name == "metrics" for r in self.results):
+            lines += ["", "Not asked, on purpose: per-experiment metric policy. Setup collects credentials, not",
+                      "  a survey of your experiments. `guardian setup --only metrics` drafts it if you want it.",
+                      "  Until then, `guardian verdicts` says what is missing rather than staying silent:",
+                      "  `metric_undeclared` for a metric with no kind or criticality (it is judged as standard,",
+                      "  with no absolute ceiling), and `no_primary_metric` for an experiment with SEVERAL goal",
+                      "  metrics and no entry - one goal metric is taken as primary on its own."]
+        lines += ["", f"Wrote {path.name}. Secrets are NOT in it.", "Now run: guardian run"]
         self._say("\n".join(lines))
         return self._record("summary", OK, f"wrote {path.name}")
 
@@ -442,6 +603,7 @@ class Wizard:
             "llm": [self.step8_llm],
             "metrics": [self.step9_metrics],
             "slack": [self.step10_slack],
+            "github-login": [self.step10b_github_login],
             "approval": [self.step11_approval_secret],
         }
         if only:
@@ -455,17 +617,27 @@ class Wizard:
 
         self.step1_profile(profile)
         if self.cfg.profile == "demo":
-            self._say("demo profile: steps 2 to 10 are skipped entirely and everything runs fake.")
+            self._say("demo profile: the Flagsmith, GitHub, LLM and metrics steps are skipped and everything\n"
+                      "  runs fake. Slack notices are still offered: they need no Flagsmith or GitHub credential,\n"
+                      "  and the fake world opens real gates worth being told about.")
             for name in ("flagsmith_key", "targets", "client_key", "management_api",
-                         "github", "target_repo", "llm", "metrics", "slack"):
+                         "github", "target_repo", "llm", "metrics"):
                 self._record(name, SKIPPED, "demo profile")
+            self.step10_slack()
+            self.step10b_github_login()
             self.step11_approval_secret()
             self.step12_summary()
-            return 0
+            return 0 if all(r.status != FAILED for r in self.results) else 1
+        # Deliberately NOT step9_metrics. Setup's job is credentials and the configuration needed
+        # to use them; walking every experiment and asking about every metric is a survey of the
+        # operator's own data, it is slow, and nothing downstream waits on it. D-L-08 rests on the
+        # cost of not asking being VISIBLE, so the verdict has to carry it: `metric_undeclared` for a
+        # metric with no policy entry, `no_primary_metric` where several goal metrics leave a real
+        # choice unmade. It is there as `--only metrics` for whoever wants the draft (D-L-08).
         for step in (self.step2_flagsmith_key, self.step3_targets, self.step4_client_key,
                      self.step5_management_api, self.step6_github, self.step7_target_repo,
-                     self.step8_llm, self.step9_metrics, self.step10_slack,
-                     self.step11_approval_secret):
+                     self.step8_llm, self.step10_slack,
+                     self.step10b_github_login, self.step11_approval_secret):
             step()
         self.step12_summary()
         return 0 if all(r.status != FAILED for r in self.results) else 1
@@ -481,20 +653,44 @@ class Wizard:
         chosen = self.ch.ask_choice(f"Pick the {what}", labels, labels[0])
         return options[labels.index(chosen)]
 
-    def _write_cleanup_yaml(self, baselines: dict[str, list[list[str]]]) -> Path:
-        p = self.root / "cleanup.yaml"
-        doc = {
-            "repo_path": self.cfg.target_repo_path,
-            "branch_prefix": "guardian/",
-            "language_pack": "python",
-            "commands": {k: [" ".join(c) for c in v] for k, v in baselines.items()},
-            "limits": {"max_changed_lines": 120, "window_lines": 15, "model_tries": 3},
-            "excluded_globs": ["**/.git/**", "**/node_modules/**", "**/.venv/**", "**/build/**"],
-            "keep_patterns": ["trackEvent", "track_event"],
-            "llm_allowlist": ["*.py"],
+    def _write_cleanup_yaml(self, baselines: dict[str, list[list[str]]]) -> Path | None:
+        """Write `cleanup.yaml` INTO THE TARGET REPOSITORY, in the schema `cleanup.Config` actually accepts.
+
+        It used to write a differently shaped document into this project's own root (`D-I12-07`). Nothing read it:
+        `Config.load` reads `<target repo>/cleanup.yaml`, and the keys that file carried - `repo_path`,
+        `language_pack`, `limits`, `excluded_globs`, `llm_allowlist` - are rejected outright by the strict loader,
+        with `commands` as lists where the loader wants strings. So `guardian setup` appeared to configure a
+        repository and in fact configured nothing, and a first cleanup refused it for having no test command.
+
+        An existing file is never overwritten: a hand-tuned `window_lines` or `keep_patterns` is worth more than
+        anything guessed here.
+        """
+        target = (self.cfg.target_repo_path or "").strip()
+        if not target:
+            return None
+        p = Path(target) / "cleanup.yaml"
+        if p.exists():
+            self._say(f"{p} exists already; left as it is (it travels with the repository and may be hand-tuned)")
+            return p
+        doc: dict = {
+            "sdk_calls": ["get_feature_value", "is_feature_enabled"],
+            "exclude": ["**/*.lock"],
+            "keep_patterns": ["track_event(", "trackEvent("],
+            "window_lines": 15,
+            "max_changed_lines": "auto",
+            "commands": {k: " ".join(v[0]) for k, v in baselines.items() if v},
         }
-        p.write_text("# cleanup.yaml - written by `guardian setup`, safe to edit.\n"
+        p.write_text("# cleanup.yaml - written by `guardian setup`, safe to edit by hand.\n"
+                     "# Read from INSIDE this repository by guardian/cleanup.py Config.load, so it travels with it.\n"
+                     "#   sdk_calls       how this app reads flags; a reference is found by these calls\n"
+                     "#   keep_patterns   conversion/analytics calls a cleanup must leave untouched\n"
+                     "#   window_lines    an edit must sit within this many lines of a flag reference\n"
+                     "#   commands        lint/build/test. A `test` command is REQUIRED: a cleanup is judged by\n"
+                     "#                   running it before and after the edits, and is refused without it.\n"
                      + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+        if "test" not in doc["commands"]:
+            self._say(f"WARNING: no test command was accepted, so {p} has none. `guardian cleanup` will refuse this "
+                      "repository until one is added - see docs/TEST_READINESS_PROMPT.md")
         return p
 
 

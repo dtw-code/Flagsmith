@@ -168,3 +168,74 @@ def test_doctor_fixtures_fail_on_shape_drift(tmp_path):
     (d / "E01.json").write_text(json.dumps(doc))
     bad = {n: msg for n, ok, msg in doctor.check_fixtures(d) if not ok}
     assert list(bad) == ["fixture_E01"] and "ci_low" in bad["fixture_E01"] and "surprise_field" in bad["fixture_E01"]
+
+
+# ------------------------------------------------------------- a transport error must say WHY
+class _DeadTransport:
+    """Raises the way a dropped or expired MCP session does."""
+
+    def __init__(self, exc):
+        self.exc = exc
+
+    def call(self, tool, args):
+        raise self.exc
+
+
+def test_a_transport_failure_keeps_the_reason_not_just_the_class_name():
+    """`transport error: MCPError` on its own cannot tell an expired session from a rate limit."""
+    from guardian.sources.mcp import McpResultsSource
+    src = McpResultsSource(transport=_DeadTransport(RuntimeError("session expired after 1800s")))
+    res = src.call("list_organizations", {})
+    assert not res.ok
+    assert "RuntimeError" in res.text and "session expired after 1800s" in res.text
+
+
+def test_the_transport_error_text_stays_bounded():
+    from guardian.sources.mcp import McpResultsSource
+    src = McpResultsSource(transport=_DeadTransport(RuntimeError("x" * 5000)))
+    assert len(src.call("list_organizations", {}).text) < 600
+
+
+def test_the_live_transport_scrubs_the_reason_before_reporting_it():
+    """A transport error can echo the request headers, so the key must not reach the text (B1)."""
+    from guardian.gateway.mcp_client import McpTransport
+    t = object.__new__(McpTransport)
+    t._redact = lambda s: s.replace("fs_master_SECRET", "***")
+    t._session = type("S", (), {"call_tool": lambda self, *a: None})()
+    t._submit = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("401 for key fs_master_SECRET"))
+    res = McpTransport.call(t, "list_organizations", {})
+    assert not res.ok and "fs_master_SECRET" not in res.text and "***" in res.text
+
+
+def test_an_exception_group_is_flattened_to_what_actually_failed():
+    """anyio wraps every connect failure in one, so the wrapper's name identified nothing."""
+    from guardian.gateway.mcp_client import describe_exception
+    grp = ExceptionGroup("unhandled", [ConnectionRefusedError("[Errno 111] Connection refused")])
+    out = describe_exception(grp)
+    assert "ExceptionGroup" not in out and "Connection refused" in out
+    assert out.startswith("ConnectionRefusedError")
+
+
+def test_a_nested_group_is_flattened_too_and_stays_bounded():
+    from guardian.gateway.mcp_client import describe_exception
+    inner = ExceptionGroup("inner", [ValueError("a"), ValueError("b")])
+    out = describe_exception(ExceptionGroup("outer", [inner]))
+    assert "ValueError: a" in out and "ValueError: b" in out and len(out) < 300
+
+
+def test_the_connect_error_names_the_cause_not_the_wrapper():
+    """`MCP connect failed: ExceptionGroup` was every connect failure there is."""
+    from guardian.gateway import mcp_client as mc
+    t = object.__new__(mc.McpTransport)
+    t._redact = None
+    t._start_error = ExceptionGroup("g", [PermissionError("401 Unauthorized")])
+    with pytest.raises(mc.TransportError) as ei:
+        if t._start_error is not None:
+            raise mc.TransportError(f"MCP connect failed: {mc.describe_exception(t._start_error, t._redact)}")
+    assert "401 Unauthorized" in str(ei.value) and "ExceptionGroup" not in str(ei.value)
+
+
+def test_a_plain_exception_is_unchanged_by_the_flattening():
+    from guardian.gateway.mcp_client import describe_exception
+    assert describe_exception(ValueError("boom")) == "ValueError: boom"
+    assert describe_exception(ValueError()) == "ValueError"

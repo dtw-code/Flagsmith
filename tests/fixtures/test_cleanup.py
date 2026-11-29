@@ -66,7 +66,7 @@ def test_s10_cleanup_then_pr_approval(tmp_path):
     assert status(conn, pid) == "PR_RAISED"
     j = job(conn, pid)
     wt = Path(j["worktree_path"])
-    assert (wt / ".git").exists() and git.default_branch(wt) == j["branch"] and j["branch"].startswith("guardian/")
+    assert (wt / ".git").exists() and git.current_branch(wt) == j["branch"] and j["branch"].startswith("guardian/")
     assert git.head_sha(repo) == main_head and git.is_clean(repo)         # your main branch and files are untouched
     # the cleanup itself
     shop = (wt / "shop.py").read_text()
@@ -411,3 +411,202 @@ def test_a_lost_cleanup_dir_does_not_wedge_an_approved_job_at_a3(tmp_path):
     assert again["plan_hashes"] == asked["plan_hashes"] and again["evidence_hash"] == asked["evidence_hash"]
     rec = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "ARTEFACTS_RECOVERED"]
     assert rec and sorted(rec[0]["recovered"]) == ["after", "baseline", "residual"]
+
+
+# ------------------------------------------------------------------------------------ I12: repository readiness
+def _rewrite_cleanup_yaml(repo, **changes):
+    """Change the target repo's cleanup.yaml and commit it, so the worktree the job cuts carries the change."""
+    p = Path(repo) / "cleanup.yaml"
+    cfg = __import__("yaml").safe_load(p.read_text(encoding="utf-8"))
+    cfg.update(changes)
+    p.write_text(__import__("yaml").safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    git.run(["add", "-A"], repo)
+    git.run([*git.IDENT, "commit", "-q", "-m", "change cleanup.yaml"], repo)
+
+
+def test_a_repo_with_no_test_command_is_refused_before_any_edit(tmp_path):
+    """Readiness (`D-I12-05`): lint and build cannot tell whether a cleanup changed behaviour, so a repository
+    without tests is not a repository a model may be let loose on. The old check only refused when ALL THREE
+    commands were missing."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    _rewrite_cleanup_yaml(repo, commands={"lint": "{python} -m compileall -q ."})
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "no_test_command", res
+    assert "configures no `test` command" in res["reason"]           # the rest of the sentence is truncated at 300
+    assert status(conn, pid) == "CLEANUP_FAILED"
+    assert not conn.execute("SELECT COUNT(*) FROM file_edits").fetchone()[0]        # nothing was edited
+
+
+def test_a_repo_whose_tests_collect_nothing_is_refused(tmp_path):
+    """A cleanup verified against an empty suite is not verified."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    _rewrite_cleanup_yaml(repo, commands={"lint": "{python} -m compileall -q .",
+                                          "test": "{python} -m pytest -q -p no:cacheprovider --collect-only -k zzz_nothing"})
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "no_tests", res
+    assert "no test was collected" in res["reason"]
+    assert status(conn, pid) == "CLEANUP_FAILED"
+
+
+def test_the_baseline_records_skipped_as_well_as_passed(tmp_path):
+    """`skipped` has to be measured, or a cleanup that turns passing tests into skips cannot be seen at all."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    assert clean(rt, pid, tmp_path)["outcome"] == "pr_raised"
+    base = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "BASELINE_DONE"][0]
+    after = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "VERIFICATION_DONE"][0]
+    for rec in (base, after):
+        assert isinstance(rec["tests_skipped"], int) and isinstance(rec["tests_ran"], int)
+    assert base["tests_ran"] >= base["tests_passed"] > 0
+
+
+def test_the_pr_body_states_the_test_counts_before_and_after(tmp_path):
+    """What a code owner reads before merging. Deterministic: parsed from the runner's output, never a model's word."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    shown = {}
+
+    def a3(req):
+        shown["body"] = req
+        return APPROVE
+
+    rt.channel = ScriptedChannel([APPROVE, a3])
+    assert clean(rt, pid, tmp_path)["outcome"] == "pr_raised"
+    pr = rt.github.find_pr(job(conn, pid)["branch"])
+    body = pr["body"]
+    base = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "BASELINE_DONE"][0]
+    after = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "VERIFICATION_DONE"][0]
+    assert "| | before | after |" in body
+    assert f"| passed | {base['tests_passed']} | {after['tests_passed']}" in body
+    assert f"| skipped | {base['tests_skipped']} | {after['tests_skipped']}" in body
+    assert "not summarised by a model" in body
+    # the demo cleanup really does drop two passing tests, so the warning must be there and must name the numbers
+    assert after["tests_passed"] < base["tests_passed"]
+    assert f"fewer tests pass than before this change** ({base['tests_passed']} to {after['tests_passed']}" in body
+    assert "lost coverage rather than a regression" in body
+    assert "fewer tests pass" in " ".join(shown["body"]["evidence_lines"])      # and the A3 gate said it too
+
+
+# ------------------------------- the PR base is the remote's default branch, and must be related
+def test_the_pr_opens_against_the_configured_base_not_the_local_head(tmp_path):
+    """`git.default_branch` returned `rev-parse HEAD`, and A3 believed the name. A target repo on a
+    working branch proposed that branch as the base, and an unpushed branch is on no remote, so
+    every PR attempt failed with "base branch ... is not on the remote"."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    base = rt.github.base_branch
+    git.run(["checkout", "-q", "-b", "test-suite"], repo)         # exactly the operator's situation
+    assert git.current_branch(repo) == "test-suite" != base
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    clean(rt, pid, tmp_path)
+    cmd = next(c for c in json.loads(Path(rt.github.path).read_text())["commands"] if "pr create" in c)
+    assert f"--base {base}" in cmd, cmd
+    assert "test-suite" not in cmd, "the checked-out branch must not become the PR base"
+
+
+def test_a_cleanup_branched_off_an_unrelated_branch_is_refused(tmp_path):
+    """The cleanup branches from the target repo's HEAD. If that is not on the base branch, the PR
+    would carry every commit by which the two diverged alongside the flag removal."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    base = rt.github.base_branch
+    git.run(["checkout", "-q", "-b", "working"], repo)
+    (Path(repo) / "unrelated.txt").write_text("unrelated work by someone else", encoding="utf-8")
+    git.run(["add", "-A"], repo)
+    git.run([*git.IDENT, "commit", "-m", "unrelated work"], repo)  # now `working` is ahead of base
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "base_branch_unrelated", res
+    assert base in res["reason"] and "working" in res["reason"]
+    assert "run the cleanup again" in res["reason"]
+
+
+def test_a_base_branch_with_no_local_copy_does_not_block(tmp_path):
+    """Nothing to compare against is not evidence of a problem."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    git.run(["branch", "-m", "only-branch"], repo)                # the base name now exists nowhere
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] != "base_branch_unrelated", res
+
+
+# ------------------------------- an expired A3 approval must lead back to the question, not a wall
+def test_an_expired_a3_approval_asks_again_instead_of_wedging(tmp_path):
+    """Routing asked "is there an approval", `push_branch` asked "is there a FRESH one". Once the
+    hour was up the graph went to `push_branch` for ever, which refused with a message promising
+    "ask again" that nothing ever honoured: the proposal became unapprovable."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    clean(rt, pid, tmp_path)                                       # through A2 and A3, PR raised
+    conn.execute("UPDATE approvals SET issued_at=? WHERE proposal_id=? AND gate='A3'",
+                 ("2000-01-01T00:00:00+00:00", pid))               # the approval is now ancient
+    conn.execute("UPDATE proposals SET status='PR_PENDING_APPROVAL' WHERE proposal_id=?", (pid,))
+    conn.commit()
+    rt.channel = ScriptedChannel([])                               # nobody is there to answer
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] != "approval_expired", res
+    assert res["stage"] == "request_a3", f"it must route back to the question, not to the push: {res}"
+    assert status(conn, pid) == "PR_PENDING_APPROVAL", "and stay answerable"
+
+
+def test_a_fresh_a3_approval_still_goes_straight_to_the_push(tmp_path):
+    """The routing shortcut must survive: an approval inside its ttl is not re-asked."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    clean(rt, pid, tmp_path)
+    conn.execute("UPDATE proposals SET status='PR_PENDING_APPROVAL' WHERE proposal_id=?", (pid,))
+    conn.commit()
+    rt.channel = ScriptedChannel([])
+    res = clean(rt, pid, tmp_path)
+    assert res["stage"] == "push_branch", f"a valid approval must not be re-asked: {res}"
+
+
+# ------------------------------------------------------------------------------------ a red suite is feedback, not the end
+def _red():
+    """A diff that passes every validator and still changes behaviour, so the repo's own tests catch it."""
+    bad = good()
+    bad[2] = {**bad[2], "new": '    return "Buy now!!"\n'}
+    return bad
+
+
+def test_a_red_suite_is_fed_back_to_the_model_and_a_second_try_can_succeed(tmp_path):
+    """`verify` had no retry: one collateral test ended the cleanup even where the fix was legal and
+    the model was never told. Removing a flag invalidates assumptions in shared tests that never name
+    it, which is exactly when another go is worth having."""
+    coder = ScriptedCoder([_red(), good()])                     # first diff goes red, second is the real one
+    rt, conn, source, store, repo, pid = verified_world(tmp_path, coder=coder)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "pr_raised", res                   # it recovered instead of failing
+    assert coder.calls == 2
+    told = coder.feedback[1]                                    # what the second attempt was given
+    assert any("tests that passed before now fail" in f for f in told), told
+    retries = [e["detail"] for e in audit.show(conn, pid) if e["type"] == "VERIFICATION_RETRY"]
+    assert len(retries) == 1 and retries[0]["left"] == 2 and retries[0]["failed_tests"]
+    # the losing attempt left nothing behind: the accepted diff is the only thing committed
+    wt = Path(job(conn, pid)["worktree_path"])
+    assert "Buy now!!" not in (wt / "shop.py").read_text()
+    assert git.run(["rev-list", "--count", f"{job(conn, pid)['base_sha']}..HEAD"], wt) == "1"
+
+
+def test_the_checks_run_once_when_the_first_diff_is_already_green(tmp_path):
+    """The retry must not cost a second suite run on the normal path: `verify` reuses what
+    `generate_edits` already recorded rather than running everything again."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path)
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    assert clean(rt, pid, tmp_path)["outcome"] == "pr_raised"
+    done = [e for e in audit.show(conn, pid) if e["type"] == "VERIFICATION_DONE"]
+    assert len(done) == 1 and done[0]["detail"]["problems"] == []
+    runs = {r["kind"] for r in conn.execute("SELECT kind FROM verification_runs WHERE job_id=?", (f"job_{pid}",))}
+    assert runs == {f"{p}_{k}" for p in ("baseline", "after") for k in ("lint", "build", "test")}
+
+
+def test_a_failing_test_in_a_file_the_cleanup_may_not_touch_says_so(tmp_path):
+    """Fix 3: a file with no reference to the flag is untouchable by rule, so the model must not burn
+    attempts on it and the operator needs to know the failure is theirs."""
+    rt, conn, source, store, repo, pid = verified_world(tmp_path, coder=ScriptedCoder([_red()]))
+    rt.channel = ScriptedChannel([APPROVE, APPROVE])
+    res = clean(rt, pid, tmp_path)
+    assert res["outcome"] == "verification_failed"
+    hint = [f for f in rt.coder.feedback[1] if "no reference to" in f or "mentions" in f]
+    assert hint, rt.coder.feedback[1]
+    assert "checkout_cta" in hint[0]

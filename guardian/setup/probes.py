@@ -162,8 +162,11 @@ def llm_caller(api_key: str, base_url: str = "https://openrouter.ai/api/v1"):
     return call
 
 
-def slack_poster(token: str, channel: str):
-    def post(text: str) -> Any:
+def slack_poster():
+    """(text, token, channel) -> payload. The credentials are arguments, not captured at build time,
+    because step 10 asks for them and must verify them before storing anything. Built unconditionally
+    for that reason: wiring it from stored credentials meant it was always `None` in a real run."""
+    def post(text: str, token: str, channel: str) -> Any:
         body = json.dumps({"channel": channel, "text": text}).encode()
         return _json_request("https://slack.com/api/chat.postMessage", method="POST", data=body,
                              headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
@@ -171,8 +174,7 @@ def slack_poster(token: str, channel: str):
 
 
 # --------------------------------------------------------------------------- assembly
-def live_probes(mcp_url: str, api_url: str = "", *, openrouter_key: str = "",
-                slack_token: str = "", slack_channel: str = "") -> Probes:
+def live_probes(mcp_url: str, api_url: str = "", *, openrouter_key: str = "") -> Probes:
     """What `guardian setup` passes to the wizard when a person runs it for real."""
     return Probes(
         mcp_call=mcp_caller(mcp_url),
@@ -181,5 +183,5 @@ def live_probes(mcp_url: str, api_url: str = "", *, openrouter_key: str = "",
         github_call=github_caller(),
         run_cmd=command_runner(),
         llm_call=llm_caller(openrouter_key) if openrouter_key else None,
-        slack_post=slack_poster(slack_token, slack_channel) if slack_token and slack_channel else None,
+        slack_post=slack_poster(),
     )

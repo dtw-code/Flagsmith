@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 
 from . import doctor
@@ -33,6 +34,17 @@ class NotWired(Exception):
     pass
 
 
+def github_mode_for(cfg) -> str:
+    """fake | real, from `guardian.yaml` unless the environment overrides it for one run.
+
+    It used to be read from GITHUB_MODE alone, defaulting to "fake". Setup never set that variable,
+    so an install with a verified token and repository still opened `fake://` pull requests while
+    every banner named the real repository - there was nothing anywhere saying which GitHub was
+    meant. The config now answers, and the variable remains the one-off override it always was.
+    """
+    return os.environ.get("GITHUB_MODE") or getattr(getattr(cfg, "github", None), "mode", "") or "fake"
+
+
 def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=None) -> Runtime:
     policy = load(ROOT / "policy.yaml")
     cfg = load_config(root=ROOT)
@@ -44,6 +56,7 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
         raise NotWired(f"RESULTS_SOURCE must be fixtures or mcp, got {source_name!r}")
     conn = db.open_db(db_path())
     source = FixtureResultsSource(clock=FixtureClock(CLOCK_FILE))
+    policy = replace(policy, allowed_environments=source.monitored_environments(policy))
     # The credential broker (plan section 7.2). Adapters get their secrets through it, so every
     # value handed out is registered with the redactor BY VALUE and a missing secret in a
     # non-interactive run fails closed with an audited skip instead of a blank string. It reads
@@ -58,21 +71,23 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
     store = FakeFlagStore(source.docs, path=os.environ.get("FAKE_STORE_PATH", FAKE_STORE_FILE))
     source.overlay = store
     worktree_root = os.environ.get("WORKTREE_ROOT", ".guardian/worktrees")
-    github_mode = os.environ.get("GITHUB_MODE", "fake")
+    github_mode = github_mode_for(cfg)
     if github_mode == "real":                                       # a real repository: needs GITHUB_REPO and a fine-grained GITHUB_TOKEN
         try:
             # `broker.require` is an argument here, so a missing token used to escape as MissingSecret before
             # RealGithub could check anything, and the CLI showed a traceback instead of the actionable message.
             # The test for this only ever passed on a machine that happened to have a token (`D-I9-07`).
             github = RealGithub(os.environ.get("GITHUB_REPO") or cfg.github.repo,
-                                broker.require("GITHUB_TOKEN", "push a branch and open a pull request"))
+                                broker.require("GITHUB_TOKEN", "push a branch and open a pull request"),
+                                base_branch=cfg.github.default_branch)
         except (GithubError, MissingSecret) as e:
             raise NotWired(str(e)) from e
         remote_url = os.environ.get("GITHUB_REMOTE_URL", github.remote_url)
         github.remote_url = remote_url
         secrets += gitmod.secret_forms(broker.optional("GITHUB_TOKEN", "git credential forms"))
     elif github_mode == "fake":
-        github = FakeGithub(os.environ.get("FAKE_GITHUB_PATH", FAKE_GITHUB_FILE), os.environ.get("FAKE_REMOTE_PATH", FAKE_REMOTE))
+        github = FakeGithub(os.environ.get("FAKE_GITHUB_PATH", FAKE_GITHUB_FILE), os.environ.get("FAKE_REMOTE_PATH", FAKE_REMOTE),
+                        base_branch=cfg.github.default_branch)
     else:
         raise NotWired(f"GITHUB_MODE must be fake or real, got {github_mode!r}")
     backends = {"mgmt": store.backend("mgmt"), "mcp": store.backend("mcp"),
@@ -106,7 +121,8 @@ def build_runtime(*, max_cycles: int = 1, advance_clock: bool = False, channel=N
     return Runtime(policy=policy, conn=conn, gateway=gw, channel=channel or CliChannel(), source=source,
                    evidence_dir=Path(".guardian/evidence"), advance_clock=advance_clock, wait_between_cycles=False,
                    max_cycles=max_cycles, prober=prober, repo_path=os.environ.get("TARGET_REPO_PATH", DEMO_REPO),
-                   worktree_root=worktree_root, github=github, coder=OpenRouterCoder() if os.environ.get("CODER") == "openrouter" else ScriptedCoder(), **extra)
+                   worktree_root=worktree_root, github=github, coder=OpenRouterCoder() if os.environ.get("CODER") == "openrouter" else ScriptedCoder(),
+                   notices=build_notices(cfg, broker), **extra)
 
 
 
@@ -122,6 +138,18 @@ def db_path() -> str:
     if os.environ.get("RESULTS_SOURCE") == "mcp":
         return REPLAY_DB if os.environ.get("GUARDIAN_REPLAY_DIR") else LIVE_DB
     return ".guardian/guardian.db"
+
+
+def build_notices(cfg, broker):
+    """The Slack notifier, or a disabled one that says why. Never raises, so a half-configured channel
+    cannot stop `guardian run` from starting.
+
+    Taking the token through the broker is what keeps it out of everything else: `broker.optional`
+    registers the value with the redactor, so the token is masked in audit payloads, logs and notice
+    text without this file doing anything about it.
+    """
+    from .notify import setup as notify_setup
+    return notify_setup.build(cfg, broker)
 
 
 def build_coder(cfg, broker, *, channel=None):
@@ -162,6 +190,7 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
     and faking freshness for an irreversible call is exactly what must not happen (`D-I8-03`).
     """
     from .gateway.mcp_client import McpTransport, TransportError
+    from .refresh import recompute_port
     from .sources.mcp import McpResultsSource
 
     if mode not in ("dry_run", "live"):
@@ -194,6 +223,7 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
     if mode == "live":
         from .adapters.live import LiveProber, LiveWriteRefused, McpWriteBackend, MgmtBackend
         allowed = tuple(policy.allowed_environments)
+        production = tuple(policy.production_environments)
         # Every environment key up front: a live apply resumed in a fresh process (status SHIFTING or PARTIAL) skips
         # discovery, and the gateway injects the key by environment id, so an empty registry would refuse the retry.
         for e in source.environments():
@@ -203,8 +233,8 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
         try:
             backends = {
                 "mgmt": MgmtBackend(cfg.flagsmith.api_url, broker.require("FLAGSMITH_API_KEY", "end the experiment and shift traffic"),
-                                    allowed_envs=allowed),
-                "mcp": McpWriteBackend(source.transport, allowed_envs=allowed),
+                                    allowed_envs=allowed, production_envs=production),
+                "mcp": McpWriteBackend(source.transport, allowed_envs=allowed, production_envs=production),
             }
 
             def _experiment_of(row: dict) -> dict:
@@ -227,21 +257,31 @@ def _build_live_runtime(policy, cfg, mode: str, *, max_cycles: int, channel=None
     # Cleanup wiring (I9): the live target repository, a worktree root of its own, and the coder. GitHub stays fake
     # unless GITHUB_MODE=real, and nothing can push anyway without an A3 approval token.
     repo = os.environ.get("TARGET_REPO_PATH") or cfg.target_repo_path or None
-    github = FakeGithub(os.environ.get("FAKE_GITHUB_PATH", FAKE_GITHUB_FILE), os.environ.get("FAKE_REMOTE_PATH", FAKE_REMOTE))
-    if os.environ.get("GITHUB_MODE") == "real":
+    github = FakeGithub(os.environ.get("FAKE_GITHUB_PATH", FAKE_GITHUB_FILE), os.environ.get("FAKE_REMOTE_PATH", FAKE_REMOTE),
+                        base_branch=cfg.github.default_branch)
+    if github_mode_for(cfg) == "real":
         try:
             github = RealGithub(os.environ.get("GITHUB_REPO") or cfg.github.repo,
-                                broker.require("GITHUB_TOKEN", "push a branch and open a pull request"))
+                                broker.require("GITHUB_TOKEN", "push a branch and open a pull request"),
+                                base_branch=cfg.github.default_branch)
         except GithubError as e:
             raise NotWired(str(e)) from e
+    # The pre-cycle recompute (allowed in dry_run too: it changes nothing that is served, `refresh.py`).
+    # A replay has no network and a pinned clock, so there is nothing to ask and nothing to ask it of.
+    recompute = None
+    if not replay and policy.refresh_before_cycle:
+        recompute = recompute_port(api_base=cfg.flagsmith.api_url,
+                                   api_key=broker.require("FLAGSMITH_API_KEY", "ask for a results recompute"),
+                                   policy=policy, source=source, conn=conn, kill_switch=gw.kill_switch)
     worktree_root = os.environ.get("WORKTREE_ROOT", ".guardian/live_worktrees")
     if mode == "live":                      # dry_run keeps its I8 guarantee: no write backend of any kind exists
         gw.backends.setdefault("git", GitBackend(worktree_root, github.remote_url,
                                                  broker.optional("GITHUB_TOKEN", "git push")
-                                                 if os.environ.get("GITHUB_MODE") == "real" else None))
+                                                 if github_mode_for(cfg) == "real" else None))
         gw.backends.setdefault("gh", GhBackend(github))
     return Runtime(policy=policy, conn=conn, gateway=gw, channel=channel or CliChannel(), source=source,
                    evidence_dir=Path(".guardian/evidence"), advance_clock=False, wait_between_cycles=True,
                    max_cycles=max_cycles, prober=prober, repo_path=repo, worktree_root=worktree_root,
                    cleanup_dir=os.environ.get("CLEANUP_DIR", ".guardian/live_cleanup"),
-                   github=github, coder=build_coder(cfg, broker, channel=channel), **extra)
+                   github=github, coder=build_coder(cfg, broker, channel=channel),
+                   notices=build_notices(cfg, broker), recompute=recompute, **extra)

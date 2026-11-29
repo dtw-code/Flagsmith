@@ -3,7 +3,7 @@
   "content": [
     {
       "type": "text",
-      "text": "{\"result\":[{\"id\":119157,\"uuid\":\"459b7b0c-7158-48db-b02f-2e1ffb3bb6b7\",\"name\":\"Production\",\"api_key\":\"PHdJeihFuN7pb3DwibkJof\",\"description\":null,\"project\":55611,\"minimum_change_request_approvals\":null,\"allow_client_traits\":true,\"banner_text\":null,\"banner_colour\":null,\"hide_disabled_flags\":null,\"use_mv_v2_evaluation\":true,\"use_identity_composite_key_for_hashing\":true,\"hide_sensitive_data\":false,\"use_v2_feature_versioning\":true,\"use_identity_overrides_in_local_eval\":true,\"is_creating\":false},{\"id\":119158,\"uuid\":\"ffca0e58-d4c2-4b27-80c2-00163cd854c2\",\"name\":\"Development\",\"api_key\":\"fs_test_FAKE_0000\",\"description\":null,\"project\":55611,\"minimum_change_request_approvals\":null,\"allow_client_traits\":true,\"banner_text\":null,\"banner_colour\":null,\"hide_disabled_flags\":null,\"use_mv_v2_evaluation\":true,\"use_identity_composite_key_for_hashing\":true,\"hide_sensitive_data\":false,\"use_v2_feature_versioning\":true,\"use_identity_overrides_in_local_eval\":true,\"is_creating\":false}]}",
+      "text": "{\"result\":[{\"id\":119157,\"uuid\":\"459b7b0c-7158-48db-b02f-2e1ffb3bb6b7\",\"name\":\"Production\",\"api_key\":\"PRODFAKE00000000000000\",\"description\":null,\"project\":55611,\"minimum_change_request_approvals\":null,\"allow_client_traits\":true,\"banner_text\":null,\"banner_colour\":null,\"hide_disabled_flags\":null,\"use_mv_v2_evaluation\":true,\"use_identity_composite_key_for_hashing\":true,\"hide_sensitive_data\":false,\"use_v2_feature_versioning\":true,\"use_identity_overrides_in_local_eval\":true,\"is_creating\":false},{\"id\":119158,\"uuid\":\"ffca0e58-d4c2-4b27-80c2-00163cd854c2\",\"name\":\"Development\",\"api_key\":\"fs_test_FAKE_0000\",\"description\":null,\"project\":55611,\"minimum_change_request_approvals\":null,\"allow_client_traits\":true,\"banner_text\":null,\"banner_colour\":null,\"hide_disabled_flags\":null,\"use_mv_v2_evaluation\":true,\"use_identity_composite_key_for_hashing\":true,\"hide_sensitive_data\":false,\"use_v2_feature_versioning\":true,\"use_identity_overrides_in_local_eval\":true,\"is_creating\":false}]}",
       "annotations": null,
       "meta": null
     }
@@ -14,7 +14,7 @@
         "id": 119157,
         "uuid": "459b7b0c-7158-48db-b02f-2e1ffb3bb6b7",
         "name": "Production",
-        "api_key": "PHdJeihFuN7pb3DwibkJof",
+        "api_key": "PRODFAKE00000000000000",
         "description": null,
         "project": 55611,
         "minimum_change_request_approvals": null,

@@ -35,6 +35,19 @@ LIVE_EXPERIMENTS = {
     "438": "380",     # payment_broski (earlier id)  -> Payment Success Rate
 }
 
+# The LearnLoop experiment lab, project 56888 / Development 121707, created 2026-11-28. Five running
+# experiments, one per rung of the ladder, each with the metric it declares in Flagsmith. The verdicts
+# they actually reached live are recorded in `checkpoints/LAB1.md`.
+LAB_EXPERIMENTS = {
+    "1724": "1767",   # E1 pricing layout  -> subscription_started  (WINNER)
+    "1725": "1768",   # E2 quiz timer      -> quiz_passed           (HARMFUL_VARIANT)
+    "1726": "1769",   # E3 help widget     -> support_ticket_opened (SYSTEMIC_FAILURE)
+    "1727": "1770",   # E4 lesson loading  -> lesson_load_ms, MEAN  (SEVERE_HARM)
+}
+# E5 has TWO goal metrics and no primary named, on purpose: see the test at the bottom of this file.
+LAB_NO_PRIMARY = "1728"
+LAB_GOAL_METRICS = ("1771", "1772")   # daily_return, streak_continued
+
 
 @pytest.fixture(scope="module")
 def policy():
@@ -77,8 +90,10 @@ def test_the_approved_thresholds_are_unchanged(policy):
     assert policy.max_results_age_minutes == 30, \
         "approved at I5: refresh an experiment with `guardian sim --send`, do not raise this"
     assert policy.win_probability_semantics == "good_direction", "settled at I4"
-    assert tuple(policy.allowed_environments) == (119158,), (
-        "Development only; Production (119157) is never listed")
+    assert tuple(policy.allowed_environments) == (121707,), (
+        "project 56888 Development only; Production (121708) is never listed. This moved from the "
+        "previous account's 119158 when setup was re-run; it is merged from policy.draft.yaml by a "
+        "person, and `preflight.environments_check` refuses to start quiet if the two disagree")
 
 
 def test_381_is_the_only_critical_live_metric(policy):
@@ -145,6 +160,64 @@ def test_the_live_payloads_reach_the_approved_verdicts(policy, exp_id, expect, n
     v = stats.evaluate(ev, policy)
     assert (v.verdict, v.next_node) == (expect, node)
     assert "no_primary_metric" not in v.codes(), "the I5 policy resolves a primary metric for both"
+
+
+# --------------------------------------------------------------- the LearnLoop experiment lab
+def test_every_lab_experiment_has_the_primary_metric_it_declares(policy):
+    for exp, metric in LAB_EXPERIMENTS.items():
+        assert policy.primary_metric_map.get(exp) == metric, \
+            f"lab experiment {exp} declares metric {metric} in Flagsmith"
+
+
+def test_every_lab_metric_has_a_policy_entry(policy):
+    """Without an entry a metric is judged as standard with no ceiling - a default, not a decision."""
+    declared = set(LAB_EXPERIMENTS.values()) | set(LAB_GOAL_METRICS)
+    missing = {m for m in declared if m not in policy.metrics}
+    assert not missing, f"no metrics entry for lab metric(s) {sorted(missing)}"
+
+
+def test_the_support_ticket_ceiling_is_the_one_control_itself_breaches(policy):
+    """E3 exists to produce SYSTEMIC_FAILURE, which only happens on a CONTROL-side breach.
+
+    Live traffic on 1726 put control at 0.2279 with a Wilson lower bound of 0.2060 and the variant at
+    0.2137 (bound 0.1922). A ceiling at or below the *control* bound is what makes the verdict
+    SYSTEMIC_FAILURE rather than HARMFUL_VARIANT - the opposite of the window metric 381 has to sit in.
+    """
+    mp = policy.metrics["1769"]
+    assert mp.kind == "failure_rate", "only a failure_rate metric activates abs_ceiling"
+    assert mp.criticality == "critical", "E3 is meant to raise an alert and route to notify_only"
+    control = wilson_lower(297, 1303, policy.wilson_z)
+    assert control == pytest.approx(0.2060, abs=5e-3)
+    assert mp.abs_ceiling < control, \
+        f"ceiling {mp.abs_ceiling} must sit BELOW control's bound {control:.4f} for SYSTEMIC_FAILURE"
+
+
+def test_the_lab_mean_metric_is_judged_and_carries_no_ceiling(policy):
+    """1770 is the lab's only mean-family metric; a ceiling on it would mask the harm it demonstrates."""
+    assert "mean" in policy.supported_aggregations, "E4 cannot be judged at all without this"
+    assert policy.metrics["1770"].abs_ceiling is None
+    assert policy.metrics["1770"].kind == "standard"
+
+
+def test_the_inconclusive_experiment_has_no_primary_metric_on_purpose(policy):
+    """E5 is the INCONCLUSIVE demonstration and an entry here would destroy it.
+
+    1728 declares two goal metrics. With more than one the ladder refuses to choose for you: it
+    reports `no_primary_metric` and can never reach WINNER, whatever the numbers do. Naming a primary
+    would turn it into a winner candidate, so this asserts the absence rather than the presence.
+    """
+    assert LAB_NO_PRIMARY not in policy.primary_metric_map, (
+        "experiment 1728 must stay out of primary_metric_map: it is the INCONCLUSIVE case, and the "
+        "verdict depends on no primary being named")
+    for metric in LAB_GOAL_METRICS:
+        assert policy.metrics[metric].criticality == "standard"
+
+
+def test_the_lab_adds_exactly_one_critical_metric(policy):
+    """Criticality drives priority and `alert`. In the lab only the ceiling metric is critical."""
+    lab = set(LAB_EXPERIMENTS.values()) | set(LAB_GOAL_METRICS)
+    critical = {m for m in lab if policy.metrics[m].criticality == "critical"}
+    assert critical == {"1769"}
 
 
 def test_the_critical_metric_raises_an_alert_and_the_standard_one_does_not(policy):

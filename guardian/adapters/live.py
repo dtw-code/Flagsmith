@@ -61,14 +61,23 @@ def _numbers(node: Any) -> set[int]:
     return out
 
 
-def _refuse_production(args: Any, allowed: tuple[int, ...]) -> None:
-    """Fail closed on Production by exact id, whatever the gateway thought."""
+def _refuse_production(args: Any, allowed: tuple[int, ...], production: tuple[int, ...] = ()) -> None:
+    """Fail closed on Production by exact id, whatever the gateway thought.
+
+    `production` is `policy.production_environments`. The module constant on its own is one id from
+    one Flagsmith account, so on any other project this tripwire was checking a number that does not
+    exist there - inert exactly where it is meant to be the last line. The constant stays in the set,
+    so an install that declares nothing is no worse off than before.
+    """
     if not allowed:
         raise LiveWriteRefused("no allowed environments: live writes are refused")
-    if PRODUCTION_ENV_ID in allowed:
-        raise LiveWriteRefused(f"Production ({PRODUCTION_ENV_ID}) is in allowed_environments: refusing to write")
-    if PRODUCTION_ENV_ID in _numbers(args):
-        raise LiveWriteRefused(f"the call names Production ({PRODUCTION_ENV_ID})")
+    ids = {PRODUCTION_ENV_ID, *production}
+    both = sorted(ids & set(allowed))
+    if both:
+        raise LiveWriteRefused(f"Production {both} is in allowed_environments: refusing to write")
+    named = sorted(ids & _numbers(args))
+    if named:
+        raise LiveWriteRefused(f"the call names Production {named}")
 
 
 def _refuse_other_environment(env_id: Any, allowed: tuple[int, ...]) -> None:
@@ -104,12 +113,14 @@ class MgmtBackend:
     """
 
     def __init__(self, api_base: str, api_key: str, *, allowed_envs: tuple[int, ...],
+                 production_envs: tuple[int, ...] = (),
                  http: Callable[..., tuple[int, str]] | None = None):
         if not api_base:
             raise LiveWriteRefused("no Management API base URL is configured: run `guardian setup --only flagsmith`")
         self.base = api_base.rstrip("/")
         self._key = api_key
         self.allowed = tuple(allowed_envs)
+        self.production = tuple(production_envs)
         self._http = http or request_json
         self.calls: list[tuple[str, dict]] = []
 
@@ -118,7 +129,7 @@ class MgmtBackend:
         try:
             if tool not in mgmt_api.ALLOWED:
                 raise LiveWriteRefused(f"{tool} is not a verified Management API route")
-            _refuse_production(args, self.allowed)
+            _refuse_production(args, self.allowed, self.production)
             if tool in ("experiment_complete", "experiment_rollout"):
                 _refuse_other_environment(args.get("environment_id"), self.allowed)
                 key = args.get("environment_api_key")
@@ -145,15 +156,16 @@ class MgmtBackend:
 class McpWriteBackend:
     """The `mcp` write backend on the experiment's own flag: the allow-listed write tools, called as the plan says."""
 
-    def __init__(self, client, *, allowed_envs: tuple[int, ...]):
+    def __init__(self, client, *, allowed_envs: tuple[int, ...], production_envs: tuple[int, ...] = ()):
         self.client = client
         self.allowed = tuple(allowed_envs)
+        self.production = tuple(production_envs)
         self.calls: list[tuple[str, dict]] = []
 
     def call(self, tool: str, args: dict) -> ToolResult:
         self.calls.append((tool, dict(args)))
         try:
-            _refuse_production(args, self.allowed)
+            _refuse_production(args, self.allowed, self.production)
             _refuse_other_environment(args.get("environment_pk"), self.allowed)
         except LiveWriteRefused as e:
             return err(400, "Refused", f"live: {e}")

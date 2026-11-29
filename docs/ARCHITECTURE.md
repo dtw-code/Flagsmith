@@ -4,7 +4,10 @@ What the system is, how it is put together, and where to change it. [README.md](
 the front door and [docs/RUNBOOK.md](RUNBOOK.md) is the step-by-step; this file is for planning
 changes.
 
-~11,500 lines of Python in `guardian/`, plus 674 tests. Python 3.13, LangGraph 1.2, SQLite.
+~13,800 lines of Python in `guardian/`, plus ~800 tests. Python 3.13, LangGraph 1.2, SQLite, Starlette.
+
+`guardian run` (section 12) is the normal way to operate it: one process that monitors, drives every proposal to its next
+gate, and serves a web UI where a person answers every question.
 
 ---
 
@@ -62,10 +65,14 @@ These are not aspirations; most of the code exists because of them.
 ## 4. Layers
 
 ```
-  CLI  guardian/cli.py ---------------------------------- one process per command, no daemon
+  CLI  guardian/cli.py ---------------------------------- `guardian run` is the service; the other commands are one-shot
    |
-  Channels  channels/cli.py . web/channel.py . channels/scripted.py
+  Runner  runner/  (one worker thread: monitor when due, then each proposal via NEXT_STEP, oldest first)
+   |      web/ui.py + web/auth.py  (localhost web UI, optional GitHub login) <-> pending_asks table
+   |
+  Channels  runner/asks.py DbChannel . channels/cli.py . web/channel.py . channels/scripted.py
    |        (InteractionPort: notify + ask. The graphs never know which one is in use)
+   |        notify/  one-way Slack notices: a queued row, drained by the runner. No inbound route
    |
   Graphs  graphs/monitor.py . graphs/proposal.py . cleanup_graph.py . finish_graph.py
    |      (LangGraph state machines, checkpointed to SQLite, resumable after kill -9)
@@ -135,6 +142,9 @@ Three mechanisms, independent on purpose.
    caller reads live state, and if the effect is already present the step is reconciled — recorded
    as succeeded, with no second call.
 
+Open questions to a person are state too: the `pending_asks` table (§12) survives a restart, so a kill in the middle of
+an approval loses nothing and creates no second ask.
+
 The audit log (`audit_events`) is hash-chained — each row carries the previous row's hash — so
 `guardian audit verify` detects tampering, and scenario S14 proves it does.
 
@@ -166,6 +176,12 @@ terminal for a failed *rollout*, which must never reach cleanup (`D-I9-09`).
 
 This is the only place a model touches code, and it is the most defended part of the system.
 
+0. **Readiness, before the model sees anything.** The target must configure a `test` command and
+   that suite must collect at least one test, or the job is refused as `no_test_command` /
+   `no_tests` with nothing edited (`D-I12-05`). Lint and build cannot tell whether behaviour
+   changed, so a repository without tests is not one a model may be let loose on. Pre-existing red
+   tests are fine — `compare` objects only to *new* failures. See
+   [TEST_READINESS_PROMPT.md](TEST_READINESS_PROMPT.md).
 1. **Baseline first.** The target repo's own lint, build and test commands run in a fresh git
    worktree *before* any edit. If nothing is configured, or the worktree is missing, it refuses —
    a cleanup that cannot be verified must never read as green (`D-I9-14`).
@@ -179,6 +195,10 @@ This is the only place a model touches code, and it is the most defended part of
    would sweep that into an approved commit, so everything that is not a recorded edit is put back
    first (`D-I10-03`).
 5. **The diff shown at A3 is the diff that gets pushed**, bound by hash to the approval.
+6. **The pull request states the test counts before and after**, parsed from the runner's own
+   output by plain code in a worktree the model cannot reach, with a bold warning when fewer tests
+   pass than before (`D-I12-05`). A coder model is never the source of the evidence used to judge
+   its own diff.
 
 **Known gap, `D-I9-16`** — see §11.
 
@@ -194,7 +214,8 @@ suite can prove behaviour without credentials.
 | Ending an experiment | simulated, labelled SIMULATED | Management API `complete/` |
 | GitHub | local bare repo plus a record of the `gh` command | `GITHUB_MODE=real` plus a fine-grained token |
 | Cleanup model | `ScriptedCoder` | OpenRouter |
-| Channel | `ScriptedChannel` | `CliChannel`, `WebChannel` |
+| Channel | `ScriptedChannel` | `CliChannel`, `WebChannel` (blocking, `--web`), `DbChannel` + web UI (`guardian run`) |
+| Slack notices | `RecordingSink` | `SlackSink` (`slack.enabled`, plus `SLACK_BOT_TOKEN`) |
 
 `guardian demo run <scenario>` builds a private world per scenario under `.guardian/demo/<name>/`
 and **unsets the real credentials** while it runs, so a scenario cannot reach a real service even
@@ -204,7 +225,7 @@ by mistake.
 
 | Tier | Command | Cost | What it is |
 | --- | --- | --- | --- |
-| Fast | `pytest -q -m "unit or fixtures"` | ~1½ min, 540 tests | Every commit |
+| Fast | `pytest -q -m "unit or fixtures"` | ~2 min, 570 tests | Every commit |
 | Scenarios | `guardian demo run all` | ~2 min, 14 scenarios / 60 checks | **The real behavioural lock** |
 | Slow | `pytest -q -m slow -n 4 --dist loadfile` | ~10–14 min, 134 tests | Before a checkpoint. Real processes, real worktrees |
 | Chaos | `guardian demo chaos` | ~4 min | Faults plus 15 invariants |
@@ -223,59 +244,135 @@ Three things that are counter-intuitive and are settled:
 
 Ordered by what I would fix first.
 
-1. **`D-I9-16` — coverage loss is invisible.** `cleanup.compare` checks for *new failures* and for
+1. **`D-I9-16` — coverage loss does not block.** `cleanup.compare` checks for *new failures* and for
    *no tests at all*, so a cleanup that turns 12 passing tests into 2 passing and 8 skipped reads
-   green. That really happened on the live run. The fix is small: compare the passing count and
-   either block or surface it at A3. It is still open because the choice between blocking and
-   warning is a judgement call, and that call is the operator's.
-2. **No scheduler.** See §12 — the system is a set of commands, not a service.
-3. **The web channel has no authentication** beyond CSRF and binds localhost only. Fine for one
-   operator; it needs real auth before being exposed.
+   green. That really happened on the live run. Since I12 it is **measured and reported** — the PR
+   body and the A3 gate both name the drop in bold (`D-I12-05`) — but it is not refused. Making it
+   blocking is a one-line change in `compare`; the reason it has not been made is that the choice
+   between blocking and warning is a judgement call, and that call is the operator's.
+2. **Results are not refreshed before each runner cycle.** `guardian run` (§12) monitors continuously but does not call
+   `refresh`, so `stale_results` can produce `DATA_UNTRUSTED` while events are in fact arriving. Run `guardian refresh` or wire it in.
+3. **GitHub login is untested against github.com** (`D-J-11`), and the runner's crash tests cover A1 and the apply only.
 4. **One cleanup language pack** (Python). A pack is a `cleanup.yaml` plus the reference-finding
    rules; adding another is self-contained work.
 5. **Demo-calibrated policy**: metric 381's ceiling is 0.60 where realistic is ~0.02,
    `min_runtime_hours` is 0, and `allow_unknown_srm` is true — the last is forced, because
    `srm_p_value` is null on every experiment this instance returns.
-6. **Slack is not built**, by decision at I0 (`Q7`, `D-I11-05`), not by omission.
+6. **Slack notices have posted to a real channel, but not from a live `guardian run`.** The token,
+   the channel, the wording and threading are proved live, as is a real `Runner.tick` on the fake
+   world (`D-K-01..09`). A notice raised while running against live Flagsmith is part of the
+   live-mode smoke that is still open. Approval *from* Slack stays declined: there is no inbound
+   route, which is what keeps "nothing is ever auto-approved" true by construction.
+7. **The kill-switch toggle and a blocked runner do not notify.** The toggle is a web route and the
+   UI holds no outbox; `blocked` happens before the runtime exists, so there is no sink yet.
 
-## 12. How execution actually works today
+## 12. How execution works: `guardian run`
 
-**There is no daemon and no scheduler.** Every command is one process that does a bounded amount of
-work and exits. That is deliberate — the system's whole value is that it stops and asks — but it
-means "run it continuously" is an external concern.
+`guardian run` is one process with three parts. The older one-shot commands (`watch`, `review`, `cleanup`, `finish`)
+still exist, call the same graph entry points, and the scenario suite uses them.
 
-- `guardian watch --cycles N` runs **N monitor cycles** in one process, sleeping
-  `poll_interval_seconds` (300s) between them, then exits. `--cycles 12` is roughly an hour.
-- A cycle discovers experiments, fetches evidence, reaches a verdict and creates proposals. **It
-  never applies anything** — applying needs `guardian review`, which blocks on a human.
-- All state is in SQLite, so a new process picks up exactly where the last one left off. Proposals
-  are deduplicated on `experiment_id|verdict|as_of` with a UNIQUE constraint behind it, so repeated
-  cycles over unchanged results do not pile up duplicates.
+```
+ guardian run
+   |-- startup: preflight (mode, source, credential NAMES, kill switch, policy) -> instance lock
+   |-- web server (Starlette, localhost)  <-->  browser
+   |       reads: proposals, experiments, trace, open asks     writes: an answer to an ask, the kill switch
+   '-- runner (one worker thread)
+           tick: monitor cycle if due -> for each proposal, oldest first: NEXT_STEP[state] -> resume that graph
+                 graph reaches a gate -> DbChannel records a pending ask -> runner moves on
+                 person answers in the UI -> next tick resumes the graph from its checkpoint
+```
 
-### Adding a scheduler (asked about, not built)
+### The runner (`guardian/runner/`)
 
-**Yes, this is possible, and the architecture already fits it.** An external scheduler — Windows
-Task Scheduler, cron, or a small supervisor — running `guardian watch --live --cycles 12` every
-hour is the natural shape, and it needs no change to the graphs: the monitor is read-only,
-idempotent across processes, and keeps all state in the database.
+- **`nextstep.py`** — `NEXT_STEP` maps every proposal state to the graph to resume (`review`, `cleanup`, `finish`) or to
+  nothing. It is derived from `db.STATES` and a unit test fails if a state is missing, so a new state forces a decision.
+  `CLEANUP_FAILED` maps to nothing: retrying a failed cleanup is a person's call, never a loop. `PR_RAISED` runs the finish
+  graph, whose first node is a read-only merge check (every 120 s); there is still no merge capability.
+- **`loop.py`** — one worker, proposals strictly one at a time (no SQLite writer contention). A proposal with an open ask
+  is skipped; a graph that errors is audited (`RUNNER_ERROR`), shown on the home page and retried with a capped backoff.
+  While the kill switch exists the monitor still reads but nothing is driven. Status lives in the `runner_status` table.
+- **`asks.py`** — the **`pending_asks`** table and `DbChannel`. The graphs already pause with `interrupt()` and checkpoint;
+  only the old driver blocked in `channel.ask`. `DbChannel.ask` records the question and raises `Waiting` (an `Abort`),
+  which the driver already treats as "nothing decided, state kept". So **no graph, the gateway or `review.py` changed**.
+- **`lock.py`, `preflight.py`, `service.py`** — one instance per database (pid + heartbeat, a dead owner's lock is taken over);
+  preflight prints and shows mode, source, target, credential names (never values), kill switch and policy, and if a needed
+  credential is missing the UI starts with a red banner and the runner does not.
 
-Four things to handle when it is built, none of them blocking:
+### How an ask is answered
 
-- **No process lock exists.** SQLite is in WAL mode with a busy timeout, and the dedupe constraint
-  stops duplicate proposals, so overlapping runs are unlikely to corrupt anything — but "unlikely"
-  is not "designed". A lock file or a single-instance check should come with the scheduler.
-- **Nothing will be applied.** The scheduler can monitor and propose around the clock; every write
-  still waits for a person. That is correct behaviour, not a limitation to engineer around. If
-  unattended action is ever wanted, that is a far larger decision than a scheduler.
-- **Credentials must be reachable non-interactively.** The broker fails closed when a secret is
-  missing and nobody can be asked, which is right — but a scheduled run needs `guardian setup`
-  already completed, and it should report that failure somewhere a person looks.
-- **Evidence staleness interacts with scheduling.** Results carry an `as_of` and go stale in 30
-  minutes; a scheduled cycle should `refresh` before it evaluates, and refresh has a ~120-second
-  per-experiment cooldown that answers 429.
+1. The row holds exactly what the person sees (the graph's ApprovalRequest: plan steps, evidence, A3 diff, hashes).
+   One open ask per (proposal, gate) is enforced by a unique index.
+2. `AskStore.answer` re-checks on the server: the ask is still `open`; for A1 the plan and evidence hashes still equal the
+   proposal's (else the ask is withdrawn and the person must look again); the typed phrase matches (`END <experiment id>`,
+   `DELETE <flag>`); and, at A3, the coverage-loss box is ticked when fewer tests pass than before (`D-I9-16`).
+3. It then builds the same channel-neutral decision the terminal would (`web.channel.build_decision`, shared with the
+   blocking channel, so hashes never come from the browser). **It mints nothing**: the gate in the graph mints the token as always.
+4. Double submit is a no-op. An answer is marked consumed only after the drive returns, so a crash in between replays the
+   same decision into a replay-safe graph rather than losing it. An answer the graph rejects becomes a fresh question with the reason.
+5. An ask whose proposal left the gate's state (superseded, expired, rejected) is withdrawn and disappears. An A1 ask older than
+   its own `ttl_minutes` is withdrawn and its graph restarted, so the person approves re-validated evidence. **Nothing is ever
+   auto-approved**; with nobody watching, a proposal waits at its gate and the home page shows how long.
 
-The honest summary: the loop is a dozen lines and a scheduler entry. The work is in deciding what
-happens when a scheduled run finds something and nobody is watching.
+### The web UI (`guardian/web/ui.py`)
+
+Server rendered HTML, no JS framework or build step. **Home** (open asks first, runner status and errors, DRY RUN / LIVE
+banner, kill switch), **Experiments** (verdict, whether the data is trusted and which gate failed, the deterministic reasons
+beside the worded message, stored metric numbers), **Proposals** (lifecycle strip, what each is waiting for, PR link), **Trace**
+(`audit_events` merged with `action_log`, newest first, filter by proposal and actor, gateway calls with step and
+SIMULATED/real, audit-chain indicator). Times show the operator's local clock with the UTC offset; the raw ISO is the tooltip.
+The kill switch creates or removes the file the gateway already honours, both audited. Every state-changing route calls `_guard`:
+`require_owner`, Host and Origin checks, CSRF token, then `current_approver()`; a test fails if a POST route skips it.
+
+### Login (`guardian/web/auth.py`, configured rather than flagged)
+
+**On whenever it is configured** - the three `GITHUB_OAUTH_*`/session values plus a known repository - because
+`guardian run` is meant to be the only command typed (`D-L-04`). Doing that silently is sound in one direction
+only: login *narrows* who may approve, from anyone reaching the port to owners and admins of the repository, so it
+cannot widen access by surprise. `--auth github` demands it and refuses to start when it cannot work; `--no-auth`
+returns to the local-operator UI; a half-configured login names the missing value and starts without it, like a
+broken notifier (`D-K-06`). `guardian setup --only github-login` collects it and generates the session secret.
+
+Off, the UI is localhost only (`answered_by` is `local-operator`). On: OAuth web flow, and only a user whose own token
+sees `permissions.admin` on the target repository gets a session (HMAC-signed, expiring, HttpOnly cookie). The user's token is
+used for two reads and discarded. A middleware gates every route except `/login` and `/auth/*`; the GitHub login becomes
+`answered_by`, the approval actor (`human:<login>`) and the kill-switch audit actor. A non-local `--host` without login is
+refused, and a login config with a missing secret fails closed before anything listens. Only exercised against a fake GitHub
+API so far (`D-J-11`).
+
+### Notices (`guardian/notify/`, `slack.enabled`)
+
+Off by default. On, a message goes out when a gate opens, when a graph raises an alert and when the runner errors; the
+person reads it and answers in the web UI. **There is no inbound route**, so Slack cannot approve, reject or defer
+anything, and no message carries a token, hash, typed phrase or diff - only public facts about the experiment and a plain
+`{public_url}/asks/<id>` link that still meets login, Host, Origin and CSRF.
+
+A notice is a row in `outbound_notices`, enqueued inside the transaction that recorded the gate and drained last in the
+runner tick, so a Slack outage can never block or fail a graph (`D-K-02`). `(kind, ref)` is unique, which is what makes a
+restart or a graph replay post nothing twice.
+
+**Retries**, from `outbox._failed`: a failed send waits 30s, 60s, 120s, 240s, 480s - six attempts over about 15 minutes,
+then the row is `failed` for good, audited as `NOTICE_FAILED` and counted in red on the Runner card. Nothing retries a
+`failed` row; it is a dead letter, not a queue that quietly grows. Two things cut that short: a dead token or an
+uninvited bot is a `PermanentError` and fails on the **first** attempt, because retrying it for 15 minutes reaches the
+same answer; and a 429 waits exactly as long as `Retry-After` says (60s if the header is absent), which replaces the
+backoff slot rather than adding to it and does not reset the attempt count. An unexpected exception is treated as
+transient, so a bug in the sink backs off rather than losing the notice. `next_try_at` is a due time, not a timer: the
+drain runs once per tick, capped at 20 notices so a burst cannot starve the proposal passes, and a notice that comes due
+while `guardian run` is stopped goes out on the next tick after startup - which is the whole point of a row over an
+inline call. A withdrawal replies in the ask's own thread, and one reminder follows an ask that waits longer
+than `remind_after_minutes` - though an unanswered A1 is withdrawn and re-announced at its ttl instead (`D-K-07`). A
+notifier that cannot work says why on the Runner card rather than failing quietly.
+
+### Still true, and still the point
+
+- Every write goes through `Gateway.write`; the UI and the runner never call Flagsmith, git or GitHub.
+- No merge capability, no auto-approve, no "approve all". `GUARDIAN_MODE=dry_run` stays the default and has no write backend,
+  so in dry run a proposal ends at `APPROVED` with the preview recorded.
+- No inbound notification route either: Slack can tell a person a gate is open and nothing more.
+- **Not built**: the results `refresh` before each cycle (evidence goes stale in 30 min; the cooldown answers 429), chaos for
+  A2-A4 under `guardian run` and inside `guardian demo chaos` (the runner is killed at eight A1/apply nodes in
+  `tests/fixtures/test_runner_crash.py`), and live-mode smoke testing of the UI and of a Slack notice
+  raised by `guardian run` itself (the sink and the wording have posted to a real channel).
 
 ---
 
@@ -283,9 +380,11 @@ happens when a scheduled run finds something and nobody is watching.
 
 | Need | File |
 | --- | --- |
-| Why something is the way it is | `DECISIONS.md` — grep it before re-litigating |
+| Why something is the way it is | `docs/dev/DECISIONS.md` — grep it before re-litigating |
 | What the live Flagsmith calls really return | `SPIKE_FINDINGS.md` |
 | Where each module came from | `INTEGRATION_MAP.md` |
-| Per-milestone reports | `checkpoints/I*.md` |
-| Resume point for a new session | `PROGRESS.md` |
+| Per-milestone reports | `docs/dev/checkpoints/*.md` |
+| Resume point for a new session | `docs/dev/PROGRESS.md` |
+| The service, asks and web UI | `guardian/runner/`, `guardian/web/ui.py`, `guardian/web/auth.py`; rulings `D-J-01..11` |
+| Slack notices | `guardian/notify/`; rulings `D-K-01..09` |
 | How to run or demo it | `docs/RUNBOOK.md` |

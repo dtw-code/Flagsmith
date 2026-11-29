@@ -81,3 +81,35 @@ CREATE TABLE IF NOT EXISTS verification_runs (
 CREATE TABLE IF NOT EXISTS pull_requests (
   job_id TEXT NOT NULL, branch TEXT, head_sha TEXT, pr_number INTEGER, pr_url TEXT, status TEXT
 );
+
+-- Asks the web UI answers (plan: single-command pipeline). One OPEN ask per (proposal, gate), enforced by the index.
+-- payload_json is exactly what the person is shown (the graph's ApprovalRequest): no secrets, never the token.
+CREATE TABLE IF NOT EXISTS pending_asks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, proposal_id TEXT NOT NULL, gate TEXT NOT NULL, kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL, plan_hash TEXT NOT NULL, evidence_hash TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('open','answered','withdrawn')),
+  answer_json TEXT, answered_by TEXT, created_at TEXT NOT NULL, answered_at TEXT, consumed_at TEXT, note TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pending_asks_one_open ON pending_asks(proposal_id, gate) WHERE status='open';
+CREATE INDEX IF NOT EXISTS pending_asks_status ON pending_asks(status, id);
+
+-- What the runner is doing, readable by the UI and by the next process after a crash.
+CREATE TABLE IF NOT EXISTS runner_status (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+
+-- Outbound one-way notices (K1). Slack is a NOTIFICATION path and nothing more: there is no inbound
+-- route, so a message can never approve anything and carries no authority. A row is enqueued by the
+-- thing that happened and drained by the runner, so a Slack outage or a bad token can never block or
+-- fail a graph. The unique (kind, ref) index is what makes a restart send nothing twice.
+-- No secrets: `text` is scrubbed by the gateway redactor before it is stored.
+CREATE TABLE IF NOT EXISTS outbound_notices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,                        -- ask | alert | reminder | info
+  ref TEXT NOT NULL,                         -- dedupe key within the kind (e.g. the ask id)
+  proposal_id TEXT, text TEXT NOT NULL,
+  thread_ref TEXT,                           -- (kind,ref) of the notice to reply under, resolved to its ts at send
+  status TEXT NOT NULL CHECK (status IN ('pending','sent','failed')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, next_try_at TEXT, sent_at TEXT, message_ts TEXT, error TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS outbound_notices_ref ON outbound_notices(kind, ref);
+CREATE INDEX IF NOT EXISTS outbound_notices_due ON outbound_notices(status, next_try_at);

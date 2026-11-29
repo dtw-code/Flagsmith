@@ -108,6 +108,21 @@ def good_mcp(tool: str, args: dict, key: str | None = None):
             "list_project_environments": ENVS}[tool]
 
 
+
+def metrics_mcp(one_metric: bool = True):
+    """`good_mcp` plus the two calls step 9 makes. `one_metric` is the case that used to prompt."""
+    two = [{"metric": 9104, "metric_name": "payment_failure", "expected_direction": "decrease"},
+           {"metric": 9105, "metric_name": "ticket_rate", "expected_direction": "decrease"}]
+    one = two[:1]
+
+    def call(tool: str, args: dict, key: str | None = None):
+        if tool == "list_experiments":
+            return {"result": [{"id": 9004, "name": "checkout experiment"}]}
+        if tool == "get_experiment":
+            return {"metrics": one if one_metric else two}
+        return good_mcp(tool, args, key)
+    return call
+
 # =========================================================================== config
 def test_config_round_trips_and_refuses_unknown_keys(tmp_path):
     cfg = C.Config(profile="sandbox")
@@ -625,7 +640,7 @@ def test_a_server_side_key_is_rejected_for_the_identity_probe():
     assert "SERVER-side" in detail and "client-side" in detail.lower()
     assert probed == [], "it must be rejected on shape, before any call is made"
 
-    ok, detail = V.client_env_key(probe, "PHdJeihFuN7pb3DwibkJof")   # 22 chars, no prefix
+    ok, detail = V.client_env_key(probe, "PRODFAKE00000000000000")   # 22 chars, no prefix
     assert ok is True and "7 flag" in detail
 
 
@@ -762,3 +777,351 @@ def test_a_blank_ceiling_becomes_none_rather_than_a_guess(tmp_path):
     _draft_wizard(tmp_path, ch).step9_metrics()
     draft = Y.safe_load((tmp_path / "policy.draft.yaml").read_text(encoding="utf-8"))
     assert draft["metrics"]["381"]["abs_ceiling"] is None
+
+
+# ------------------------------------------------------------------------------------ D-I12-07
+def test_setup_writes_a_cleanup_yaml_the_cleanup_loader_accepts(tmp_path, monkeypatch):
+    """It used to write a differently shaped file into the PROJECT root, which `Config.load` rejects outright and
+    which nothing read: `Config.load` reads `<target repo>/cleanup.yaml`. So setup configured nothing and the first
+    cleanup refused the repository for having no test command."""
+    from guardian.cleanup import Config
+    from guardian.setup.wizard import Wizard
+    repo = tmp_path / "app"
+    repo.mkdir()
+    w = Wizard.__new__(Wizard)                          # only _write_cleanup_yaml is under test
+    w.root = tmp_path / "project"
+    w.root.mkdir()
+    w.cfg = type("C", (), {"target_repo_path": str(repo)})()
+    w._say = lambda *a, **k: None
+    p = w._write_cleanup_yaml({"lint": [["python", "-m", "compileall", "-q", "."]],
+                               "test": [["python", "-m", "pytest", "-q"]]})
+    assert p == repo / "cleanup.yaml"                   # in the target repo, not the project root
+    assert not (w.root / "cleanup.yaml").exists()
+    cfg = Config.load(repo)                             # the strict loader accepts it
+    assert cfg.commands["test"] == "python -m pytest -q"
+    assert cfg.commands["lint"] == "python -m compileall -q ."
+    assert "track_event(" in cfg.keep_patterns and cfg.max_changed_lines == "auto"
+
+
+def test_setup_never_overwrites_a_hand_tuned_cleanup_yaml(tmp_path):
+    from guardian.setup.wizard import Wizard
+    repo = tmp_path / "app"
+    repo.mkdir()
+    (repo / "cleanup.yaml").write_text("window_lines: 60\ncommands: {test: 'pytest -q'}\n", encoding="utf-8")
+    w = Wizard.__new__(Wizard)
+    w.root, w.cfg = tmp_path, type("C", (), {"target_repo_path": str(repo)})()
+    said = []
+    w._say = lambda m: said.append(m)
+    w._write_cleanup_yaml({"test": [["python", "-m", "pytest"]]})
+    assert "window_lines: 60" in (repo / "cleanup.yaml").read_text(encoding="utf-8")
+    assert any("left as it is" in m for m in said)
+
+
+def test_setup_warns_when_no_test_command_was_accepted(tmp_path):
+    """A repository whose cleanup.yaml has no test command will be refused, so say it at setup time."""
+    from guardian.setup.wizard import Wizard
+    repo = tmp_path / "app"
+    repo.mkdir()
+    w = Wizard.__new__(Wizard)
+    w.root, w.cfg = tmp_path, type("C", (), {"target_repo_path": str(repo)})()
+    said = []
+    w._say = lambda m: said.append(m)
+    w._write_cleanup_yaml({"lint": [["python", "-m", "compileall", "-q", "."]]})
+    assert any("will refuse this repository" in m and "TEST_READINESS_PROMPT" in m for m in said)
+
+
+# --------------------------------------------------------------------------- L: portable setup
+def test_no_default_target_repository_path(tmp_path):
+    """`fixtures/demo_app` is a folder INSIDE this project, so offering it as the default meant the
+    first Enter named a path the validator rejects - and, had it passed, a cleanup editing the
+    guardian itself (`D-L-01`)."""
+    assert C.Config().target_repo_path == ""
+
+
+def test_the_target_repository_prompt_shows_an_example_rather_than_a_default(tmp_path):
+    ch = ScriptedSetupChannel(texts=[""])
+    r = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path).step7_target_repo()
+    assert r.status == SKIPPED
+    said = "\n".join(ch.said)
+    assert "example:" in said and "git top level" in said
+    assert "KIIT" not in said and "Desktop" not in said          # no path from whoever built this
+
+
+def test_the_secret_store_reports_a_relative_path_not_a_home_directory(tmp_path, monkeypatch):
+    """Every transcript of a setup run used to carry the operator's home directory (`D-L-06`)."""
+    monkeypatch.chdir(tmp_path)
+    where = SecretStore(path=tmp_path / ".env").set("FLAGSMITH_API_KEY", FAKE_MASTER)
+    assert where in (".env", "keyring")
+    assert str(tmp_path) not in where
+
+
+def _metrics_wizard(tmp_path, ch, one_metric=True):
+    w = Wizard(ch, keyed_store(tmp_path), Probes(mcp_call=metrics_mcp(one_metric)), root=tmp_path)
+    w.cfg.flagsmith.sandbox_environment = C.EnvRef(id=119158, name="Development")
+    w._env_payload = [{"id": 119158, "name": "Development", "api_key": FAKE_CLIENT}]
+    return w
+
+
+def test_one_metric_is_not_a_question(tmp_path):
+    """Rich rendered the only choice as both the choices and the default, so the prompt read as a
+    question with no possible answer (`D-L-06`). The metric's own `kind` is still asked."""
+    ch = ScriptedSetupChannel(choices=["standard"], confirms=[False])
+    r = _metrics_wizard(tmp_path, ch, one_metric=True).step9_metrics()
+    assert r.status == OK
+    assert ch.choices == []                                      # one ask: the kind, not the metric
+    assert any("one metric" in s for s in ch.said)               # and it says what it took
+
+
+def test_two_metrics_are_still_a_question(tmp_path):
+    """The prompt must not disappear when there is a real choice to make."""
+    ch = ScriptedSetupChannel(choices=["9104 payment_failure", "standard", "standard"], confirms=[False, False])
+    r = _metrics_wizard(tmp_path, ch, one_metric=False).step9_metrics()
+    assert r.status == OK and ch.choices == []                   # the primary metric WAS asked
+
+
+def test_choosing_an_environment_drafts_allowed_environments(tmp_path):
+    """A clone inherited one person's environment id and every write was then refused (`D-L-03`).
+    It is drafted where the environment is chosen, so it survives setup not surveying metrics."""
+    import yaml as _yaml
+    ch = ScriptedSetupChannel(choices=["Development (119158)"])
+    w = Wizard(ch, keyed_store(tmp_path), Probes(mcp_call=good_mcp), root=tmp_path)
+    assert w.step3_targets().status == OK
+    body = _yaml.safe_load((tmp_path / "policy.draft.yaml").read_text(encoding="utf-8"))
+    assert body["allowed_environments"] == [119158]               # the sandbox only, never production
+    assert 119157 not in body["allowed_environments"]
+
+
+def test_the_metric_survey_extends_the_draft_rather_than_replacing_it(tmp_path):
+    """Two steps write the same file, so the second must not drop what the first wrote."""
+    import yaml as _yaml
+    w = Wizard(ScriptedSetupChannel(choices=["Development (119158)"]), keyed_store(tmp_path),
+               Probes(mcp_call=good_mcp), root=tmp_path)
+    w.step3_targets()
+    ch = ScriptedSetupChannel(choices=["standard"], confirms=[False])
+    w2 = _metrics_wizard(tmp_path, ch, one_metric=True)
+    assert w2.step9_metrics().status == OK
+    body = _yaml.safe_load((tmp_path / "policy.draft.yaml").read_text(encoding="utf-8"))
+    assert body["allowed_environments"] == [119158]               # still there
+    assert body["primary_metric_map"] == {"9004": "9104"}         # and the metrics alongside it
+
+
+def test_setup_does_not_survey_experiments(tmp_path):
+    """Setup collects credentials and the configuration to use them. Walking every experiment and
+    asking about every metric is the operator's own data, and nothing downstream waits on it
+    (`D-L-08`). It stays reachable as `--only metrics`."""
+    import inspect
+    import re
+    src = inspect.getsource(Wizard.run)
+    default = re.search(r"for step in \((.*?)\):", src, re.S).group(1)
+    assert "step9_metrics" not in default
+    groups = re.search(r"groups = \{(.*?)\n        \}", src, re.S).group(1)
+    assert "metrics" in groups                                     # still available on request
+
+
+def test_the_summary_says_the_metric_survey_was_not_asked(tmp_path):
+    """A step that silently vanished would read as a bug to anyone who had run setup before.
+
+    The demo profile is not this case: it records `metrics: demo profile`, which says why already.
+    """
+    ch = ScriptedSetupChannel()
+    Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path).step12_summary()
+    said = "\n".join(ch.said)
+    assert "--only metrics" in said and "no_primary_metric" in said
+    assert "Now run: guardian run" in said
+
+    ch2 = ScriptedSetupChannel(confirms=[False, False])
+    Wizard(ch2, store_at(tmp_path), Probes(), root=tmp_path).run(profile="demo")
+    assert "--only metrics" not in "\n".join(ch2.said)
+
+
+# --------------------------------------------------------------------------- L: the login step
+def test_the_three_login_secrets_are_storable_at_all(tmp_path):
+    """They were absent from SECRET_NAMES, so `set` refused them by name and no step could exist
+    (`D-L-02`). This is the test that would have caught J5 shipping a login with no way in."""
+    for name in ("GITHUB_OAUTH_CLIENT_ID", "GITHUB_OAUTH_CLIENT_SECRET", "GUARDIAN_SESSION_SECRET"):
+        assert name in SECRET_NAMES
+        SecretStore(path=tmp_path / ".env").set(name, "x" * 40)
+
+
+def test_github_login_step_generates_the_session_secret(tmp_path):
+    ch = ScriptedSetupChannel(secrets=["oauth_client_secret_FAKE"], texts=["Iv1.FAKE0123456789"], confirms=[True])
+    s = store_at(tmp_path)
+    w = Wizard(ch, s, Probes(), root=tmp_path)
+    w.cfg.github.repo = "acme/app"
+    r = w.step10b_github_login()
+    assert r.status == OK and "acme/app" in r.detail
+    assert s.get("GITHUB_OAUTH_CLIENT_ID") == "Iv1.FAKE0123456789"
+    assert len(s.get("GUARDIAN_SESSION_SECRET") or "") >= 32      # generated, never typed
+    assert "oauth_client_secret_FAKE" not in r.detail             # the value never reaches a report
+
+
+def test_github_login_is_off_on_a_bare_enter(tmp_path):
+    ch = ScriptedSetupChannel(confirms=[False])
+    r = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path).step10b_github_login()
+    assert r.status == SKIPPED
+    assert SecretStore(path=tmp_path / ".env").get("GITHUB_OAUTH_CLIENT_ID") is None
+
+
+def test_github_login_without_a_repository_is_a_failure_not_a_quiet_success(tmp_path):
+    """Nothing can decide who may log in without a repository to check them against."""
+    ch = ScriptedSetupChannel(secrets=["oauth_secret_FAKE"], texts=["Iv1.FAKE"], confirms=[True])
+    r = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path).step10b_github_login()
+    assert r.status == FAILED and "repositor" in r.detail.lower()
+
+
+def test_the_demo_profile_still_offers_slack_and_the_login(tmp_path):
+    """The install a newcomer tries first was the one that could never tell them a gate had
+    opened (`D-L-05`)."""
+    ch = ScriptedSetupChannel(confirms=[False, False])
+    w = Wizard(ch, store_at(tmp_path), Probes(), root=tmp_path)
+    w.run(profile="demo")
+    names = {r.name: r for r in w.results}
+    assert names["slack"].detail == "not requested"               # offered, and declined
+    assert names["github_login"].detail == "not requested"
+    assert names["flagsmith_key"].detail == "demo profile"        # still skipped wholesale
+
+
+# ---------------------------------------------------------------- api_url is a host, not a path
+def test_api_url_is_normalised_to_the_host():
+    """Callers add `/api/v1` themselves, so a stored base that already carries it 404s every route."""
+    from guardian.setup.config import normalise_api_base
+    assert normalise_api_base("https://api.flagsmith.com/api/v1") == "https://api.flagsmith.com"
+    assert normalise_api_base("https://api.flagsmith.com/api/v1/") == "https://api.flagsmith.com"
+    assert normalise_api_base("  https://api.flagsmith.com  ") == "https://api.flagsmith.com"
+    assert normalise_api_base("https://self.hosted/flagsmith/api/v1") == "https://self.hosted/flagsmith"
+    assert normalise_api_base("") == ""
+
+
+def test_a_stored_api_url_with_the_prefix_is_cleaned_on_load(tmp_path):
+    from guardian.setup.config import load
+    (tmp_path / "guardian.yaml").write_text(
+        "config_version: 1\nprofile: live\nflagsmith:\n  api_url: https://api.flagsmith.com/api/v1\n", encoding="utf-8")
+    assert load(root=tmp_path).flagsmith.api_url == "https://api.flagsmith.com"
+
+
+def test_the_refresh_route_is_built_against_the_host_once(tmp_path):
+    """The regression itself: `/api/v1/api/v1/...` is what made every recompute answer 404."""
+    from guardian.gateway import mgmt_api
+    from guardian.setup.config import load
+    (tmp_path / "guardian.yaml").write_text(
+        "config_version: 1\nprofile: live\nflagsmith:\n  api_url: https://api.flagsmith.com/api/v1\n", encoding="utf-8")
+    base = load(root=tmp_path).flagsmith.api_url
+    _, path = mgmt_api.build("results_refresh", environment_api_key="K", experiment_id=1432)
+    assert (base + path).count("/api/v1") == 1
+    assert base + path == "https://api.flagsmith.com/api/v1/environments/K/experiments/1432/results/refresh/"
+
+
+def test_the_targets_step_says_the_draft_has_to_be_merged(tmp_path):
+    """The one draft that decides whether anything is monitored at all must not go unmentioned."""
+    w = Wizard(ScriptedSetupChannel(choices=["Development (119158)"]), keyed_store(tmp_path),
+               Probes(mcp_call=good_mcp), root=tmp_path)
+    r = w.step3_targets()
+    assert r.status == OK and "policy.draft.yaml" in r.detail
+    assert "merges it into policy.yaml" in r.detail and "nothing here is monitored" in r.detail
+
+
+# -------------------------------------------- `--only metrics` has to work on its own, from guardian.yaml
+def _standalone_metrics_wizard(tmp_path, ch, one_metric=True):
+    """Exactly what `guardian setup --only metrics` builds: a wizard that never ran step 3.
+
+    Every other step-9 test pre-seeds `_env_payload`, which is what step 3 fills. That is why the
+    documented standalone path could report "no environment client key in the listing" on every run
+    while the suite stayed green.
+    """
+    w = Wizard(ch, keyed_store(tmp_path), Probes(mcp_call=metrics_mcp(one_metric)), root=tmp_path)
+    w.cfg.flagsmith.project_id = 55611                       # as `guardian.yaml` records it
+    w.cfg.flagsmith.sandbox_environment = C.EnvRef(id=119158, name="Development")
+    assert w._env_payload == [], "the point of this harness: step 3 has not run"
+    return w
+
+
+def test_only_metrics_fetches_the_environment_listing_for_itself(tmp_path):
+    ch = ScriptedSetupChannel(choices=["standard"], confirms=[False])
+    r = _standalone_metrics_wizard(tmp_path, ch).step9_metrics()
+    assert r.status == OK, r.detail
+    assert "drafted into policy.draft.yaml" in r.detail
+
+
+def test_only_metrics_drafts_the_same_thing_a_full_run_would(tmp_path):
+    """Standalone must not be a lesser path: the draft is what a person merges either way."""
+    import yaml as Y
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    _standalone_metrics_wizard(a, ScriptedSetupChannel(choices=["standard"], confirms=[False])).step9_metrics()
+    _metrics_wizard(b, ScriptedSetupChannel(choices=["standard"], confirms=[False])).step9_metrics()
+    assert Y.safe_load((a / "policy.draft.yaml").read_text(encoding="utf-8")) == \
+           Y.safe_load((b / "policy.draft.yaml").read_text(encoding="utf-8"))
+
+
+def test_the_whole_only_metrics_run_reports_a_draft_not_a_skip(tmp_path):
+    """Through `run(only=...)`, the way the CLI calls it."""
+    ch = ScriptedSetupChannel(choices=["standard"], confirms=[False])
+    w = _standalone_metrics_wizard(tmp_path, ch)
+    assert w.run(only="metrics") == 0
+    metrics = [r for r in w.results if r.name == "metrics"][0]
+    assert metrics.status == OK and "no environment client key" not in metrics.detail
+
+
+def test_without_a_project_it_skips_and_names_the_environment(tmp_path):
+    """A real skip must still say which environment it could not find a key for."""
+    ch = ScriptedSetupChannel(choices=["standard"], confirms=[False])
+    w = _standalone_metrics_wizard(tmp_path, ch)
+    w.cfg.flagsmith.project_id = None
+    r = w.step9_metrics()
+    assert r.status == SKIPPED and "119158" in r.detail
+
+
+def test_the_summary_describes_the_reasons_the_verdict_actually_gives(tmp_path):
+    """It promised `no_primary_metric` for any unentered experiment; that stopped being true when a
+    sole goal metric became inferable, and it never mentioned kind or criticality at all."""
+    w = Wizard(ScriptedSetupChannel(), keyed_store(tmp_path), Probes(), root=tmp_path)
+    w.step12_summary()
+    said = "\n".join(w.ch.said)
+    assert "metric_undeclared" in said
+    assert "SEVERAL goal" in said and "one goal metric is taken as primary" in said
+
+
+# ------------------------------------------- which GitHub a pull request reaches is recorded, not assumed
+def good_github(path: str, args: dict, token: str | None = None):
+    """Enough of the GitHub API for step 6: an identity, and a repo it may push to."""
+    if path == "GET /user":
+        return {"login": "dtw-code"}
+    if path.startswith("GET /repos/"):
+        return {"permissions": {"push": True}, "default_branch": "main"}
+    return {}
+
+
+def test_a_verified_token_records_real_github(tmp_path):
+    """Setup collected a repo, a token and a default branch, verified them, and then left the mode
+    at its "fake" default, so the install opened `fake://` pull requests while every banner named
+    the real repository."""
+    ch = ScriptedSetupChannel(texts=["dtw-code/experiment_lab"], secrets=["ghp_" + "x" * 30])
+    w = Wizard(ch, keyed_store(tmp_path), Probes(github_call=good_github), root=tmp_path)
+    assert w.cfg.github.mode == "fake", "the safe default before anything is verified"
+    r = w.step6_github()
+    assert r.status == OK, r.detail
+    assert w.cfg.github.mode == "real"
+    assert "real GitHub" in r.detail, "and it says so, rather than leaving it to be discovered"
+
+
+def test_the_mode_round_trips_through_guardian_yaml(tmp_path):
+    cfg = C.Config(profile="live")
+    cfg.github.mode = "real"
+    C.save(cfg, root=tmp_path)
+    assert C.load(root=tmp_path).github.mode == "real"
+    assert C.Config().github.mode == "fake", "fake stays the default for a config that says nothing"
+
+
+def test_the_environment_still_overrides_for_one_run(tmp_path, monkeypatch):
+    """GITHUB_MODE was the only way to say this; it stays the one-off override it always was."""
+    from guardian.app import github_mode_for
+    cfg = C.Config()
+    cfg.github.mode = "real"
+    assert github_mode_for(cfg) == "real"
+    monkeypatch.setenv("GITHUB_MODE", "fake")
+    assert github_mode_for(cfg) == "fake"
+    monkeypatch.delenv("GITHUB_MODE")
+    cfg.github.mode = ""
+    assert github_mode_for(cfg) == "fake", "an empty value is not a third mode"

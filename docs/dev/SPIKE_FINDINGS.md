@@ -166,7 +166,7 @@ available). It affects only the test instrument, never the decision path.
 ## Which environment key (settled at I2, from the recorded payload and a live run)
 
 `list_project_environments` returns **one** key field per environment: `api_key`, 22 characters,
-no prefix (e.g. `PHdJeihFuN7pb3DwibkJof`). That is the **client-side** environment key, and it is
+no prefix (e.g. `PRODFAKE00000000000000`). That is the **client-side** environment key, and it is
 the value every experiment tool takes as `environment_api_key` (B0 Q1). The payload contains **no**
 server-side key at all; server-side keys are a separate resource and always start with `ser.`.
 
@@ -348,3 +348,72 @@ Experiment **661 "Guardian Payment Failure Test"** was ended for good on 2026-11
   proposing again.
 
 Audit chain verified (45 events). The A1 token was consumed exactly once per step, 17:24:41 and 17:24:43.
+
+
+## Mean-aggregation metrics (SETTLED live, 2026-11-28, experiment 1542)
+
+`aggregation` is one of `count`, `sum`, `mean`, `occurrence` (the `create_metric` enum). Project 56888
+Development carries one of each kind in use: 1611 `daily_return` and 1612 `lesson_completed` are
+`occurrence`, **1613 `lesson_load_ms` is `aggregation: mean`, `direction: down`**, on running experiment
+1542 "lesson loading" (3 arms, n = 77/77/74). Recorded in `fixtures/real/call_get_experiment*_1542.json`.
+
+A mean metric's results block has the SAME shape as an occurrence one - `variants:{<arm>:{n,sum,sum_squares}}`
+plus `inference:{<arm>:{lift,ci_low,ci_high,chance_to_win}}` - and every field is populated:
+
+| fact | mean metric (1613) | occurrence metric (380) |
+| --- | --- | --- |
+| `inference` present | **yes**, for both treatment arms | yes |
+| `sum_squares` | real second moment (212,948,038 vs sum 123,820) | `== sum` (0/1 squared is itself) |
+| metric value | `sum/n`, in the metric's units (1608.05 ms) | `sum/n`, a rate in [0,1] |
+| `lift` | relative to control | relative to control |
+| interval | symmetric about the lift | symmetric about the lift |
+| `chance_to_win` | the metric's GOOD direction (faster arm 1.0) | good direction (S3) |
+| z behind the interval | **1.959963985**, the exact 95% quantile - not 1.96 | not measured |
+
+So the four conventions the ladder was calibrated on hold for both families, and the interval is a
+log-ratio delta method on the two means: `r = mean_arm/mean_control`,
+`se_lift = r * sqrt((se_c/mean_c)^2 + (se_a/mean_a)^2)`, `P(higher) = Phi(lift/se_lift)`.
+`guardian.aggregates` implements exactly that and reproduces Flagsmith's own numbers on this payload
+(lift and probability to floating point, interval to 1e-11).
+
+**What the SDK must send.** A mean metric aggregates the event's `value`, which `guardian sim` does not
+send - it posts `{event, timestamp, identifier, feature_name}` only. So the simulator cannot generate data
+for a mean metric as it stands; 1542's data did not come from it. `SDKExperimentationEvent` does declare an
+optional `value`, so this is an addition to `sim`, not a limitation of the API.
+
+
+## Creating a flag, a metric and an experiment through the API (SETTLED live, 2026-11-28, project 56888)
+
+The whole lab in `checkpoints/LAB1.md` was created by `spikes/seed_lab.py`. Three things do not work
+the way the tool list suggests, and each one fails in a way that looks like something else.
+
+**1. `create_feature` accepts `multivariate_options[].key` and stores `null`.** B1 recorded this and it
+is still true. It is not cosmetic: the SDK sends an exposure only when `flag.variant` is set
+(`get_experiment_flag` checks it explicitly), so a null key means **Flagsmith receives no exposures at
+all** and the experiment looks like a traffic problem rather than a configuration one.
+`update_feature_multivariate_option` **does** accept `key` — full body, `project_pk` + `feature_pk` +
+`id__path` + `feature`, pattern `^[-a-zA-Z0-9_]+$`. Set it in a second pass straight after creating the
+feature, before starting the experiment. Results arms are then keyed `control`, `Variant_1`, ….
+
+**2. MCP `create_metric` does not declare `definition`,** so the server strips it and the API answers
+`400 {'definition': ['This field is required.']}`. There is no way to pass it through that tool. Use
+`POST /api/v1/environments/{environment_api_key}/experiment-metrics/` with the full body:
+`{name, description, aggregation, direction, definition: {event: "<event>", version: 1}}`.
+`aggregation` ∈ `count|sum|mean|occurrence`, `direction` ∈ `up|down|informational`.
+
+**3. `create_experiment` attaches inline `metrics` but does not echo them.** The create response shows
+`"metrics": []` while `get_experiment` shows them attached, and re-posting to
+`.../experiments/{id}/metrics/` answers `400 {"metric":["Metric is already attached to this
+experiment."]}`. Read the experiment back; do not trust the create response. Inline `metrics[].metric`
+is a **string** in `ExperimentMetricInline` and is accepted as one.
+
+`experiment_rollout` on create takes the full object (`enabled`, `rollout_percentage`,
+`feature_state_value {type, value}`, `multivariate_feature_state_values[]`, optional `audience`). For
+one variant, `percentage_allocation: 50` leaves control the other half; `audience` omitted means all
+identities. `POST .../experiments/{id}/start/` then answers `200` with `status: "running"`.
+
+**Events still only arrive through the SDK.** `POST /api/v1/events/` answers
+`404 "This environment does not store events in Flagsmith."` on this project too. A simulator learner
+therefore costs one `get_identity_flags` plus one `track_exposure_event` per experiment — which is
+exactly what `get_experiment_flag` does internally, so resolving the identity once and recording the
+exposures by hand sends Flagsmith identical data at a fraction of the requests (`D-LAB-06`).

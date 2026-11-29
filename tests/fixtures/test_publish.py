@@ -418,3 +418,96 @@ def test_s12_a_delete_that_really_failed_is_still_a_failure(tmp_path):
     res = finish(rt, pid, tmp_path, [DELETE])
     assert res["outcome"] == "delete_failed" and status(conn, pid) == "PR_MERGED"
     assert store.deleted == set() and "DELETE_RECONCILED" not in [e["type"] for e in audit.show(conn, pid)]
+
+
+# ------------------------------------------- git output is UTF-8, whatever the machine's locale is
+def _repo(tmp_path, text):
+    """A real repository with one commit, then an uncommitted change containing `text`."""
+    from guardian.adapters import git
+    repo = tmp_path / "app"
+    repo.mkdir()
+    git.run(["init", "-b", "main"], repo)
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    git.run(["add", "-A"], repo)
+    git.run([*git.IDENT, "commit", "-m", "base"], repo)
+    base = git.head_sha(repo)
+    (repo / "app.py").write_text(f'x = 1\ncaption = "{text}"\n', encoding="utf-8")
+    return repo, base
+
+
+def test_a_diff_containing_an_emoji_is_read_not_lost(tmp_path):
+    """`text=True` decodes with the LOCALE encoding. On Windows that is cp1252, which cannot decode
+    a stopwatch emoji, and the failure happened inside subprocess's reader thread - printed, then
+    dropped, leaving `p.stdout` as None. `git diff` died on `.strip()` with AttributeError, nowhere
+    near the cause, every tick, for ever."""
+    from guardian.adapters import git
+    repo, base = _repo(tmp_path, "⏱️ 30 seconds")
+    diff = git.diff(repo, base)
+    assert diff, "the diff must not come back empty"
+    assert "⏱" in diff and "30 seconds" in diff
+
+
+def test_a_byte_that_is_not_valid_utf8_does_not_crash_the_step(tmp_path):
+    """Undecodable content is replaced, never raised: this output is read, not round-tripped."""
+    from guardian.adapters import git
+    repo, base = _repo(tmp_path, "placeholder")
+    (repo / "blob.txt").write_bytes(b"lead \xff\xfe trail\n")
+    git.run(["add", "-A"], repo)
+    diff = git.diff(repo, base)
+    assert "trail" in diff
+
+
+def test_ordinary_output_is_unchanged(tmp_path):
+    from guardian.adapters import git
+    repo, base = _repo(tmp_path, "plain ascii")
+    assert git.head_sha(repo) == base and len(base) == 40
+    assert git.is_clean(repo) is False
+
+
+# --------------------------------- the PR base is the remote's default branch, not the local HEAD
+def test_the_git_helper_is_named_for_what_it_returns():
+    """It was `default_branch` and returned `rev-parse --abbrev-ref HEAD`. A3 believed the name."""
+    from guardian.adapters import git
+    assert hasattr(git, "current_branch")
+    assert not hasattr(git, "default_branch"), "the misleading name must not survive as an alias"
+
+
+def test_current_branch_returns_the_checked_out_branch(tmp_path):
+    from guardian.adapters import git
+    repo, _ = _repo(tmp_path, "x")
+    git.run(["checkout", "-q", "-b", "test-suite"], repo)
+    assert git.current_branch(repo) == "test-suite"
+
+
+def test_an_adapter_carries_the_configured_base(tmp_path):
+    from guardian.adapters.github import DEFAULT_BASE, FakeGithub, RealGithub
+    gh = FakeGithub(tmp_path / "gh.json", tmp_path / "r.git", base_branch="trunk")
+    assert gh.base_branch == "trunk"
+    assert RealGithub("o/n", "ghp_" + "x" * 30, base_branch="trunk").base_branch == "trunk"
+    assert FakeGithub(tmp_path / "g2.json", tmp_path / "r2.git").base_branch == DEFAULT_BASE
+    assert FakeGithub(tmp_path / "g3.json", tmp_path / "r3.git", base_branch="").base_branch == DEFAULT_BASE
+
+
+def test_a_pr_against_an_unpushed_base_still_says_so_clearly(tmp_path):
+    """The failure the operator saw. It is correct - the message was just naming the wrong branch."""
+    from guardian.adapters.github import FakeGithub, GithubError
+    gh = FakeGithub(tmp_path / "gh.json", tmp_path / "r.git", base_branch="main")
+    repo, _ = _repo(tmp_path, "x")
+    from guardian.adapters import git
+    git.run(["checkout", "-q", "-b", "guardian/x"], repo)
+    git.run(["push", "--no-verify", "-q", gh.remote_url, "refs/heads/guardian/x:refs/heads/guardian/x"], repo)
+    with pytest.raises(GithubError, match="base branch main is not on the remote"):
+        gh.create_pr("main", "guardian/x", "t", "b")
+
+
+def test_seeding_the_base_makes_the_pr_possible(tmp_path):
+    from guardian.adapters import git
+    from guardian.adapters.github import FakeGithub, seed_base
+    gh = FakeGithub(tmp_path / "gh.json", tmp_path / "r.git", base_branch="main")
+    repo, _ = _repo(tmp_path, "x")
+    git.run(["add", "-A"], repo)
+    git.run([*git.IDENT, "commit", "-m", "more"], repo)
+    assert seed_base(gh, repo, gh.base_branch) == "pushed"
+    git.run(["checkout", "-q", "-b", "guardian/x"], repo)
+    git.run(["push", "--no-verify", "-q", gh.remote_url, "refs/heads/guardian/x:refs/heads/guardian/x"], repo)
+    assert gh.create_pr("main", "guardian/x", "t", "b")["base"] == "main"

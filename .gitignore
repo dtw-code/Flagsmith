@@ -9,6 +9,13 @@ flagsmith_pahse2_dummy/
 *.key
 *.pem
 
+# --- Per-install config, written by `guardian setup` ---
+# One person's project ids, environment ids, channel id and local repository path. Tracking it meant
+# a clone started with somebody else's install and no way to tell (D-L-07). `load()` works with no
+# guardian.yaml at all, and setup writes one.
+guardian.yaml
+policy.draft.yaml
+
 # --- Runtime / local state ---
 .guardian/
 out/
@@ -16,6 +23,9 @@ worktrees/
 *.db
 *.db-wal
 *.db-shm
+
+# --- Local editor / agent config (machine-specific paths) ---
+.claude/
 
 # --- Python ---
 .venv/

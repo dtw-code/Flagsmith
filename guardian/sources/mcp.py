@@ -73,7 +73,9 @@ class McpResultsSource:
         try:
             res = self.transport.call(tool, args)
         except Exception as e:                       # noqa: BLE001 - a transport failure is a failed read
-            return err(502, "transport error", type(e).__name__)
+            # Keep why, not just which class: the transport already scrubs its own text, and a bare
+            # class name leaves "transport error: MCPError" as the only thing anyone ever sees.
+            return err(502, "transport error", f"{type(e).__name__}: {e}".strip()[:300])
         if res.ok and tool in CACHED_TOOLS:
             self._cache[key] = (self.clock(), res)
         return res

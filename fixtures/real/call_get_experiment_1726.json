@@ -1,0 +1,72 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"id\":1726,\"feature\":{\"id\":308283,\"name\":\"help_widget\",\"type\":\"MULTIVARIATE\",\"initial_value\":\"link\",\"multivariate_options\":[{\"id\":38696,\"uuid\":\"64ee2927-634d-4636-8999-a7cad0519b91\",\"type\":\"unicode\",\"integer_value\":null,\"string_value\":\"chat_hint\",\"boolean_value\":null,\"default_percentage_allocation\":0.0,\"key\":\"Variant_1\"}]},\"name\":\"E3 help widget\",\"hypothesis\":\"A chat hint deflects support tickets. Expected verdict: SYSTEMIC_FAILURE - the ticket rate breaches its ceiling on control too.\",\"status\":\"running\",\"metrics\":[{\"id\":2177,\"metric\":1769,\"metric_name\":\"support_ticket_opened\",\"aggregation\":\"occurrence\",\"direction\":\"down\",\"expected_direction\":\"decrease\",\"created_at\":\"2026-11-28T15:59:21.001846Z\"}],\"experiment_rollout\":{\"enabled\":true,\"rollout_percentage\":100.0,\"feature_state_value\":{\"type\":\"string\",\"value\":\"link\"},\"multivariate_feature_state_values\":[{\"multivariate_feature_option\":38696,\"percentage_allocation\":50.0}],\"audience\":{\"match\":\"any\",\"segments\":[]}},\"created_at\":\"2026-11-28T15:59:20.920392Z\",\"updated_at\":\"2026-11-28T16:01:41.825234Z\",\"started_at\":\"2026-11-28T16:01:41.818695Z\",\"ended_at\":null,\"rollout_decision\":null,\"rollout_variant\":null}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "id": 1726,
+    "feature": {
+      "id": 308283,
+      "name": "help_widget",
+      "type": "MULTIVARIATE",
+      "initial_value": "link",
+      "multivariate_options": [
+        {
+          "id": 38696,
+          "uuid": "64ee2927-634d-4636-8999-a7cad0519b91",
+          "type": "unicode",
+          "integer_value": null,
+          "string_value": "chat_hint",
+          "boolean_value": null,
+          "default_percentage_allocation": 0.0,
+          "key": "Variant_1"
+        }
+      ]
+    },
+    "name": "E3 help widget",
+    "hypothesis": "A chat hint deflects support tickets. Expected verdict: SYSTEMIC_FAILURE - the ticket rate breaches its ceiling on control too.",
+    "status": "running",
+    "metrics": [
+      {
+        "id": 2177,
+        "metric": 1769,
+        "metric_name": "support_ticket_opened",
+        "aggregation": "occurrence",
+        "direction": "down",
+        "expected_direction": "decrease",
+        "created_at": "2026-11-28T15:59:21.001846Z"
+      }
+    ],
+    "experiment_rollout": {
+      "enabled": true,
+      "rollout_percentage": 100.0,
+      "feature_state_value": {
+        "type": "string",
+        "value": "link"
+      },
+      "multivariate_feature_state_values": [
+        {
+          "multivariate_feature_option": 38696,
+          "percentage_allocation": 50.0
+        }
+      ],
+      "audience": {
+        "match": "any",
+        "segments": []
+      }
+    },
+    "created_at": "2026-11-28T15:59:20.920392Z",
+    "updated_at": "2026-11-28T16:01:41.825234Z",
+    "started_at": "2026-11-28T16:01:41.818695Z",
+    "ended_at": null,
+    "rollout_decision": null,
+    "rollout_variant": null
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

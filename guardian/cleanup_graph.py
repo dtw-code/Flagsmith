@@ -23,7 +23,7 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from . import approvals, cleanup as cl
+from . import approvals, cleanup as cl, cleanup_lane as lane
 from .adapters import git
 from .coder import NoScript
 from .gateway import GatewayError, NeedsReconcile, Refused
@@ -119,21 +119,38 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         rows = conn.execute("SELECT source,path,line,kind FROM code_references WHERE job_id=? ORDER BY source,path,line", (job_id,)).fetchall()
         return _sha([list(r) for r in rows])
 
-    def token_for(pid: str, gate: str, plan: list[dict], evidence_hash: str) -> str | None:
+    def fresh_approval(pid: str, gate: str):
+        """The latest approval for this gate, or None if there is none or it is past its ttl.
+
+        One definition, because two of them drifted apart and wedged a proposal for good. Routing
+        asked "is there an approval at all" and sent the graph to `push_branch`; `push_branch` asked
+        "is there a FRESH one", found the answer no, and returned `approval_expired` - whose own
+        message says "ask again". Nothing ever did: `request_a3` was never reached again, so no new
+        question could be opened and nobody could approve it. An hour after an approval, that
+        proposal was unapprovable for ever.
+        """
         from datetime import datetime
+        ap = conn.execute("SELECT * FROM approvals WHERE proposal_id=? AND gate=? AND decision='APPROVED' "
+                          "ORDER BY approval_id DESC LIMIT 1", (pid, gate)).fetchone()
+        if ap is None:
+            return None
+        age = (gw.now() - datetime.fromisoformat(ap["issued_at"])).total_seconds() / 60
+        return None if age > policy.approval_ttl_minutes else ap
+
+    def token_for(pid: str, gate: str, plan: list[dict], evidence_hash: str) -> str | None:
         token = rt.scratch.pop(f"token_{gate}", None)
         if token:
             return token
-        ap = conn.execute("SELECT * FROM approvals WHERE proposal_id=? AND gate=? AND decision='APPROVED' ORDER BY approval_id DESC LIMIT 1",
-                          (pid, gate)).fetchone()
-        if ap is None or (gw.now() - datetime.fromisoformat(ap["issued_at"])).total_seconds() / 60 > policy.approval_ttl_minutes:
+        ap = fresh_approval(pid, gate)
+        if ap is None:
             return None                                                     # no approval, or an old one: never reused
         token = issue_token(rt, proposal_id=pid, gate=gate, plan=plan, evidence_hash=evidence_hash, actor=ap["actor"])
         audit.append(conn, "TOKEN_REISSUED", "system", proposal_id=pid, payload={"gate": gate, "token_hash": approvals.token_hash(token)})
         return token
 
     def a3_approved(pid: str) -> bool:
-        return bool(conn.execute("SELECT 1 FROM approvals WHERE proposal_id=? AND gate='A3' AND decision='APPROVED'", (pid,)).fetchone())
+        """Approved AND still within its ttl - the same question `push_branch` will ask."""
+        return fresh_approval(pid, "A3") is not None
 
     def fail(pid: str, run_id: str, node: str, code: str, text: str, extra: dict | None = None) -> dict:
         # CLEANUP_FAILED, not FAILED: this stage is retryable once the cause is fixed (`D-I9-09`).
@@ -367,14 +384,29 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
             return fail(pid, run_id, "baseline", "worktree_missing", f"{job['worktree_path']} is not there any more")
         cfg = cfg_for(job["worktree_path"])
         res = cl.run_checks(job["worktree_path"], cfg, gw.redactor)
+        # Repository readiness (`D-I12-05`). The old check refused only when ALL THREE commands were missing, so a
+        # repository with a lint command and no tests was accepted and a model was let loose on it with nothing able
+        # to catch a regression; `compare` then had nothing to compare. A test command, and a suite that actually
+        # runs, is the condition for a cleanup being verifiable at all.
         if all(r.get("skipped") for r in res.values()):
             return fail(pid, run_id, "baseline", "no_commands",
                         f"no lint, build or test command is configured in {job['worktree_path']}/cleanup.yaml, so a "
                         "cleanup could not be verified at all")
+        if res["test"].get("skipped"):
+            return fail(pid, run_id, "baseline", "no_test_command",
+                        f"{job['worktree_path']}/cleanup.yaml configures no `test` command. Lint and build cannot tell "
+                        "whether a cleanup changed behaviour, so there is nothing that could catch a bad edit. Add a "
+                        "test command, and tests, before letting a cleanup run on this repository")
+        if not res["test"].get("ran"):
+            return fail(pid, run_id, "baseline", "no_tests",
+                        f"the test command ran but no test was collected (exit {res['test'].get('rc')}). A cleanup "
+                        "verified against an empty suite is not verified. Add tests before running a cleanup here")
         _store_runs(job, "baseline", res)
         set_job(pid, status="BASELINED")
         audit.append(conn, "BASELINE_DONE", "system", run_id=run_id, proposal_id=pid, node="baseline",
-                     payload={k: v["rc"] for k, v in res.items()} | {"tests_passed": res["test"].get("passed"), "tests_failed": res["test"].get("failed")})
+                     payload={k: v["rc"] for k, v in res.items()}
+                     | {"tests_passed": res["test"].get("passed"), "tests_failed": res["test"].get("failed"),
+                        "tests_skipped": res["test"].get("skipped"), "tests_ran": res["test"].get("ran")})
         return {}
 
     def _store_runs(job: dict, phase: str, res: dict) -> None:
@@ -384,6 +416,39 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
             for kind, r in res.items():
                 conn.execute("INSERT INTO verification_runs(job_id,kind,command,exit_code,output_ref,ts) VALUES (?,?,?,?,?,?)",
                              (job["job_id"], f"{phase}_{kind}", r.get("command"), r["rc"], str(d / f"{phase}.json"), db.now_iso()))
+
+    def _baseline_or_none(job: dict) -> dict | None:
+        """The baseline run, or None when it cannot be read - in which case `verify` judges, as before."""
+        try:
+            return json.loads((jdir(job) / "baseline.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def _reach_hints(after: dict, refs: list[dict], flag: str) -> list[str]:
+        """For each failing test, whether a cleanup is even ALLOWED to touch the file it lives in.
+
+        A file with no reference to the flag is untouchable by rule, so a model told only "this test
+        fails" can burn every attempt trying to edit something it may not. It is the same sentence the
+        operator needs: a failure in an unreachable file is theirs to fix, not the agent's.
+        """
+        paths = {r["path"] for r in refs}
+        out = []
+        for t in ((after.get("test") or {}).get("failed") or [])[:6]:
+            p = t.split("::")[0].replace("\\", "/")
+            out.append(f"{p} mentions {flag}, so the failing test there is yours to fix" if p in paths else
+                       f"{p} has no reference to {flag}, so a cleanup may not edit it - change your other edits "
+                       f"so that test keeps passing")
+        return sorted(set(out))
+
+    def _record_verification(job: dict, pid: str, run_id: str, node: str, base: dict, after: dict, problems: list) -> None:
+        """Store the `after` run and audit it. One place, so the row reads the same whichever node ran the checks."""
+        _store_runs(job, "after", after)
+        audit.append(conn, "VERIFICATION_DONE", "system", run_id=run_id, proposal_id=pid, node=node,
+                     payload={"problems": [p.to_dict() for p in problems], "tests_passed": after["test"].get("passed"),
+                              "tests_failed": after["test"].get("failed"), "baseline_failed": base["test"].get("failed"),
+                              "tests_skipped": after["test"].get("skipped"), "tests_ran": after["test"].get("ran"),
+                              "lint": after["lint"].get("rc"), "build": after["build"].get("rc"),
+                              "lint_skipped": bool(after["lint"].get("skipped")), "build_skipped": bool(after["build"].get("skipped"))})
 
     # ------------------------------------------------------------------------------------------ C5b: the model proposes, plain code decides
     def generate_edits(state: CleanupState) -> dict:
@@ -400,8 +465,10 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         refs = cl.find_references(files, row["feature_name"])
         ctx = {"flag": row["feature_name"], "retained": job["retained_variation"], "sdk_calls": cfg.sdk_calls, "references": refs,
                "reference_files": sorted({r["path"] for r in refs})}
+        base = _baseline_or_none(job)
         feedback: list[str] | None = None
         last: list[cl.Problem] = []
+        last_code, last_after = "edits_rejected", {}
         for attempt in range(MAX_ATTEMPTS):
             try:
                 edits = rt.coder.edits(ctx, files, feedback)
@@ -413,24 +480,57 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
                 probs, residual = cl.validate(files, new, spans, row["feature_name"], cfg, gw.redactor)
             audit.append(conn, "EDITS_PROPOSED", "system", run_id=run_id, proposal_id=pid, node="generate_edits",
                          payload={"attempt": attempt + 1, "edits": len(edits), "accepted": not probs, "problems": [p.to_dict() for p in probs]})
-            if not probs:
-                diff = cl.unified_diff(files, new)
-                d = jdir(job)
-                (d / "diff.patch").write_text(diff, encoding="utf-8")
-                (d / "residual.json").write_text(json.dumps(residual, indent=1), encoding="utf-8")
+            if probs:
+                last, last_code = probs, "edits_rejected"
+                feedback = [f"{p.code}: {p.text}" for p in probs]
+                continue
+            diff = cl.unified_diff(files, new)
+            d = jdir(job)
+            (d / "diff.patch").write_text(diff, encoding="utf-8")
+            (d / "residual.json").write_text(json.dumps(residual, indent=1), encoding="utf-8")
+            for p in sorted(p for p in new if new[p] != files.get(p)):
+                Path(job["worktree_path"], p).write_bytes(new[p].encode("utf-8"))
+            with db.txn(conn):
+                conn.execute("DELETE FROM file_edits WHERE job_id=?", (job["job_id"],))
                 for p in sorted(p for p in new if new[p] != files.get(p)):
-                    Path(job["worktree_path"], p).write_bytes(new[p].encode("utf-8"))
-                with db.txn(conn):
-                    conn.execute("DELETE FROM file_edits WHERE job_id=?", (job["job_id"],))
-                    for p in sorted(p for p in new if new[p] != files.get(p)):
-                        one = cl.unified_diff({p: files[p]}, {p: new[p]})
-                        conn.execute("INSERT INTO file_edits(job_id,path,diff_hash,lines_added,lines_removed) VALUES (?,?,?,?,?)",
-                                     (job["job_id"], p, cl.diff_hash(one), sum(l.startswith("+") and not l.startswith("+++") for l in one.splitlines()),
-                                      sum(l.startswith("-") and not l.startswith("---") for l in one.splitlines())))
+                    one = cl.unified_diff({p: files[p]}, {p: new[p]})
+                    conn.execute("INSERT INTO file_edits(job_id,path,diff_hash,lines_added,lines_removed) VALUES (?,?,?,?,?)",
+                                 (job["job_id"], p, cl.diff_hash(one), sum(l.startswith("+") and not l.startswith("+++") for l in one.splitlines()),
+                                  sum(l.startswith("-") and not l.startswith("---") for l in one.splitlines())))
+            if base is None:                                                # no baseline to judge against: `verify` decides, as before
                 set_job(pid, status="EDITED")
                 return {}
-            last = probs
-            feedback = [f"{p.code}: {p.text}" for p in probs]
+            # Run the repository's own checks HERE, inside the attempt budget. A red suite used to end
+            # the cleanup outright: `verify` had no retry, so one collateral test killed a diff the
+            # model was allowed to fix and was never told about. Removing a flag invalidates
+            # assumptions in shared tests that never name it, which is exactly the case that needs
+            # another go - `experiment_lab`'s lesson_loading died on one such test in `test_sim.py`
+            # that sat well inside its own locality band.
+            after = cl.run_checks(job["worktree_path"], cfg, gw.redactor)
+            broken = cl.compare(base, after)
+            if not broken:
+                _record_verification(job, pid, run_id, "generate_edits", base, after, [])
+                set_job(pid, status="CHECKED")
+                return {}
+            audit.append(conn, "VERIFICATION_RETRY", "system", run_id=run_id, proposal_id=pid, node="generate_edits",
+                         payload={"attempt": attempt + 1, "problems": [p.to_dict() for p in broken],
+                                  "failed_tests": after["test"].get("failed"), "left": MAX_ATTEMPTS - attempt - 1})
+            if attempt + 1 < MAX_ATTEMPTS:
+                # Put the copy back only when another attempt follows. After the LAST one it stays
+                # exactly as the model left it, because that is what the operator is told: the alert
+                # says the working copy is kept for them to look at, and a reset here would wipe the
+                # one thing they were pointed at.
+                with db.txn(conn):
+                    conn.execute("DELETE FROM file_edits WHERE job_id=?", (job["job_id"],))
+                git.run(["reset", "--hard", "-q", job["base_sha"]], job["worktree_path"])
+            last, last_code, last_after = broken, "verification_failed", after
+            feedback = [f"{p.code}: {p.text}" for p in broken] + _reach_hints(after, refs, row["feature_name"])
+        if last_code == "verification_failed":
+            hints = _reach_hints(last_after, refs, row["feature_name"])
+            return fail(pid, run_id, "generate_edits", "verification_failed",
+                        "; ".join(p.text for p in last) + (" | " + " | ".join(hints) if hints else ""),
+                        {"problems": [p.to_dict() for p in last], "attempts": MAX_ATTEMPTS,
+                         "failed_tests": (last_after.get("test") or {}).get("failed") or []})
         return fail(pid, run_id, "generate_edits", "edits_rejected",
                     f"the proposed edits were refused {MAX_ATTEMPTS} times: " + "; ".join(f"{p.code} ({p.text})" for p in last[:3]),
                     {"problems": [p.to_dict() for p in last]})
@@ -439,14 +539,17 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
     def verify(state: CleanupState) -> dict:
         pid, run_id = state["proposal_id"], state["run_id"]
         job = jrow(pid)
+        if job["status"] in ("CHECKED", "COMMITTED"):
+            # `generate_edits` already ran these same checks on the diff it accepted, recorded them and
+            # set CHECKED. Running the suite a second time would cost exactly as much and decide the
+            # same thing. It still fails closed: the status is only ever set after `cl.compare` came
+            # back empty, and a rebuild clears it along with the stored runs.
+            return {}
         cfg = cfg_for(job["worktree_path"])
         after = cl.run_checks(job["worktree_path"], cfg, gw.redactor)
-        _store_runs(job, "after", after)
         base = json.loads((jdir(job) / "baseline.json").read_text(encoding="utf-8"))
         problems = cl.compare(base, after)
-        audit.append(conn, "VERIFICATION_DONE", "system", run_id=run_id, proposal_id=pid, node="verify",
-                     payload={"problems": [p.to_dict() for p in problems], "tests_passed": after["test"].get("passed"),
-                              "tests_failed": after["test"].get("failed"), "baseline_failed": base["test"].get("failed")})
+        _record_verification(job, pid, run_id, "verify", base, after, problems)
         if problems:
             return fail(pid, run_id, "verify", "verification_failed", "; ".join(p.text for p in problems),
                         {"problems": [p.to_dict() for p in problems], "failed_tests": after["test"].get("failed")})
@@ -493,6 +596,24 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
             return fail(pid, run_id, "commit", "commit_failed", f"could not clear verification byproducts: {e}"[:300])
         try:
             res = _write(pid, run_id, plan, A2_STEPS[1], token, job)
+            if gw.mode == "live" and res.status == "SKIPPED" and git.head_sha(job["worktree_path"]) == job["base_sha"]:
+                # The action log is append-only, so a commit made on an EARLIER base stays "done" for
+                # ever - and a job rebuilt on a newer base would then be offered as a pull request with
+                # no commit on its branch at all. Same shape as the worktree recreate above: its own
+                # idempotency key, logged and audited, so nothing is ever silently repeated.
+                attempt = 1 + conn.execute("SELECT COUNT(*) FROM action_log WHERE idempotency_key LIKE ?",
+                                           (f"{pid}:{A2_STEPS[1]}:again%",)).fetchone()[0]
+                step = next(s for s in plan if s["n"] == A2_STEPS[1])
+                out = gw.backends["git"].call(step["tool"], step["args"])
+                db.log_action(conn, proposal_id=pid, step_no=A2_STEPS[1], actor="system", tool=f"git:{step['tool']}",
+                              target=job["worktree_path"], args_redacted=gw.redactor.obj(step["args"]),
+                              idempotency_key=f"{pid}:{A2_STEPS[1]}:again{attempt}",
+                              status="SUCCEEDED" if out.ok else "FAILED", dry_run=False,
+                              error=None if out.ok else out.text[:300])
+                audit.append(conn, "CLEANUP_RECOMMITTED", "system", run_id=run_id, proposal_id=pid, node="commit",
+                             payload={"attempt": attempt, "base_sha": job["base_sha"], "ok": bool(out.ok)})
+                if not out.ok:
+                    return fail(pid, run_id, "commit", "commit_failed", out.text[:300])
         except (Refused, GatewayError) as e:
             return fail(pid, run_id, "commit", "commit_failed", f"{e.code}: {e.message}")
         sha = git.head_sha(job["worktree_path"])
@@ -525,13 +646,17 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
             if e is None:
                 raise ArtefactsLost("the baseline numbers are on neither disk nor the audit trail")
             base = {"lint": {"rc": e["lint"]}, "build": {"rc": e["build"]},
-                    "test": {"rc": e["test"], "passed": e["tests_passed"], "failed": e["tests_failed"]}}
+                    "test": {"rc": e["test"], "passed": e["tests_passed"], "failed": e["tests_failed"],
+                             "skipped": e.get("tests_skipped"), "ran": e.get("tests_ran")}}
             recovered.append("baseline")
         if after is None:
             e = event("VERIFICATION_DONE")
             if e is None:
                 raise ArtefactsLost("the verification numbers are on neither disk nor the audit trail")
-            after = {"test": {"passed": e["tests_passed"], "failed": e["tests_failed"]}}
+            after = {"test": {"passed": e["tests_passed"], "failed": e["tests_failed"],
+                              "skipped": e.get("tests_skipped"), "ran": e.get("tests_ran")},
+                     "lint": {"rc": e.get("lint"), "skipped": e.get("lint_skipped")},
+                     "build": {"rc": e.get("build"), "skipped": e.get("build_skipped")}}
             recovered.append("after")
         if residual is None:                                    # re-measured, not reconstructed: the commit is the truth
             cfg = cfg_for(job["worktree_path"])
@@ -543,6 +668,49 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
                         {"recovered": recovered, "cleanup_dir": str(d), "residual_mentions": len(residual)}, node="request_a3")
         return base, after, residual
 
+    def _test_table(base: dict, after: dict) -> tuple[list[str], str | None]:
+        """Before and after, counted by the test runner itself. Never a model's summary: these numbers come from
+        `cleanup.run_checks` parsing the runner's own output, and they are what a code owner reads before merging
+        (`D-I12-05`). Returns (markdown lines, a warning when fewer tests pass than before)."""
+        b, a = base["test"], after["test"]
+
+        def n(d: dict, key: str):
+            v = d.get(key)
+            if key == "failed":
+                return len(v or [])
+            return "?" if v is None else v          # a recovered artefact can predate a counter
+
+        def delta(bv, av) -> str:
+            if not (isinstance(bv, int) and isinstance(av, int)) or bv == av:
+                return ""
+            return f" ({'+' if av > bv else ''}{av - bv})"
+
+        lines = ["| | before | after |", "| --- | --- | --- |"]
+        for name, key in (("passed", "passed"), ("failed", "failed"), ("skipped", "skipped"), ("tests that ran", "ran")):
+            bv, av = n(b, key), n(a, key)
+            lines.append(f"| {name} | {bv} | {av}{delta(bv, av)} |")
+        for name in ("lint", "build"):
+            bb, aa = base.get(name) or {}, after.get(name) or {}
+
+            def state(d: dict) -> str:
+                if d.get("skipped"):
+                    return "not configured"
+                if d.get("rc") is None:              # never recorded: say so rather than invent a failure
+                    return "not recorded"
+                return "pass" if d.get("rc") == 0 else f"FAIL (exit {d.get('rc')})"
+
+            lines.append(f"| {name} | {state(bb)} | {state(aa)} |")
+        warn = None
+        bp, ap = b.get("passed"), a.get("passed")
+        if isinstance(bp, int) and isinstance(ap, int) and ap < bp:
+            skip = ""
+            if isinstance(a.get("skipped"), int) and isinstance(b.get("skipped"), int) and a["skipped"] != b["skipped"]:
+                skip = f", and skipped went from {b['skipped']} to {a['skipped']}"
+            warn = (f"**{bp - ap} fewer tests pass than before this change** ({bp} to {ap}{skip}). No test that passed "
+                    "before now fails, so this is lost coverage rather than a regression - usually a test for the "
+                    "removed branch that can no longer assert anything. Confirm that is what happened before merging.")
+        return lines, warn
+
     def _pr(pid: str):
         row, job = prow(pid), jrow(pid)
         wt = job["worktree_path"]
@@ -551,33 +719,172 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         base, after, residual = _artefacts(pid, job)
         title = f"Remove flag {row['feature_name']} (rolled out: {job['retained_variation']})"
         res_lines = [f"- {r['path']}:{r['line']}" for r in residual] or ["- none"]
+        table, drop = _test_table(base, after)
         body = "\n".join([
             f"Removes the `{row['feature_name']}` flag after experiment {row['experiment_id']} ended with `{job['retained_variation']}` served to everyone.",
             "", "What changed: the flag read, the exposure call and the dead branch are gone; the winning behaviour is kept; tests for the removed branch were updated.",
             "Kept on purpose: conversion tracking calls.", "",
-            f"Verification (lint, build, tests): tests passed {after['test'].get('passed')} (baseline {base['test'].get('passed')}), "
-            f"failures {len(after['test'].get('failed') or [])} (baseline {len(base['test'].get('failed') or [])}).", "",
+            "## Verification", "",
+            "This repository's own commands, run in a worktree before the edits and again after them. The counts "
+            "are parsed from the test runner's output, not summarised by a model:", "",
+            *table, "",
+            *([drop, ""] if drop else []),
             "Mentions left in comments or docs (not edited, please review):", *res_lines, "",
             "The Flagsmith flag itself is deleted only after this PR is merged and deployed (a separate approval).",
             f"Proposal {row['proposal_id']}."])
         gh_repo = getattr(rt.github, "repo", None) or os.environ.get("GITHUB_REPO", "") or "(GITHUB_REPO not set)"
-        plan = a3_plan(job, gh_repo, git.default_branch(job["repo"]), title, body, head)
+        # The base of the pull request is the remote's default branch, which `guardian.yaml` records
+        # from the GitHub API. This used to call `git.default_branch(job["repo"])`, which despite the
+        # name returns the branch the target repo is CHECKED OUT on - so a repo sitting on a local
+        # working branch proposed that as the base, and an unpushed branch is on no remote, so every
+        # PR attempt failed with "base branch ... is not on the remote".
+        base_branch = getattr(rt.github, "base_branch", None) or gitmod_default(job["repo"])
+        plan = a3_plan(job, gh_repo, base_branch, title, body, head)
         return row, job, head, diff, residual, after, base, title, plan
+
+    def gitmod_default(repo: str) -> str:
+        """Last resort only: an adapter that carries no base branch. Says what it assumed."""
+        return git.current_branch(repo)
+
+    def base_branch_for(job: dict) -> str:
+        return getattr(rt.github, "base_branch", None) or gitmod_default(job["repo"])
+
+    def remote_base(job: dict, base_branch: str) -> str | None:
+        """The base branch as the REMOTE holds it, fetched into a ref of guardian's own. None if unreadable."""
+        return lane.remote_tip(job["repo"], base_branch,
+                               getattr(rt.github, "remote_url", None),
+                               getattr(rt.github, "token", None) or getattr(rt.github, "_token", None))
+
+    def rebuild_on_new_base(pid: str, run_id: str, job: dict, tip: str, node: str) -> dict:
+        """Throw this cleanup's verified branch away and build it again on `tip`.
+
+        The branch, the baseline, the diff and the residual list all describe the commit the job was
+        created on. Once the base has moved - which is exactly what happens when the cleanup ahead of
+        this one in the lane lands and the operator pulls - every one of those is evidence about a tree
+        that no longer exists, so the only honest thing is to redo the work on what is there now.
+        Nothing is pushed and nothing is merged by this: it rewinds OUR worktree only, regenerates the
+        edits, re-runs the repository's own checks, and asks A3 again with the new numbers.
+        """
+        wt, old, bb = job["worktree_path"], job["base_sha"], base_branch_for(job)
+        ahead = lane.ahead_of(job["repo"], old, tip)
+        if Path(wt).exists():
+            try:
+                git.run(["reset", "--hard", "-q", tip], wt)
+            except git.GitError as e:
+                return fail(pid, run_id, node, "rebuild_failed",
+                            f"{bb} moved from {old[:10]} to {tip[:10]}, and this cleanup's working copy could not be "
+                            f"moved onto it: {e}. Nothing was pushed and the working copy is kept at {wt}; retry the "
+                            "cleanup once it is in order.")
+        with db.txn(conn):
+            conn.execute("DELETE FROM file_edits WHERE job_id=?", (job["job_id"],))
+            conn.execute("DELETE FROM verification_runs WHERE job_id=?", (job["job_id"],))
+            conn.execute("DELETE FROM pull_requests WHERE job_id=?", (job["job_id"],))
+            conn.execute("UPDATE cleanup_jobs SET base_sha=?, status='A2_OK' WHERE proposal_id=?", (tip, pid))
+        for name in ("baseline.json", "after.json", "diff.patch", "residual.json"):
+            try:
+                (Path(rt.cleanup_dir) / job["job_id"] / name).unlink()
+            except OSError:
+                pass                                                        # never there, or already gone: nothing to clear
+        if prow(pid)["status"] == "PR_PENDING_APPROVAL":
+            db.transition(conn, pid, "CLEANUP_RUNNING", actor="system", node=node, run_id=run_id,
+                          payload={"reason": "the base moved; rebuilding", "from_base": old, "to_base": tip})
+        audit.append(conn, "CLEANUP_REBUILT", "system", run_id=run_id, proposal_id=pid, node=node,
+                     payload={"job_id": job["job_id"], "base_branch": bb, "from_base": old, "to_base": tip,
+                              "commits_ahead": ahead})
+        row = prow(pid)
+        rt.channel.notify(messages_info(row, f"Cleanup of {row['feature_name']} is being redone on a newer base",
+                                        f"{bb} moved on by {ahead} commit(s) to {tip[:10]}, so the cleanup that was "
+                                        f"verified against {old[:10]} was thrown away rather than offered as a pull "
+                                        "request. It is being generated and verified again, and will ask for the pull "
+                                        "request with the new numbers."))
+        return {"outcome": "rebuilding", "reason": f"{bb} moved to {tip[:10]}; redoing the cleanup on it"}
+
+    def lane_or_rebuild(pid: str, run_id: str, job: dict, node: str) -> dict | None:
+        """Why this cleanup must not ask for a pull request yet, or None.
+
+        Two answers, in order. Another cleanup holds this repository's lane, so this one waits
+        (`cleanup_lane` says why that matters). Or the base has moved under it, so what it would show
+        at A3 is stale and it is rebuilt first.
+        """
+        held = lane.holder(conn, job["repo"], exclude_pid=pid)
+        if held is not None:
+            return {"outcome": "pr_in_flight", "reason": lane.waiting_text(held)}
+        bb = base_branch_for(job)
+        tip = lane.base_moved(job["repo"], job["base_sha"], bb, remote=remote_base(job, bb))
+        if tip:
+            return rebuild_on_new_base(pid, run_id, job, tip, node)
+        return None
+
+    def unrelated_base(job: dict, base_branch: str) -> str | None:
+        """Why this cleanup cannot honestly become a PR against `base_branch`, or None.
+
+        The cleanup branches from the target repo's HEAD (`git.head_sha` in load_job), which is
+        whatever the operator has checked out. If that is not on the base branch, the pull request
+        would carry every commit by which the two have diverged alongside the flag removal - a PR
+        that says "remove flag X" and quietly contains someone's unrelated work. Refusing is the
+        honest answer; the operator chooses the branch, not us.
+        """
+        repo, sha = job["repo"], job["base_sha"]
+        # The REMOTE's base branch counts first, and a cleanup rebuilt onto it (`cleanup_lane.base_moved`)
+        # is deliberately AHEAD of the operator's local branch, which they never have to pull. Judging
+        # that against the local ref alone would call the rebuilt cleanup "not on main" and wedge the
+        # very job the rebuild just made correct.
+        # The base counts as either ref: the operator's local branch, as before, OR the branch as the
+        # REMOTE holds it. The second is new and is the only thing added here, so nothing that was
+        # accepted before is refused now. It is needed because a cleanup rebuilt onto the remote tip
+        # (`cleanup_lane.base_moved`) is deliberately AHEAD of the local branch, which the operator
+        # never has to pull - judged against the local ref alone, the rebuild that just made the job
+        # correct would read as "not on main" and wedge it.
+        #
+        # Being ahead of the base is NOT in itself acceptable: a cleanup branched from someone's
+        # working branch is ahead of main too, and that is exactly the case this refuses. What makes
+        # the rebuilt one fine is that its commit is ON the remote's base branch.
+        seen = False
+        for ref in (f"refs/heads/{base_branch}", lane.remote_ref(base_branch)):
+            try:
+                git.run(["rev-parse", "--verify", "-q", ref], repo)
+            except (git.GitError, OSError):
+                continue                         # no such ref here: try the other one
+            seen = True
+            if lane.is_ancestor(repo, sha, ref):
+                return None
+        if not seen:
+            return None                          # no copy of the base at all: nothing to compare against
+        return (f"this cleanup is built on {sha[:10]}, which is not on {base_branch}: it was branched from "
+                f"{git.current_branch(repo)!r}, so a pull request into {base_branch} would carry that branch's "
+                f"other commits too. Check out {base_branch} in {repo} (or merge it) and run the cleanup again.")
 
     def request_a3(state: CleanupState) -> dict:
         pid, run_id = state["proposal_id"], state["run_id"]
         if gw.mode == "live" and not getattr(rt.github, "configured", False):
             return {"outcome": "github_not_configured", "reason": "set GITHUB_REPO and GITHUB_TOKEN (or GITHUB_MODE=fake) before asking for a PR approval"}
+        job_now = jrow(pid)
+        if job_now is not None:
+            wait = lane_or_rebuild(pid, run_id, job_now, "request_a3")
+            if wait is not None:
+                return wait
         if prow(pid)["status"] == "CLEANUP_RUNNING":
             db.transition(conn, pid, "PR_PENDING_APPROVAL", actor="system", node="request_a3", run_id=run_id, payload={"job_id": f"job_{pid}"})
         try:
             row, job, head, diff, residual, after, base, title, plan = _pr(pid)
         except ArtefactsLost as e:
             return {"outcome": "artefacts_lost", "reason": f"cannot show what was verified, so nobody is asked to approve a push: {e}"}
+        why = unrelated_base(job, plan[-1]["args"]["base"] if plan else "")
+        if why:
+            return {"outcome": "base_branch_unrelated", "reason": why}
         dhash = cl.diff_hash(diff)
+        _, drop = _test_table(base, after)
+        behind = lane.queued_behind(conn, job["repo"], exclude_pid=pid)
         lines = [f"Cleanup of {row['feature_name']} is committed locally on branch {job['branch']} (head {head[:10]}). Nothing has been pushed.",
-                 f"Lint, build and tests pass against the baseline: {after['test'].get('passed')} tests passed "
-                 f"(baseline {base['test'].get('passed')}), {len(after['test'].get('failed') or [])} failing (baseline {len(base['test'].get('failed') or [])}).",
+                 f"Built and verified on {job['base_sha'][:10]}, the tip of {base_branch_for(job)} right now, so these "
+                 f"numbers are about the tree this would merge into.",
+                 *([f"{len(behind)} other cleanup(s) for this repository are waiting for this one to land and will be "
+                    "rebuilt on the new base afterwards: "
+                    + ", ".join(f"{b['feature_name']} ({b['proposal_id']})" for b in behind)] if behind else []),
+                 f"Tests: {after['test'].get('passed')} passed (baseline {base['test'].get('passed')}), "
+                 f"{len(after['test'].get('failed') or [])} failing (baseline {len(base['test'].get('failed') or [])}), "
+                 f"{after['test'].get('skipped')} skipped (baseline {base['test'].get('skipped')}).",
+                 *([drop.replace("**", "")] if drop else []),
                  f"Mentions left in comments or docs (not edited): {len(residual)}.",
                  "Approving pushes the branch and opens a pull request. It never merges."]
         steps = [{"n": s["n"], "text": s["description"], "reversible": s["reversible"], "simulated": False} for s in plan]
@@ -599,6 +906,22 @@ def build_cleanup_graph(rt: Runtime, checkpointer):
         dhash = cl.diff_hash(diff)
         if row["status"] != "PR_PENDING_APPROVAL":
             return {"outcome": "not_pending", "reason": f"proposal is {row['status']}"}
+        # The base can move while an A3 question sits open - which is the normal case once a sibling
+        # cleanup is merged and pulled. The diff hash still matches, because neither the worktree nor
+        # its base pointer changed, so `gate_decision` cannot catch it: the approval would be about a
+        # tree that is no longer what gets merged into. Rebuild and ask again rather than push it.
+        # A database written before the lane existed can hold two open A3 questions on one commit (the
+        # live state archived on 2026-11-29 did: one PR raised, a second A3 waiting, same base). The
+        # question is never opened that way now, but an answer to one that already exists must not
+        # become the second pull request. The answer is not consumed: it is asked again, with fresh
+        # numbers, once the other one lands.
+        held = lane.holder(conn, job["repo"], exclude_pid=pid)
+        if held is not None:
+            return {"outcome": "pr_in_flight", "reason": "your answer was not used - " + lane.waiting_text(held)}
+        bb = base_branch_for(job)
+        tip = lane.base_moved(job["repo"], job["base_sha"], bb, remote=remote_base(job, bb))
+        if tip:
+            return rebuild_on_new_base(pid, run_id, job, tip, "check_a3")
         if a3_approved(pid):                                                # replay after the approval was recorded: never a second one
             return {}
         kind, actor, text = gate_decision(pid, run_id, d, gate="A3", evidence_hash=dhash, plan_hash=approvals.plan_hash(plan), node="check_a3")

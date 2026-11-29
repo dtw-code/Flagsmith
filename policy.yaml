@@ -15,6 +15,41 @@ min_runtime_hours: 0                    # demo only; use 168 for real traffic
 g5_tolerance: 0.000001
 wilson_z: 1.96
 
+# ---- metric families (D-N-01..04) -------------------------------------------------------------
+# Which aggregations the engine will judge. Flagsmith declares four: occurrence, count, sum, mean.
+# `occurrence` is a rate in [0,1]; the other three are a per-identity QUANTITY and are judged by the
+# same ladder through guardian/aggregates.py, which reads the spread out of `sum_squares`.
+#
+# This ships as occurrence alone, which is the only family ever verified against a real payload, so
+# nothing about mean support is live until someone widens this line. To turn it on:
+#   1. add the aggregations you want, e.g. [occurrence, mean, sum]
+#   2. give every mean metric a `metrics` entry; a ceiling needs `ceiling_unit: absolute` and the
+#      number in the metric's own units (250 for 250 ms). A `rate` ceiling on a mean metric is
+#      refused with `ceiling_unit_mismatch` rather than compared against it
+#   3. set `min_sum_mean` to a real volume floor - the conversion floor below does NOT apply to a
+#      mean metric (5 "conversions" and 5 milliseconds are not the same claim), so 0 means the
+#      summed-value gate is effectively off
+#   4. check `guardian verdicts --live` before trusting anything: it prints the family, the bound and
+#      `[computed by guardian]` wherever a number is ours rather than Flagsmith's
+#
+# VERIFIED LIVE (D-N-08): experiment 1542 / metric 1613 `lesson_load_ms` is a real `mean` metric in this
+# very environment. Flagsmith reports a full inference for it, and with the family on, the ladder reads
+# HARMFUL_VARIANT on Variant_2. To judge it for real, add `mean` below plus:
+#     metrics:            "1613": { kind: standard, criticality: standard }
+#     primary_metric_map: "1542": "1613"
+supported_aggregations: [occurrence, mean]   # `mean` APPROVED 2026-11-28 for metric 1613 (D-N-08)
+min_sum_mean: 0                         # mean-family volume floor; raise it before real traffic
+mean_z: 1.959963985                     # the EXACT 95% quantile Flagsmith itself uses, solved out of
+#                                         live experiment 1542 (D-N-07). Normal, not t (D-N-02)
+zero_baseline_tolerance: 0.000000001    # a control mean at or below this has no relative lift
+
+# Whether the engine may compute `lift`/interval/win probability itself for a MEAN metric when
+# Flagsmith sends no inference block. Whether it ever does for a mean metric is UNVERIFIED - no
+# recorded payload has one. A Flagsmith-supplied inference is never overridden either way; this only
+# covers its absence, the row then says `inference_source: guardian`, and the verdict carries
+# `inference_computed`. With this off, such a metric reports `computed_inference_disabled` and blocks.
+allow_computed_inference: false
+
 # sample ratio mismatch (Flagsmith docs: one in a thousand, at least 100 identities)
 srm_p_threshold: 0.001
 srm_min_identities: 100
@@ -67,19 +102,64 @@ metrics:
   "363": { kind: standard,     criticality: standard }                       # payment_completed_metric (increase)
   "380": { kind: standard,     criticality: standard }                       # Payment Success Rate (increase)
   "643": { kind: standard,     criticality: standard }                       # parity_payment_success (increase)
+  # The first MEAN-family metric judged here (aggregation `mean`, a per-identity latency in ms, not a
+  # rate). `standard` deliberately: a ceiling would need `ceiling_unit: absolute` and a number in ms,
+  # and no live run has shown what an acceptable lesson load time is. Control sits at 1608 ms and the
+  # arms at 1186 and 1737, so any ceiling guessed now would decide the verdict by itself - and a
+  # control-side breach is SYSTEMIC_FAILURE, which would mask the real harm on Variant_2.
+  "1613": { kind: standard,     criticality: standard }                      # lesson_load_ms (decrease, MEAN)
+  # ---- LearnLoop experiment lab, project 56888 / Development 121707 (2026-11-28) ----------------
+  # Five experiments, one per rung of the ladder, so each verdict can be watched end to end in a real
+  # app. The code that reads these flags is `Flagsmith_dummy_app/experiment_lab`; EXPERIMENTS.md there
+  # says what each arm changes on screen.
+  "1767": { kind: standard,     criticality: standard }                      # subscription_started (increase) - E1 WINNER
+  "1768": { kind: standard,     criticality: standard }                      # quiz_passed (increase) - E2 HARMFUL_VARIANT
+  # The only ceiling in the lab, and the only critical metric besides 381. 0.05 is a realistic support
+  # rate, and BOTH arms of E3 sit near 0.21, so CONTROL's Wilson lower bound breaches it: the verdict is
+  # SYSTEMIC_FAILURE ("a rollback would not help") and it routes to notify_only, not to a rollback
+  # proposal. That is the trap D-I5-02 describes, here on purpose rather than by accident.
+  "1769": { kind: failure_rate, criticality: critical, abs_ceiling: 0.05 }   # support_ticket_opened (decrease) - E3 SYSTEMIC_FAILURE
+  # The lab's MEAN metric (ms per lesson load, not a rate). `standard`: a ceiling would need
+  # `ceiling_unit: absolute` in milliseconds, and a control-side breach would mask the real harm on the
+  # variant - which is the whole point of E4. Control ~1500 ms, variant ~2400 ms.
+  "1770": { kind: standard,     criticality: standard }                      # lesson_load_ms (decrease, MEAN) - E4 SEVERE_HARM
+  "1771": { kind: standard,     criticality: standard }                      # daily_return (increase) - E5
+  "1772": { kind: standard,     criticality: standard }                      # streak_continued (increase) - E5
   # ---- dummy fixture metrics: the scenario suite depends on these, do not remove ----
   "9104": { kind: failure_rate, criticality: critical, abs_ceiling: 0.02 }   # payment_failure
   "9106": { kind: failure_rate, criticality: critical, abs_ceiling: 0.05 }   # checkout_error
   "9107": { kind: failure_rate, criticality: critical, abs_ceiling: 0.05 }   # login_failure
   "9105": { kind: standard,     criticality: standard }                      # ticket_rate
   "9108": { kind: standard,     criticality: standard }                      # refund_rate
+  # ---- dummy MEAN-family metrics (E15..E19). `ceiling_unit: absolute` is what lets a ceiling be
+  # written in the metric's own units; with the default `rate` the loader would refuse 250, and the
+  # engine refuses a rate ceiling on a mean metric rather than compare the two (ceiling_unit_mismatch).
+  "9113": { kind: failure_rate, criticality: critical, abs_ceiling: 250, ceiling_unit: absolute }  # latency_ms (decrease), ms
+  "9114": { kind: standard,     criticality: standard }                      # revenue_per_user (increase)
+  "9115": { kind: standard,     criticality: standard }                      # retries (not_increase)
 
-# experiment id -> primary metric id. The payload carries no `is_primary`, so without an entry
-# here a verdict reports `no_primary_metric` and can never reach WINNER - a new experiment needs a
-# line in this map before the ladder can promote it. Live entries confirmed from each experiment's
-# own declared metric at I5.
+# experiment id -> primary metric id. The payload carries no `is_primary`, so this map is how a
+# person says which of SEVERAL goal metrics decides a winner. An experiment with exactly one goal
+# metric needs no entry: its sole metric is inferred as primary and the verdict says so with
+# `primary_metric_inferred`. With two or more, an experiment without an entry reports
+# `no_primary_metric` and can never reach WINNER. Live entries confirmed at I5 from each
+# experiment's own declared metric; they still take precedence over inference.
 primary_metric_map:
-  # ---- live ----
+  # ---- LearnLoop experiment lab (project 56888 / Development 121707) ----
+  # Each of these has ONE goal metric, so an entry is not strictly needed - the ladder would infer it
+  # and say `primary_metric_inferred`. They are written out anyway: the lab exists to be read, and an
+  # inferred primary is a default rather than a decision.
+  "1724": "1767"  # E1 pricing layout   -> subscription_started   (WINNER)
+  "1725": "1768"  # E2 quiz timer       -> quiz_passed            (HARMFUL_VARIANT)
+  "1726": "1769"  # E3 help widget      -> support_ticket_opened  (SYSTEMIC_FAILURE)
+  "1727": "1770"  # E4 lesson loading   -> lesson_load_ms, MEAN   (SEVERE_HARM)
+  # E5 streak reminder (1728) is DELIBERATELY ABSENT. It declares two goal metrics, daily_return and
+  # streak_continued, and with more than one the ladder refuses to choose: it reports
+  # `no_primary_metric` and can never reach WINNER, so the experiment stays INCONCLUSIVE however its
+  # numbers move. Adding an entry here is what would turn it into a winner candidate - which is the
+  # demonstration. Do not "fix" it; `tests/unit/test_policy_live.py` asserts it stays missing.
+  # ---- live (previous project 55611; kept so the recorded-payload tests still pin the thresholds) ----
+  "1542": "1613"  # lesson loading                 -> lesson_load_ms  (mean family)
   "661": "381"    # Guardian Payment Failure Test  -> Payment Failure Rate
   "657": "643"    # Parity Check A/A Test          -> parity_payment_success
   "654": "380"    # payment_broski                 -> Payment Success Rate
@@ -109,8 +189,23 @@ poll_interval_seconds: 300
 auto_rollback_severe: false
 approval_ttl_minutes: 60
 revalidate_before_apply: true
-allowed_environments: [119158]          # Development only; Production (119157) is never listed
+allowed_environments: [121707]          # project 56888 Development only. Production (121708) is never
+production_environments: [121708]       # refused by exact id by `adapters/live.py`, whatever else allows
+#                                         it. The module constant it used to rely on is the PREVIOUS
+#                                         account's Production, so on this project that last-resort check
+#                                         was inert; declaring the id here makes it real again. Listing an
+#                                         id in both this and allowed_environments is refused on load.
+#                                         listed. Merged from policy.draft.yaml, which `guardian setup`
+#                                         wrote from the environment chosen there; the previous account's
+#                                         [119158] filtered every experiment out and the monitor ran over
+#                                         an empty queue. Preflight now refuses to start quiet on this.
 prod_name_markers: ["prod"]
 probe_identities: 20
 kill_switch_file: .guardian_stop
 results_source: fixtures
+
+# Ask Flagsmith to recompute each experiment's results before a monitor cycle reads them. On a real
+# project results carry an `as_of` from the last recompute only, so without this every experiment
+# reads stale_results, every verdict is DATA_UNTRUSTED and `guardian run --live` never raises an
+# alert at all (D-I5-04, D-I8-09). It changes nothing that is served and needs no approval.
+refresh_before_cycle: true

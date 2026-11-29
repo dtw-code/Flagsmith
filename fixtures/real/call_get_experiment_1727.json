@@ -1,0 +1,72 @@
+{
+  "meta": null,
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"id\":1727,\"feature\":{\"id\":308284,\"name\":\"lesson_loading\",\"type\":\"MULTIVARIATE\",\"initial_value\":\"eager\",\"multivariate_options\":[{\"id\":38697,\"uuid\":\"b918f9ac-298c-4c25-8a1b-70aefe2b2405\",\"type\":\"unicode\",\"integer_value\":null,\"string_value\":\"prefetch\",\"boolean_value\":null,\"default_percentage_allocation\":0.0,\"key\":\"Variant_1\"}]},\"name\":\"E4 lesson loading\",\"hypothesis\":\"Prefetching the next lesson makes this one load faster. Expected verdict: SEVERE_HARM, on the MEAN metric.\",\"status\":\"running\",\"metrics\":[{\"id\":2178,\"metric\":1770,\"metric_name\":\"lesson_load_ms\",\"aggregation\":\"mean\",\"direction\":\"down\",\"expected_direction\":\"decrease\",\"created_at\":\"2026-11-28T15:59:23.805989Z\"}],\"experiment_rollout\":{\"enabled\":true,\"rollout_percentage\":100.0,\"feature_state_value\":{\"type\":\"string\",\"value\":\"eager\"},\"multivariate_feature_state_values\":[{\"multivariate_feature_option\":38697,\"percentage_allocation\":50.0}],\"audience\":{\"match\":\"any\",\"segments\":[]}},\"created_at\":\"2026-11-28T15:59:23.802548Z\",\"updated_at\":\"2026-11-28T16:01:42.720376Z\",\"started_at\":\"2026-11-28T16:01:42.717284Z\",\"ended_at\":null,\"rollout_decision\":null,\"rollout_variant\":null}",
+      "annotations": null,
+      "meta": null
+    }
+  ],
+  "structured_content": {
+    "id": 1727,
+    "feature": {
+      "id": 308284,
+      "name": "lesson_loading",
+      "type": "MULTIVARIATE",
+      "initial_value": "eager",
+      "multivariate_options": [
+        {
+          "id": 38697,
+          "uuid": "b918f9ac-298c-4c25-8a1b-70aefe2b2405",
+          "type": "unicode",
+          "integer_value": null,
+          "string_value": "prefetch",
+          "boolean_value": null,
+          "default_percentage_allocation": 0.0,
+          "key": "Variant_1"
+        }
+      ]
+    },
+    "name": "E4 lesson loading",
+    "hypothesis": "Prefetching the next lesson makes this one load faster. Expected verdict: SEVERE_HARM, on the MEAN metric.",
+    "status": "running",
+    "metrics": [
+      {
+        "id": 2178,
+        "metric": 1770,
+        "metric_name": "lesson_load_ms",
+        "aggregation": "mean",
+        "direction": "down",
+        "expected_direction": "decrease",
+        "created_at": "2026-11-28T15:59:23.805989Z"
+      }
+    ],
+    "experiment_rollout": {
+      "enabled": true,
+      "rollout_percentage": 100.0,
+      "feature_state_value": {
+        "type": "string",
+        "value": "eager"
+      },
+      "multivariate_feature_state_values": [
+        {
+          "multivariate_feature_option": 38697,
+          "percentage_allocation": 50.0
+        }
+      ],
+      "audience": {
+        "match": "any",
+        "segments": []
+      }
+    },
+    "created_at": "2026-11-28T15:59:23.802548Z",
+    "updated_at": "2026-11-28T16:01:42.720376Z",
+    "started_at": "2026-11-28T16:01:42.717284Z",
+    "ended_at": null,
+    "rollout_decision": null,
+    "rollout_variant": null
+  },
+  "is_error": false,
+  "result_type": "complete"
+}

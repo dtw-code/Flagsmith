@@ -5,6 +5,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from dataclasses import replace
+
 from guardian import approvals, doctor
 from guardian.adapters.fakes import RecordingBackend
 from guardian.gateway import Gateway
@@ -16,7 +18,12 @@ from guardian.store import db
 ROOT = Path(__file__).resolve().parent.parent
 SECRET = "unit-test-hmac-secret-0123456789"
 CANARY = "FLAGSMITH-API-KEY-CANARY-9f3a1c77d2"
+# The fixture and replay worlds' own environments. They are NOT whichever Flagsmith project the
+# operator is pointed at today: `policy.yaml` names a live environment, and a test that inherited it
+# started failing the moment the live account changed - 150-odd of them at once. The gateway's
+# allow-list is still exercised, by the tests that set `allowed_environments` themselves.
 DEV_ID, PROD_ID = 119158, 119157
+REPLAY_ENV_ID = 119158
 
 
 class Crash(BaseException):
@@ -36,7 +43,7 @@ def plan(env_id: int = DEV_ID) -> list[dict]:
 
 def make_gateway(tmp_path, *, mode="dry_run", secret=SECRET, backends=None, now=None, redactor=None, tools=None,
                  db_name="guardian.db", **kw):
-    policy = load(ROOT / "policy.yaml")
+    policy = replace(load(ROOT / "policy.yaml"), allowed_environments=(DEV_ID,))
     conn = db.open_db(tmp_path / db_name, synchronous="NORMAL")   # tests: process-crash safe, much faster than FULL
     source = FixtureResultsSource(clock=FixtureClock())
     be = backends if backends is not None else {"mcp": RecordingBackend(), "mgmt": RecordingBackend()}
@@ -93,7 +100,7 @@ def make_replay_runtime(tmp_path, *, now=None, channel=None, mode="dry_run"):
     from guardian.gateway.mcp_client import FixtureTransport
     from guardian.graphs.monitor import Runtime
     from guardian.sources.mcp import McpResultsSource
-    policy = load(ROOT / "policy.yaml")
+    policy = replace(load(ROOT / "policy.yaml"), allowed_environments=(REPLAY_ENV_ID,))
     conn = db.open_db(tmp_path / "replay.db", synchronous="NORMAL")
     source = McpResultsSource(transport=FixtureTransport(REPLAY), project_id=55611, fixed_now=now or app._replay_now(str(REPLAY)))
     gw = Gateway(policy=policy, conn=conn, tools={t["name"]: t for t in doctor.load_tools()}, results_source=source, backends={},

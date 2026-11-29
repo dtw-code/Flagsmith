@@ -196,6 +196,58 @@ def locality_band(ref_lines: list[int], margin: int) -> tuple[int, int]:
     return (min(ref_lines) - margin, max(ref_lines) + margin)
 
 
+def code_only(text: str, path: str) -> str:
+    """`text` with comments and string literals blanked out, character for character.
+
+    Same length, same line count, same column positions - only the bytes inside comments and strings
+    become spaces. Python files only; anything else is returned untouched, which leaves the previous
+    behaviour exactly in place for them.
+    """
+    if not text or not path.endswith(".py"):
+        return text
+    try:
+        toks = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except Exception:                       # noqa: BLE001 - tokenize raises TokenError, IndentationError, SyntaxError, ValueError
+        return text                         # cannot tell code from prose here: assume all of it is code, as before
+    hide = {tokenize.COMMENT, tokenize.STRING}
+    for name in ("FSTRING_START", "FSTRING_MIDDLE", "FSTRING_END"):        # 3.12+ splits f-strings into their own tokens
+        kind = getattr(tokenize, name, None)
+        if kind is not None:
+            hide.add(kind)
+    rows = text.splitlines(keepends=True)
+    for tok in toks:
+        if tok.type not in hide:
+            continue
+        (first, start_col), (last, end_col) = tok.start, tok.end
+        for r in range(first, last + 1):
+            if not 1 <= r <= len(rows):
+                continue
+            row, nl = rows[r - 1], ""
+            if row.endswith("\n"):
+                row, nl = row[:-1], "\n"
+            a = start_col if r == first else 0
+            b = end_col if r == last else len(row)
+            a, b = max(0, min(a, len(row))), max(0, min(b, len(row)))
+            rows[r - 1] = (row[:a] + " " * (b - a) + row[b:] if b > a else row) + nl
+    return "".join(rows)
+
+
+def keep_pattern_lines(text: str, pattern: str, path: str) -> list[str]:
+    """The lines where `pattern` appears in CODE, as they are actually written, sorted.
+
+    Why `code_only` and not a plain substring: `keep_patterns` exists to stop a cleanup touching a
+    conversion call, and it compared every line of the file that CONTAINED the pattern - prose
+    included. A docstring that merely talks about the pattern was therefore as protected as a call,
+    which made the file holding it impossible to remove. `experiment_lab`'s
+    `tests/test_exp_pricing_layout.py` said, in its own docstring, that `cleanup.yaml` protects every
+    `track_event(` line; that sentence alone made the file undeletable and the pricing_layout cleanup
+    failed three attempts running on `keep_pattern_changed`. The call itself is still protected: the
+    name and its opening bracket are code, and nothing about them is masked.
+    """
+    masked = code_only(text, path).splitlines()
+    return sorted(line for i, line in enumerate(text.splitlines()) if i < len(masked) and pattern in masked[i])
+
+
 def changed_line_budget(cfg: "Config", references: int) -> int:
     """How large the diff may be. `max_changed_lines: auto` scales with how many places the flag is read.
 
@@ -315,8 +367,8 @@ def validate(old: dict[str, str], new: dict[str, str], spans: dict[str, list[tup
             problems.append(Problem("touches_other_flag", f"the edit removes or changes reads of other flags: {sorted(others)}", p))
         # (3) conversion and other keep patterns unchanged
         for pat in cfg.keep_patterns:
-            if sorted(l for l in old[p].splitlines() if pat in l) != sorted(l for l in new[p].splitlines() if pat in l):
-                problems.append(Problem("keep_pattern_changed", f"lines containing {pat!r} must not change", p))
+            if keep_pattern_lines(old[p], pat, p) != keep_pattern_lines(new[p], pat, p):
+                problems.append(Problem("keep_pattern_changed", f"lines of code containing {pat!r} must not change", p))
         # (4) no secrets in what was added
         added = _added_text(old[p], new[p])
         if SECRETISH.search(added) or any(rx.search(added) for rx in PATTERNS) or (redactor and redactor.contains_secret(added)):
@@ -368,8 +420,12 @@ def run_checks(worktree: str | Path, cfg: Config, redactor: Redactor | None = No
         res = {"command": cmd, "rc": p.returncode, "output": text}
         if name == "test":
             res["failed"] = sorted(set(re.findall(r"^FAILED (\S+)", text, re.M)) | set(re.findall(r"^ERROR (\S+)", text, re.M)))
-            m = re.search(r"(\d+) passed", text)
-            res["passed"] = int(m.group(1)) if m else 0
+            # Counts are read from the runner's own summary, never from a model. `skipped` matters as much as
+            # `passed`: a cleanup can turn passing tests into skips and nothing else would notice (`D-I12-05`).
+            for key in ("passed", "skipped", "xfailed", "deselected"):
+                m = re.search(rf"(\d+) {key}", text)
+                res[key] = int(m.group(1)) if m else 0
+            res["ran"] = res["passed"] + len(res["failed"]) + res["skipped"] + res["xfailed"]
         out[name] = res
     return out
 

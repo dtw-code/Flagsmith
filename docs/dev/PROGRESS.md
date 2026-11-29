@@ -1,10 +1,88 @@
 # PROGRESS.md — resume point
 
+*(Build history. Users want the [README](../../README.md) and [docs/RUNBOOK.md](../RUNBOOK.md); the rest of this folder is indexed in [docs/dev/README.md](README.md).)*
+
 **Read this file first, and only this file, when starting a milestone.** It exists so no session
 has to re-read the two sub-projects, re-run the suites or re-derive the facts below. If something
 here is wrong, the code wins — fix this file in the same commit.
 
-Last updated: **I12 complete — every milestone is done** · 2026-11-27
+Last updated: **LAB1 — five live experiments, one per verdict, all five reached** · 2026-11-28
+
+**LAB1 (the experiment lab) — built and verified live, uncommitted.** Project 56888 / Development was empty;
+it now runs **five experiments, one for each rung of the ladder**, driven by the real app at
+`Flagsmith_dummy_app/experiment_lab`. On the first read after ~3,060 simulated learners,
+`guardian verdicts --live` returned **WINNER (1724), HARMFUL_VARIANT (1725), SYSTEMIC_FAILURE (1726),
+SEVERE_HARM (1727) and INCONCLUSIVE (1728)** — no second traffic run, no threshold moved; only the traffic
+is calibrated, `policy.yaml` is the shipped file. 1727's primary metric is **mean**-family
+(`lesson_load_ms`, 1501 → 2384 ms), so the mean path now has a second live confirmation independent of 1542.
+New: `spikes/seed_lab.py` (idempotent provisioner), `spikes/record_lab.py`, `fixtures/real/call_get_*_172[4-8].json`,
+`tests/fixtures/test_lab_verdicts.py` (20 tests), six new tests in `tests/unit/test_policy_live.py`,
+policy entries for metrics 1767–1772. **The app was rewritten around the five** (new `learnloop/experiments.py`,
+retuned `knobs.py`, threaded `sim.py`, one test file per flag, `cleanup.yaml` pointed at its real call names,
+`EXPERIMENTS.md` as the observation guide). Report: `checkpoints/LAB1.md`, rulings `D-LAB-01..06`.
+Three API facts that cost time: `create_feature` silently drops `multivariate_options[].key` and a null key
+means **no exposure is ever sent**; MCP `create_metric` does not declare `definition` (use the Management API
+route `experiment-metrics/`); `create_experiment` attaches inline metrics but echoes `metrics: []`.
+Open: no proposal was created or approved from any of the five, so nothing has been written to a flag; the
+six plain flags exist only as app defaults, not in project 56888.
+
+**N (mean/aggregate metrics) — built, uncommitted:** the calculation engine judged `occurrence` only; it now
+has a second metric family (`count`/`sum`/`mean`) sharing the same ladder. New `guardian/aggregates.py`
+(mean, variance from `sum_squares`, log-ratio inference, mean CI bound), policy keys
+`supported_aggregations` / `allow_computed_inference` / `min_sum_mean` / `mean_z` /
+`zero_baseline_tolerance` and per-metric `ceiling_unit`, fixtures `M15..M19`, tests
+`tests/unit/test_aggregates.py` plus the mean block of `test_stats.py`; rulings `D-N-01..06`.
+**All of it is off by default** (`supported_aggregations: [occurrence]`), so no verdict moved — fast gate 786
+pass, `demo run all` 14/14.
+**Verified live on experiment 1542** (metric 1613 `lesson_load_ms`, `aggregation: mean`, the sandbox had one
+all along): Flagsmith DOES report a full inference for a mean metric, `sum_squares` is a real second moment,
+and `guardian.aggregates` reproduces Flagsmith's own lift/probability to floating point and its interval to
+1e-11 once `mean_z` is the exact 95% quantile (`D-N-07`). End to end: `guardian refresh 1542` then the ladder
+read HARMFUL_VARIANT -> create_rollback_proposal on `Variant_2`; the same evidence reads DATA_UNTRUSTED under
+the shipped policy. Payloads recorded in `fixtures/real/*_1542.json`, asserted by
+`tests/fixtures/test_mean_live.py`. Rulings `D-N-07..08`, findings in `SPIKE_FINDINGS.md`.
+**`mean` is now APPROVED in `policy.yaml`** (`D-N-09`): `supported_aggregations: [occurrence, mean]`, metric
+`1613` as standard/standard, `primary_metric_map "1542": "1613"`. `allow_computed_inference` stays false -
+Flagsmith reports an inference for 1613, so every number on those rows is its own. Verified through the
+normal path: preflight OK, `guardian refresh 1542`, one `guardian watch --cycles 1` over live Flagsmith
+(`RESULTS_SOURCE=mcp`, `GUARDIAN_MODE=dry_run`) created **`prop_8ba080439f02`, ROLLBACK, HARMFUL_VARIANT** -
+the first proposal ever produced here from a mean metric. Safe state is **`Variant_1`, not control** (it is
+26% faster with chance_to_win 1.0). Dry-run approval logged both plan steps `PLANNED dry_run=1`, audit chain
+intact, and Flagsmith re-read afterwards is identical to the recorded `from_state`.
+Open: experiment 1542 is UNTOUCHED - the proposal stands APPROVED in dry run and was never executed live;
+`min_sum_mean` is still 0, so the mean volume floor is effectively off; `guardian sim` cannot generate mean
+data because it sends no event `value`; no `S` scenario drives a mean metric end to end.
+
+**M (concurrent cleanups + the live `guardian run` chain) — built, uncommitted.** Two experiments crossing A3
+at the same time each branched from the SAME commit (`load_job` takes `git.head_sha` and the guardian never moves
+it), so each one's baseline, diff, diff-hash and residual list described the pre-merge tree: "N tests passed" at A3
+was never evidence about the two together, and after the first merge the second A3 showed a tree that no longer
+existed. **It had already happened** - `.guardian/archive-20261129-053925/live.db` has quiz_timer at PR_RAISED,
+pricing_layout at PR_PENDING_APPROVAL and lesson_loading at BASELINED, all three on base `86820e2799`. Locality and
+`touches_other_flag` meant it was never corruption of each other's flag reads, but an unverified COMBINATION shown as
+two verified changes. Now: new **`guardian/cleanup_lane.py`** - A3 is a queue per target repository (first to the gate
+holds it; others get `pr_in_flight` and are never asked), a job whose base has moved is **thrown away and rebuilt** on
+the new tip and re-asks A3 with fresh numbers, `commit` can commit again after that rebuild, and a PR closed without
+merging stops holding the lane. For live: **`Runner._recompute`** asks Flagsmith to recompute before each cycle
+(policy key `refresh_before_cycle`, default true) - without it every live experiment read `stale_results` for ever and
+`guardian run --live` could **never raise its first alert**; preflight now demands the coder key and checks the target
+repo. Tests `tests/unit/test_cleanup_lane.py` (13), `tests/fixtures/test_cleanup_lane_graph.py` (9, slow tier), four
+in `test_runner.py`. Rulings `D-M-01..07`, report `checkpoints/M1.md`.
+**It then ran live on two experiments and found the one thing it still had wrong (`D-M-08`).** The lane
+serialised them correctly (quiz_timer's PR 22 s after lesson_loading reached FLAG_DELETED, one `CLEANUP_REBUILT`,
+one `CLEANUP_RECOMMITTED`, 106 recomputes), but the rebuild compared `base_sha` with the **local** base branch -
+and a PR is merged on GitHub, which does not move a checkout. `experiment_lab` local main stayed at `75db9d0875`
+while the remote went to `cdcb7e8121`, so nothing rebuilt and PR 2 conflicted on `tests/test_flags_client.py`.
+`cleanup_lane.remote_tip` now fetches the base into `refs/guardian/base-<branch>` (guardian's own namespace -
+no branch of the operator's is touched and they never pull) and that is what a job is judged against;
+`unrelated_base` accepts that ref too, one acceptance wider than before and no more (`D-M-09`).
+Open: **PR 2 is still open and conflicted** - a PR_RAISED proposal never re-enters the cleanup graph, so the fix
+prevents the next one rather than mending that one. The rest of `guardian run --live` is now proven on real
+infrastructure: alert, A1, A2, A3, a merged PR and a deleted flag all happened (lesson_loading, PR 1).
+
+**J (single command + web UI) — phases 0-3 built, uncommitted:** `guardian run` (`guardian/runner/`, `guardian/web/ui.py`),
+tests `tests/unit/test_runner.py`, `tests/fixtures/test_runner_web.py`; rulings `D-J-01..08`, note `checkpoints/J0.md`.
+Open: pre-cycle refresh, chaos for `run` (Phase 4), GitHub login (Phase 5), live-mode smoke.
 
 ---
 
@@ -95,24 +173,45 @@ nothing** — the contended resource is process creation, which is the very thin
 | **I8** | Real end experiment and traffic shift in the sandbox | **Yes** | **DONE - 661 really ended live 17:24:42Z, probe 20/20 control. Rollback proven live; rollout only against a stub (`D-I8-12`)** |
 | **I9** | Cleanup on the real target repo, no push | **Yes** | **DONE** - real diff on a local branch of `dtw-code/Flagsmith_dummy`, verified green, A3 not given |
 | **I10** | Real PR, `guardian finish`, flag deletion | **Yes** | **DONE - PR 1 merged, flag `payment_failure_guard` really deleted 2026-11-27, confirmed absent** |
-| **I11** | Web channel, optional Slack channel | no | **DONE — `--web` on review/cleanup/finish. Slack stays dropped (`Q7`, `D-I11-05`)** |
+| **I11** | Web channel, optional Slack channel | no | **DONE — `--web` on review/cleanup/finish. Slack dropped at the time (`D-I11-05`), built later as one-way notices (K, `D-K-01`)** |
 | **I12** | Hardening, chaos, README, demo runbook | **Yes** (final) | **DONE — finish-path chaos found `D-I12-01`; README and `docs/RUNBOOK.md` written** |
 
 ## 5. Resume point — what to do next
 
-**Every milestone I0–I12 is done.** There is no next one. What a new session should know, in order of how
-likely it is to matter:
+**Every milestone I0–I12 is done, plus J (the `guardian run` service, web UI, GitHub login), K (one-way
+Slack notices) and L (setup and `guardian run` usable by someone who did not build this).** What a new
+session should know, in order of how likely it is to matter:
+0. **L made this clone-and-use, and found three separate bugs doing it.** `guardian setup` no longer answers
+   anything on the operator's behalf: no default target repository (the old `fixtures/demo_app` default was a folder
+   inside this project, which the validator rejects — and would have pointed a cleanup at the guardian itself if it
+   had passed), no absolute paths in its output, no prompt when an experiment has one metric, and `allowed_environments`
+   is drafted from the environment picked instead of inheriting one person's `[119158]`. The web login had **no setup
+   step at all** because its three secrets were never in `SECRET_NAMES`, so `SecretStore.set` refused them by name —
+   J5 shipped a login whose only route in was editing `.env` by hand. And `guardian run` now turns on what is
+   configured: login comes up with no flag when the three values and a repository are there (`--no-auth` to opt out,
+   `--auth github` still demands it), and startup prints a line each for mode, login and notices. The `demo` profile
+   offers Slack and the login too — which is probably why a demo run "never asked about Slack". `checkpoints/L1.md`
+   and `D-L-01..06` are the report.
 
-1. **The whole loop has run once on real infrastructure.** Experiment 661 ended live at I8, a model-written cleanup
+1. **K is done and has posted to a real Slack channel.** A bot token is in `.env` and the channel id is in
+   `guardian.yaml`; an ask, a threaded reminder and a threaded withdrawal went out by hand, and then eight
+   notices (two alerts, six A1 asks) from a real `Runner.tick` on the fake world — so the token, the channel,
+   the wording, threading and the whole join from gate to message are proved live. What is left is only a
+   notice raised by `guardian run` against live Flagsmith, which is part of the live-mode smoke still open for
+   the web UI. `checkpoints/K1.md`, `K2.md`, `K3.md` and `D-K-01..09` are the reports. Slack is **off by
+   default** in a fresh checkout, so nothing changes for anyone else until it is turned on. The retry schedule
+   (30s to 480s, six attempts, then a dead letter; permanent errors fail on the first) is written out in
+   `docs/ARCHITECTURE.md` §11 under Notices — read it there rather than re-deriving it from `outbox.py`.
+2. **The whole loop has run once on real infrastructure.** Experiment 661 ended live at I8, a model-written cleanup
    diff was verified at I9, [PR 1](https://github.com/dtw-code/Flagsmith_dummy/pull/1) was merged by the user at I10,
    and the flag `payment_failure_guard` was deleted and confirmed absent. `checkpoints/I8.md`, `I9.md` and `I10.md`
    are the reports.
-2. **Start from `README.md` and `docs/RUNBOOK.md`**, not from this file, if the task is to run or show the system.
+3. **Start from `README.md` and `docs/RUNBOOK.md`**, not from this file, if the task is to run or show the system.
    The runbook has Path A (the fake world, safe and repeatable) and Path B (the live path, with the irreversible
    steps marked), plus a table of what each failure message means.
-3. **One real thing is still open and it is the operator's call**: `D-I9-16`, a cleanup that turns passing tests into
+4. **One real thing is still open and it is the operator's call**: `D-I9-16`, a cleanup that turns passing tests into
    skips still reads green. It is the first thing to fix if the project continues.
-4. **The live demo's flag is gone.** Any further live rollout, rollback or cleanup demo needs a NEW experiment
+5. **The live demo's flag is gone.** Any further live rollout, rollback or cleanup demo needs a NEW experiment
    created in the Flagsmith UI on a fresh `guardian_demo_*` flag, plus a `primary_metric_map` entry or it can never
    reach WINNER. 657 (the A/A noise check) is still running and untouched.
 

@@ -315,10 +315,15 @@ def test_confirmation_cycles():
 
 def test_no_primary_metric_blocks_winner_but_not_harm():
     p = replace(POLICY, primary_metric_map={})
-    v = verdict(ev_conv(ROW1), p)
+    # Two goal metrics and no map entry: there is a real choice to make, so no winner is produced.
+    # (With a single goal metric the primary is inferred instead - see the primary-metric tests below.)
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1}),
+                blk("click_through", (5000, 300), {"v": (5000, 340)}, override={"v": ROW1})],
+               names=("purchase", "click_through"), exp_id=9001)
+    v = verdict(ev, p)
     assert v.verdict == "INCONCLUSIVE" and "no_primary_metric" in v.codes()
     ev = build([blk("ticket_rate", (800, 24), {"v": (800, 42)}, sign=-1)], names=("ticket_rate",), exp_id=9005)
-    assert verdict(ev, p).verdict == "HARMFUL_VARIANT"
+    assert verdict(ev, p).verdict == "HARMFUL_VARIANT"                 # harm never needed a primary metric
 
 
 def test_borderline_proposal_switch():
@@ -362,3 +367,277 @@ def test_winner_seen_flag_tracks_held_back_winner():
     held = verdict(ev_conv(ROW1), p, prior_consecutive=0)
     assert held.verdict == "INCONCLUSIVE" and held.winner_seen
     assert not verdict(ev_conv(inf(0.11, -0.03, 0.14, 0.84)), p).winner_seen
+
+
+# ---------------------------------------------------------------- primary metric: map, then inference
+UNMAPPED = 7777          # deliberately absent from policy.yaml's primary_metric_map
+
+
+def test_a_single_goal_metric_is_taken_as_primary_without_a_map_entry():
+    """Flagsmith sends no `is_primary`, but with one goal metric there is nothing for a person to decide.
+
+    `guardian setup` already takes the sole metric as primary (D-L-06); refusing to do the same here
+    left every unmapped experiment INCONCLUSIVE however strong its numbers.
+    """
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1})], exp_id=UNMAPPED)
+    v = verdict(ev)
+    assert v.verdict == "WINNER" and v.candidates == ["v"]
+    assert v.primary_metric == "9101"
+    assert "primary_metric_inferred" in v.codes() and "no_primary_metric" not in v.codes()
+
+
+def test_a_guardrail_does_not_make_the_primary_ambiguous():
+    """Only `increase`/`decrease` metrics are goals, so a healthy guardrail beside them decides nothing."""
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1}),
+                blk("refund_rate", (5000, 100), {"v": (5000, 80)}, sign=-1, override={"v": inf(-0.20, -0.45, 0.05, 0.92)})],
+               names=("purchase", "refund_rate"), exp_id=UNMAPPED)
+    v = verdict(ev)
+    assert v.verdict == "WINNER" and v.primary_metric == "9101" and "primary_metric_inferred" in v.codes()
+
+
+def test_two_goal_metrics_still_need_the_map():
+    """The map keeps its real job: with a genuine choice to make, nobody guesses on the operator's behalf."""
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, override={"v": ROW1}),
+                blk("click_through", (5000, 300), {"v": (5000, 340)}, override={"v": ROW1})],
+               names=("purchase", "click_through"), exp_id=UNMAPPED)
+    v = verdict(ev)
+    assert v.verdict == "INCONCLUSIVE" and v.primary_metric is None
+    assert "no_primary_metric" in v.codes() and "primary_metric_inferred" not in v.codes()
+
+
+def test_an_approved_map_entry_still_wins_over_inference():
+    ev = ev_conv(ROW1)                                     # exp 9001 -> 9101, approved in policy.yaml
+    v = verdict(ev)
+    assert v.verdict == "WINNER" and v.primary_metric == "9101" and "primary_metric_inferred" not in v.codes()
+
+
+# ------------------------------------------------- an undeclared metric is a default, not a judgement
+def test_a_metric_with_no_policy_entry_says_so(tmp_path):
+    """D-L-08 accepted not surveying metrics because the cost would be visible. It was not."""
+    ev = ev_conv(ROW1)
+    v = stats.evaluate(ev, replace(POLICY, metrics={}))
+    codes = [r["code"] for r in v.reasons]
+    assert "metric_undeclared" in codes
+    r = next(r for r in v.reasons if r["code"] == "metric_undeclared")
+    assert r["level"] == "info" and r["numbers"]["metrics"] == ["9101"]
+    assert "not an approved choice" in r["text"]
+
+
+def test_saying_so_does_not_change_the_verdict(tmp_path):
+    """It is a note on the record, not a gate: the ladder must land in exactly the same place."""
+    ev = ev_conv(ROW1)
+    declared = replace(POLICY, metrics={**POLICY.metrics, "9101": pol.MetricPolicy()})
+    a = stats.evaluate(ev, declared)
+    b = stats.evaluate(ev, replace(POLICY, metrics={}))
+    assert a.verdict == b.verdict and a.priority == b.priority
+    assert [r["code"] for r in a.reasons if r["code"] != "metric_undeclared"] == \
+           [r["code"] for r in b.reasons if r["code"] != "metric_undeclared"]
+
+
+def test_a_declared_metric_is_not_reported_as_undeclared(tmp_path):
+    ev = ev_conv(ROW1)
+    v = stats.evaluate(ev, replace(POLICY, metrics={**POLICY.metrics, "9101": pol.MetricPolicy()}))
+    assert "metric_undeclared" not in [r["code"] for r in v.reasons]
+
+
+def test_the_row_records_whether_the_metric_was_declared(tmp_path):
+    """`guardian verdicts` and the UI read rows, so the fact has to survive into them."""
+    ev = ev_conv(ROW1)
+    v = stats.evaluate(ev, replace(POLICY, metrics={}))
+    assert v.rows and all(r["declared"] is False for r in v.rows)
+
+
+def test_an_untrusted_experiment_still_reports_its_undeclared_metrics(tmp_path):
+    """The note is useless if it hides behind the trust gates: DATA_UNTRUSTED is when it is wanted."""
+    ev = ev_conv(ROW1)
+    ev["results"]["as_of"] = "2000-01-01T00:00:00+00:00"           # far older than max_results_age_minutes
+    v = stats.evaluate(ev, replace(POLICY, metrics={}))
+    codes = [r["code"] for r in v.reasons]
+    assert v.verdict == "DATA_UNTRUSTED" and "stale_results" in codes
+    assert "metric_undeclared" in codes
+
+
+# ---------------------------------------------------------------- mean family (K)
+MEAN_POLICY = replace(POLICY, supported_aggregations=("occurrence", "mean"))
+
+
+def ev_mean(control=(4000, 12.5, 8.0), arm=(4000, 13.4, 8.0), *, name="revenue_per_user", sign=1,
+            exp_id=9015, no_inference=False, override=None, direction=None):
+    exp = gen.experiment_obj(exp_id, "", "f", [name], ["v"], aggregation="mean", direction_override=direction)
+    block = gen.metric_block_mean(gen.METRICS[name][0], control, {"v": arm}, sign=sign,
+                                  override=override, no_inference=no_inference)
+    return {"experiment": exp,
+            "results": gen.results_obj([block[0]], block[1], gen.AS_OF, 0.5)["results"],
+            "exposures": gen.exposures_obj(block[1], gen.AS_OF, 0)["exposures"], "now": NOW}
+
+
+OCCURRENCE_ONLY = replace(POLICY, supported_aggregations=("occurrence",))
+
+
+def test_a_mean_metric_is_refused_until_policy_names_its_aggregation():
+    """The gate itself, asserted against an occurrence-only policy rather than against the repo's
+    policy.yaml - that file has since approved `mean` (D-N-08), and this is a test of the gate."""
+    v = verdict(ev_mean(), OCCURRENCE_ONLY)
+    assert v.verdict == "DATA_UNTRUSTED" and "unsupported_aggregation" in v.codes()
+
+
+def test_an_aggregation_nobody_has_seen_is_refused_even_if_every_family_is_on():
+    ev = ev_mean()
+    ev["experiment"]["metrics"][0]["aggregation"] = "p95"
+    v = verdict(ev, replace(POLICY, supported_aggregations=pol.AGGREGATIONS))
+    assert v.verdict == "DATA_UNTRUSTED" and "unsupported_aggregation" in v.codes()
+
+
+def test_a_mean_metric_reaches_a_winner_on_a_reported_inference():
+    v = verdict(ev_mean(), MEAN_POLICY)
+    assert v.verdict == "WINNER" and v.candidates == ["v"]
+    r = v.rows[0]
+    assert (r["family"], r["aggregation"], r["inference_source"]) == ("mean", "mean", "flagsmith")
+    assert r["rate_control"] == pytest.approx(12.5) and r["rate_arm"] == pytest.approx(13.4)
+
+
+def test_a_mean_row_carries_no_wilson_bound():
+    """A Wilson interval is a statement about a proportion. Reporting one for a latency would be a lie."""
+    r = verdict(ev_mean(), MEAN_POLICY).rows[0]
+    assert r["wilson_low_control"] is None and r["wilson_low_arm"] is None
+    assert r["bound_control"] is not None and r["bound_arm"] is not None
+
+
+def test_an_occurrence_row_keeps_its_wilson_bound():
+    r = verdict(ev_conv(ROW1)).rows[0]
+    assert r["family"] == "proportion" and r["inference_source"] == "flagsmith"
+    assert r["wilson_low_arm"] == pytest.approx(r["bound_arm"])
+
+
+def test_a_mean_metric_cannot_crash_the_wilson_formula():
+    """The bug this family exists to avoid: p = sum/n above 1 makes sqrt(p(1-p)) a domain error."""
+    with pytest.raises(ValueError):
+        stats.wilson_lower(4000 * 12.5, 4000, POLICY.wilson_z)      # what the old code would have done
+    assert verdict(ev_mean(), MEAN_POLICY).verdict == "WINNER"       # and what happens now
+
+
+# ---- the volume floor ------------------------------------------------------------------------------
+def test_the_mean_family_has_its_own_volume_floor():
+    pol_ = replace(MEAN_POLICY, min_sum_mean=1000)
+    v = verdict(ev_mean(control=(100, 2.0, 1.0), arm=(100, 1.8, 1.0), name="retries", sign=-1), pol_)
+    assert v.verdict == "COLLECTING_DATA" and "collecting_sum" in v.codes()
+    assert "collecting_conversions" not in v.codes()
+
+
+def test_the_conversion_floor_is_not_applied_to_a_mean_metric():
+    """5 conversions and 5 milliseconds are not the same claim; one floor for both passes always."""
+    pol_ = replace(MEAN_POLICY, min_conversions_occurrence=10**9, min_sum_mean=0)
+    assert verdict(ev_mean(), pol_).verdict == "WINNER"
+
+
+# ---- absolute ceilings -----------------------------------------------------------------------------
+def _latency(control=(4000, 180.0, 40.0), arm=(4000, 300.0, 70.0), **kw):
+    return ev_mean(control=control, arm=arm, name="latency_ms", sign=-1, exp_id=9016, **kw)
+
+
+def test_an_absolute_ceiling_breach_on_a_mean_metric_is_severe_harm():
+    v = verdict(_latency(), MEAN_POLICY)
+    r = v.rows[0]
+    assert v.verdict == "SEVERE_HARM" and v.priority == "HIGH" and v.alert
+    assert r["breach_arm"] and not r["breach_control"] and r["ceiling_unit"] == "absolute"
+
+
+def test_a_control_side_breach_on_a_mean_metric_is_systemic():
+    v = verdict(_latency(control=(4000, 400.0, 40.0), arm=(4000, 420.0, 70.0)), MEAN_POLICY)
+    assert v.verdict == "SYSTEMIC_FAILURE" and "systemic_failure" in v.codes()
+
+
+def test_a_rate_ceiling_on_a_mean_metric_is_refused_rather_than_compared():
+    """0.60 against a latency of 180 ms would 'breach' at once, and a control breach is systemic."""
+    pol_ = replace(MEAN_POLICY, metrics={**MEAN_POLICY.metrics,
+                                         "9113": pol.MetricPolicy("failure_rate", "critical", 0.60, "rate")})
+    v = verdict(_latency(), pol_)
+    assert v.verdict == "DATA_UNTRUSTED" and "ceiling_unit_mismatch" in v.codes()
+    assert "systemic_failure" not in v.codes()
+
+
+def test_a_ceiling_needs_moments_and_says_so_when_they_are_absent():
+    ev = _latency()
+    for variant in ev["results"]["payload"]["metrics"][0]["variants"].values():
+        del variant["sum_squares"]
+    v = verdict(ev, MEAN_POLICY)
+    assert v.verdict == "DATA_UNTRUSTED" and "degenerate_moments" in v.codes()
+
+
+def test_absent_moments_cost_nothing_when_no_ceiling_needs_them():
+    """`sum_squares` is only required where a variance is actually used - refusing earlier would
+    turn away mean metrics the ladder could judge perfectly well from a reported inference."""
+    ev = ev_mean()
+    for variant in ev["results"]["payload"]["metrics"][0]["variants"].values():
+        del variant["sum_squares"]
+    assert verdict(ev, MEAN_POLICY).verdict == "WINNER"
+
+
+# ---- inference the engine computes itself ----------------------------------------------------------
+COMPUTE_ON = replace(MEAN_POLICY, allow_computed_inference=True)
+
+
+def test_without_the_opt_in_a_missing_inference_stays_a_blocker():
+    v = verdict(ev_mean(no_inference=True), MEAN_POLICY)
+    assert v.verdict == "DATA_UNTRUSTED"
+    assert {"computed_inference_disabled", "missing_inference"} <= set(v.codes())
+
+
+def test_with_the_opt_in_the_engine_supplies_the_inference():
+    v = verdict(ev_mean(no_inference=True), COMPUTE_ON)
+    assert v.verdict == "WINNER" and "inference_computed" in v.codes()
+    assert v.rows[0]["inference_source"] == "guardian"
+
+
+def test_a_computed_inference_agrees_with_the_one_flagsmith_would_have_sent():
+    """The same payload, judged from its own moments and from a reported inference: one answer."""
+    reported = verdict(ev_mean(), MEAN_POLICY)
+    computed = verdict(ev_mean(no_inference=True), COMPUTE_ON)
+    assert reported.verdict == computed.verdict == "WINNER"
+    a, b = reported.rows[0], computed.rows[0]
+    for key in ("lift", "ci_low", "ci_high", "chance_to_win", "win_n", "lift_n", "ci_low_n", "ci_high_n"):
+        assert b[key] == pytest.approx(a[key]), key
+
+
+def test_a_reported_inference_is_never_replaced_by_our_own():
+    """Flagsmith wins wherever it sent numbers, opt-in or not: ours are a fallback, not a view."""
+    v = verdict(ev_mean(override={"v": inf(0.5, 0.4, 0.6, 0.99)}), COMPUTE_ON)
+    r = v.rows[0]
+    assert r["inference_source"] == "flagsmith" and r["lift"] == pytest.approx(0.5)
+    assert "inference_computed" not in v.codes()
+
+
+def test_the_engine_never_computes_an_inference_for_an_occurrence_metric():
+    """Out of scope by decision: occurrence already works, and computing would move live verdicts."""
+    ev = build([blk("purchase", (5000, 211), {"v": (5000, 234)}, no_inference=True)])
+    v = verdict(ev, COMPUTE_ON)
+    assert v.verdict == "DATA_UNTRUSTED" and "missing_inference" in v.codes()
+    assert "inference_computed" not in v.codes() and "computed_inference_disabled" not in v.codes()
+
+
+def test_a_computed_inference_is_refused_on_a_zero_baseline():
+    ev = ev_mean(control=(4000, 0.0, 0.0), arm=(4000, 1.0, 1.0), no_inference=True)
+    v = verdict(ev, COMPUTE_ON)
+    assert v.verdict == "DATA_UNTRUSTED" and "computed_inference_refused" in v.codes()
+
+
+def test_a_computed_inference_follows_the_metrics_direction():
+    """A decrease metric whose variant is lower is BETTER, and win_n has to say so."""
+    v = verdict(_latency(control=(4000, 200.0, 40.0), arm=(4000, 180.0, 40.0), no_inference=True), COMPUTE_ON)
+    r = v.rows[0]
+    assert r["lift"] < 0 and r["lift_n"] > 0 and r["win_n"] > 0.95
+    assert v.verdict == "WINNER"
+
+
+def test_a_computed_inference_under_metric_higher_semantics():
+    """`_report_win` has to put our raw P(higher) into whichever convention policy declares."""
+    args = dict(control=(4000, 200.0, 40.0), arm=(4000, 180.0, 40.0), no_inference=True)
+    good = verdict(_latency(**args), COMPUTE_ON)
+    higher = verdict(_latency(**args), replace(COMPUTE_ON, win_probability_semantics="metric_higher"))
+    assert good.rows[0]["win_n"] == pytest.approx(higher.rows[0]["win_n"])
+    assert good.rows[0]["chance_to_win"] == pytest.approx(1 - higher.rows[0]["chance_to_win"])
+
+
+def test_the_mean_family_is_deterministic():
+    ev = ev_mean(no_inference=True)
+    assert verdict(ev, COMPUTE_ON).to_dict() == verdict(copy.deepcopy(ev), COMPUTE_ON).to_dict()

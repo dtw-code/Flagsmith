@@ -29,11 +29,18 @@ class GitError(Exception):
 
 
 def run(args: list[str], cwd: str | Path, timeout: int = 120, env: dict | None = None) -> str:
-    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
+    # `text=True` alone decodes with the LOCALE encoding, which on Windows is cp1252. git emits
+    # UTF-8, so one emoji in a source file (a `⏱` in the target app did it) made the decode
+    # raise inside subprocess's reader thread - where the exception is printed and dropped, leaving
+    # `p.stdout` as None rather than any error we could see. `git diff` then died on `.strip()`
+    # with AttributeError, nowhere near the cause. Decode as UTF-8 and never fail on a stray byte:
+    # this output is read for a diff and a sha, not round-tripped.
+    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, timeout=timeout,
+                       encoding="utf-8", errors="replace",
                        env={**os.environ, **env} if env else None)
     if p.returncode != 0:
-        raise GitError((p.stderr or p.stdout).strip()[:500])
-    return p.stdout.strip()
+        raise GitError((p.stderr or p.stdout or "").strip()[:500])
+    return (p.stdout or "").strip()
 
 
 def toplevel(repo: str | Path) -> Path:
@@ -62,7 +69,15 @@ def is_clean(repo: str | Path) -> bool:
     return run(["status", "--porcelain"], repo) == ""
 
 
-def default_branch(repo: str | Path) -> str:
+def current_branch(repo: str | Path) -> str:
+    """Whatever is checked out right now. NOT the repository's default branch.
+
+    It was called `default_branch`, and the A3 step believed the name: it used this as the base of
+    the pull request. A target repo sitting on a local working branch therefore proposed that branch
+    as the base, and since an unpushed branch is on no remote, every PR attempt failed. The default
+    branch is a property of the REMOTE; `guardian.yaml` already records it, read from the GitHub API
+    by setup, and `github.base_branch` is now where a caller gets it.
+    """
     return run(["rev-parse", "--abbrev-ref", "HEAD"], repo)
 
 
@@ -164,7 +179,7 @@ class GitBackend:
         if not BRANCH_RE.match(a["branch"]) or not SHA_RE.match(a["base_sha"]):
             raise GitError("branch must start with guardian/ and base_sha must be a full commit id")
         if path.exists():                                                           # idempotent: the same worktree again is fine
-            if (path / ".git").exists() and default_branch(path) == a["branch"]:
+            if (path / ".git").exists() and current_branch(path) == a["branch"]:
                 return {"path": str(path), "branch": a["branch"], "already": True}
             raise GitError(f"{path} exists and is not this worktree")
         path.parent.mkdir(parents=True, exist_ok=True)

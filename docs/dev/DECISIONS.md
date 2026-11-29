@@ -1007,6 +1007,8 @@ run open with an irreversible plan approved-but-unexecuted, which is the worst s
 `D-I11-05` **Slack stays dropped**, as `Q7` ruled at I0. The status board's "optional Slack channel" was that option;
 it is declined, not deferred. `cfg.channels` still accepts `"slack"` and `config.py` still requires
 `SLACK_BOT_TOKEN` when it is listed, but nothing reads it, and the wizard's step 10 remains a skip path.
+**Superseded in part by `D-K-01`**: one-way notices are built. Approval *from* Slack is still declined, for the reason
+given here.
 
 ## D-I12: built during I12
 
@@ -1049,3 +1051,578 @@ normalises these files to LF on commit anyway - every such write printed "CRLF w
 Git touches it" - so converting working-copy endings achieved nothing and cost two files. Read into a variable first
 if a file must be rewritten in place, and do not rewrite one only to change its line endings.
 
+`D-I12-05` **Repository readiness: a target without tests is refused, and the pull request states the counts before
+and after.** Two halves of one problem, both found by asking what the safety net actually measures.
+
+*Readiness.* `baseline` refused only when **all three** of lint, build and test were unconfigured. So a repository
+with a lint command and no tests passed the check, a model was let loose on it, and `compare` afterwards had nothing
+to compare - the verification was ceremony. A `test` command is now required (`no_test_command`), and the suite must
+actually collect something (`no_tests`): a cleanup verified against an empty suite is not verified. Red tests are
+still fine and deliberately so, because `compare` only objects to failures that are **new**; it is the absence of
+tests, not their failure, that makes a repository unsafe to edit. `docs/TEST_READINESS_PROMPT.md` holds the prompt a
+repository owner can hand any coding agent to get a suite worth having, whose central rule is that every test must
+be shown to fail when the code it covers is broken.
+
+*The numbers in the pull request.* `run_checks` now also parses `skipped`, `xfailed`, `deselected` and a total
+`ran` from the runner's output - `skipped` matters as much as `passed`, and it was not even being measured, which is
+why `D-I9-16` was invisible rather than merely unblocked. The PR body carries a before/after table built from those
+parsed counts, with the delta on each row, and a bold paragraph naming the numbers when fewer tests pass than before.
+The same sentence appears in the A3 evidence, so the drop is visible at the gate as well as in the PR. These counts
+are deterministic by construction: they come from the test runner's own output, parsed by plain code in a worktree
+the model cannot reach, and the model is never asked to summarise them. That was the requirement - a coder model
+must not be the source of the evidence used to judge its own diff.
+
+`D-I9-16` is still not blocking, which remains the operator's call. It is now impossible to miss.
+
+`D-I12-06` **Anything the pull request body quotes has to be recoverable, or the approval stops binding.** Adding
+lint and build rows to the verification table broke `D-I10-02`'s recovery path: the on-disk artefacts carry those
+results, the audit trail did not, so a body rebuilt from the audit trail said "FAIL (exit None)" where the original
+said "pass". A different body is a different plan hash, so the A3 approval no longer matched and the gate asked
+again - which the recovery test caught immediately, since that test exists to assert the rebuilt plan is identical.
+`VERIFICATION_DONE` now records the lint and build outcomes too, recovery rebuilds them, and a result that was never
+recorded renders as "not recorded" rather than being invented as a failure. The general rule, worth remembering
+before adding anything to an approval screen: **every value shown at a gate must be reconstructible from the audit
+trail, because the hash of what was shown is what the approval is bound to.**
+
+`D-I12-07` **`guardian setup` wrote a `cleanup.yaml` that nothing could read, so it configured a target repository
+without configuring anything.** Found while answering whether the readiness prompt alone makes a repository ready.
+Wizard step 7 asked for the target repository, suggested its lint/build/test commands, ran them as baselines - and
+then wrote the result to `<this project>/cleanup.yaml`. But `cleanup.Config.load` reads
+`<target repository>/cleanup.yaml`, and the document being written used a different schema entirely: `repo_path`,
+`branch_prefix`, `language_pack`, `limits`, `excluded_globs` and `llm_allowlist` are all rejected by the strict
+loader, and `commands` held lists where it wants strings. `Config.load(".")` on the file setup itself produced
+raises `unknown keys`. Nothing in the codebase ever loaded it.
+
+The consequence was concrete and would have hit the next repository: an operator runs `guardian setup`, answers
+every question, adds a test suite, and the first cleanup still refuses with `no_test_command`, because their
+repository has no valid `cleanup.yaml` at all. The two real ones in this project were both written by hand.
+
+It now writes into the target repository, in the schema the loader accepts, and **never overwrites an existing
+file** - a hand-tuned `window_lines` or `keep_patterns` is worth more than anything guessed here. When no test
+command was accepted it says so, naming the prompt, because that repository will be refused.
+
+The dead file at this project's root was deleted with it. `Config.load(".")` raises on it, nothing loads it, and
+leaving it there teaches the next reader the wrong schema and implies this repository is itself a cleanup target.
+The fast gate is unchanged by its removal (543 passed), which confirms nothing depended on it. `INTEGRATION_MAP`
+`V4` had called a root `cleanup.yaml` planned work; the plan was wrong about where such a file belongs - it travels
+with the repository being cleaned, not with the tool.
+
+
+## J — single command, web UI for every decision
+
+`D-J-01` **The graphs were already web-ready; only the driver blocked.** Every gate is a LangGraph `interrupt()`
+checkpointed to SQLite; `review._drive_inner` blocks in `channel.ask`. `DbChannel.ask` records a `pending_asks` row
+and raises `Waiting` (an `Abort`), which the existing driver already treats as "nothing decided, state kept". So
+`review.py`, the four graphs and the gateway are unchanged. The old blocking `WebChannel` (`--web`) stays.
+
+`D-J-02` **Answer = `build_decision(request, form)`, extracted from `WebChannel.decide`.** Same function for both
+channels, so a hash, gate or proposal still never comes from the browser. The answer endpoint adds three server checks
+on top: the ask is still `open`, the A1 plan/evidence hashes still equal the proposal's (else the ask is withdrawn and
+the person told to look again), and the typed phrase matches. A2-A4 are bound by the graph itself on resume (diff
+hash, scan hash). Double submit is a no-op returning the first answer.
+
+`D-J-03` **An answer is consumed after the drive returns, not when handed over.** A crash in between replays the same
+decision into a replay-safe graph instead of losing it. A decision the graph rejects (`invalid`) is spent in memory
+and the next `ask` opens a fresh question carrying the reason.
+
+`D-J-04` **Nobody watching: the proposal waits at its gate forever, nothing is auto-approved.** One refinement: an A1
+ask older than its own `ttl_minutes` (60) is withdrawn and its graph thread deleted, so the person is re-asked with
+re-validated evidence instead of approving numbers from an hour ago. The home page shows how long each ask has waited.
+
+`D-J-05` **`NEXT_STEP` (nextstep.py), derived from `db.STATES`; a unit test fails on a missing state.** `CLEANUP_FAILED`
+maps to nothing: retry is a person's call, never a loop. `PR_RAISED` runs the finish graph, whose first node is a
+read-only merge check (poll every 120 s). Dry run ends at `APPROVED` with the preview recorded - there is no write
+backend, so nothing later can run; the proposals page says so.
+
+`D-J-06` **A3 coverage loss (`D-I9-16`): warn plus a required tick**, per the plan's recommendation. The card shows the
+before/after counts; approving without the box is refused on the server.
+
+`D-J-07` **Stack: Starlette + server-rendered HTML** (the I11 framework), a 3 s version poll that reloads only when no
+form field is focused or filled. Every POST goes through `_guard` (Host, Origin, CSRF) and `current_approver()`; a test
+fails if a POST route skips `_guard` (the Phase 5 hook).
+
+`D-J-08` **Not done in this pass:** pre-cycle `refresh` of results (needs the recompute call wired into the runner);
+GitHub login (Phase 5); chaos extension for `guardian run` (Phase 4); scenarios S15-S18 as `demo run` entries (covered
+by `tests/fixtures/test_runner_web.py` instead). Questions 1, 3 and 4 of the plan are answered by defaults: all
+experiments, warn plus tick, 300 s. Question 2: rollback is the same A1 gate and typed phrase (`ROLLBACK` proposals).
+
+`D-J-09` **Phase 4: the runner is killed at eight graph nodes around A1 and the apply, and resumed in a new process**
+(`tests/fixtures/test_runner_crash.py`, slow tier). Every case ends with one SUCCEEDED `experiment_complete`, one A1
+approval, one answered A1 ask, no duplicate open ask, and a verifying audit chain. Not yet extended to A2-A4 or into
+`guardian demo chaos`.
+
+`D-J-10` **UI times** are shown as the operator's local clock with the offset spelled out, plus "n ago"; the raw ISO
+value is the tooltip. The trace is sorted by parsed time (newest first), not by string, because audit and gateway rows
+format timestamps differently.
+
+`D-J-11` **Phase 5, GitHub login.** `--auth github` turns on the OAuth web flow; only a user whose own token sees
+`permissions.admin` on the target repository (owner or admin) gets a session. The user's token is used for two reads and
+dropped: never stored, logged or put in the cookie. Session = HMAC-signed cookie (login, repo, expiry; 8 h), HttpOnly,
+SameSite=Lax (Strict would drop the cookie on the redirect back from GitHub), Secure when `--base-url` is https. A
+`LoginGate` middleware blocks every route except `/login` and `/auth/*`; `require_owner` runs first in `_guard`, which every
+POST route calls (a test enumerates them). `answered_by`, the approval actor (`human:<login>`) and the kill-switch audit all
+carry the GitHub login; logins, denials and logouts are audited. A non-local `--host` without `--auth github` is refused, and
+a login config with a missing secret fails closed before anything listens. Needs `GITHUB_OAUTH_CLIENT_ID`,
+`GITHUB_OAUTH_CLIENT_SECRET`, `GUARDIAN_SESSION_SECRET` (>= 32 chars) in `.env` or the environment, and the callback URL
+`<base-url>/auth/callback` registered on the OAuth app. Scope `repo` is needed to read permissions on a private repo.
+**Not verified against github.com**: tests use a fake API; the real round trip needs an OAuth app and a person's browser.
+
+`D-J-12` **"Retry cleanup" button** on a `CLEANUP_FAILED` proposal (`POST /proposals/<id>/retry-cleanup`, behind `_guard`).
+It makes the one transition the cleanup graph already makes on its own retry (`CLEANUP_FAILED -> CLEANUP_OFFERED`), as a named
+human and audited; the runner then drives the unchanged graph, which asks A2 and A3 again. `NEXT_STEP` is unchanged, so a
+failed cleanup is still never retried automatically. Any other state answers 409 and changes nothing.
+
+## D-K: built during K (Slack notices)
+
+`D-K-01` **Slack is built, one way only, which supersedes `D-I11-05` without reversing its reasoning.** `Q7` dropped
+Slack at I0 because an approval *from* Slack needs a public HTTPS callback and a second place where a decision can be
+made. That is still true and still declined. What K builds is a notification: a message says a gate is open and links to
+the web UI, where the person answers under the login, Host, Origin and CSRF checks that already exist. **There is no
+inbound route at all**, so "nothing is ever auto-approved" holds by construction and not by a check. A message carries
+no token, hash, typed phrase or diff; the typed phrase especially, because it is the thing that proves a person looked
+at the real page, and a channel is a place other people can read.
+
+`D-K-02` **A notice is a queued row drained by the runner, never an HTTP call where the thing happened.** `AskStore.open`
+runs inside the transaction that records a gate; a call there could block the worker on a socket timeout, or fail and
+roll the ask back, so the system would be unable to ask a person **because Slack was down**. The enqueue is a local
+INSERT inside that same transaction (a notice cannot outlive an ask that rolled back) and `Outbox.drain` never raises.
+`(kind, ref)` is unique, so a restart or a graph replay cannot send the same thing twice: the database remembers, not
+the process - the same reasoning as the action log's idempotency key.
+
+`D-K-03` **The drain is last in the runner tick, and the killed path drains before its early return.** Draining first
+left a gate's notice waiting for the next tick, a needless delay on the one message the feature exists to send. The kill
+switch refuses *writes to the experiment system*; a notice is neither a write nor reversible harm, and a stopped system
+is when a person most needs telling.
+
+`D-K-04` **`ok: false` on an HTTP 200 is a failure** (architecture rule 7, again). Slack answers 200 for a dead token or
+a missing channel, so the body decides. `invalid_auth`, `channel_not_found`, `not_in_channel` and friends are permanent
+and are not retried; a 429's `Retry-After` goes straight into the backoff rather than the ladder. Six tries, then the
+row is `failed` and the home page says so.
+
+`D-K-05` **An alert's ref is a hash of the alert itself, so a replay announces it once.** A graph re-states its alerts
+whenever it resumes, and a runner error recurs on every backoff. The cost is that a genuinely recurring alert is
+announced once; the alternative is a channel that cries wolf after every restart, which gets muted, and a muted channel
+is the actual failure mode.
+
+`D-K-06` **A broken notifier is reported, never raised.** `notify.setup.build` returns `off`, `incomplete` or `broken`
+with a reason and empty `kinds`, so nothing queues and `guardian run` starts exactly as before. The Runner card shows
+the reason in red. An operator who believes Slack will tell them about a gate when a revoked token means it will not is
+worse off than one with no Slack at all. `Notices.reason` carries an exception's **type** and not its message, because
+that string reaches `runner_status` and the startup audit payload and nothing redacts it on that path.
+
+`D-K-07` **An unanswered A1 is re-announced, not reminded.** `_refresh_if_old` withdraws an A1 ask at its own ttl and
+the graph asks again with re-validated evidence, so the channel gets a withdrawal reply and a fresh notice roughly every
+`approval_ttl_minutes`. That is correct - it is a new question about numbers that were checked again - and it means
+`remind_after_minutes` mostly serves A2-A4, which do not expire. A withdrawal replies in the ask's thread and carries no
+link, because there is nothing to go and do.
+
+`D-K-08` **Step 10 verifies the token before storing it.** It used to store a bot token unverified: `cli.py` builds
+`live_probes` with no Slack arguments and the poster was only wired when they were passed, so `slack_post` was always
+`None` in a real run and the validator never ran. The poster now takes the token and channel as arguments, the way
+`mcp_caller` takes the key (`D-I9-07` is the same shape of bug), and the step asks for the **channel id**, not the name:
+`#approvals` can be renamed or repointed, `C0123ABCD` cannot. The bot token stays out of the code that formats messages
+- `broker.optional` hands it over and registers the value with the redactor in the same move.
+
+`D-K-09` **Notices have posted to a real channel; the live-mode gap that is left is not about notices.** Proving this
+took two runs, because "it works" is two separate claims. Through the real `SlackSink`: an ask, a reminder and a
+withdrawal, all sent first try, with both replies resolving `thread_ref` to the ask's real `ts` - that covers the token,
+the channel id, threading and the wording in a real client, none of which a fake can tell you about. Through a real
+`Runner.tick` on the fake world: six A1 gates opened and eight notices went out, two alerts and one per gate, `sent 8,
+failed 0` - that covers the join from *a gate opens* to *a message appears*, which is the feature. What remains is a
+notice raised by `guardian run` against live Flagsmith, and that is a question about the monitor and the model rather
+than about notices, so it belongs to the live-mode smoke already open for the web UI, not to K.
+
+## D-L — setup for someone else's machine, and one command that starts everything
+
+`D-L-01` **No default target repository.** `target_repo_path` defaulted to `fixtures/demo_app`, which is not a
+repository at all: it is a template folder inside this project, so `git rev-parse --show-toplevel` on it answers with
+*this* project and step 7's validator rejects it. The first Enter was therefore always wrong, and would have been worse
+if it had passed - a cleanup pointed at the outer repository means a model editing the guardian itself. The default is
+now empty and the prompt shows a built example path for the platform instead. A hint teaches the shape; a default
+answers for the person.
+
+`D-L-02` **The web login had no setup step, because its secrets were not registered.** `SECRET_NAMES` never listed
+`GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` or `GUARDIAN_SESSION_SECRET`, and `SecretStore.set` refuses a
+name it does not know - so no step could have stored them even if one had existed. J5 shipped a login whose only route
+in was editing `.env` by hand after reading the source. All three are registered now, with a `github-login` group and a
+step that generates the session secret rather than asking for it, the same reasoning as the approval secret: a person
+typing 32 random characters types a weak one. Nothing is verified by calling GitHub, because an OAuth app cannot be
+checked without a browser round trip through a real redirect; `guardian run` says on startup whether login came up.
+
+`D-L-03` **`allowed_environments` is drafted from the environment the operator picked.** It was the one policy value a
+clone could not discover: a new install inherited `[119158]`, one environment in one person's Flagsmith organisation, and
+the gateway then refused every write without that being the stated reason. Step 9 now drafts it alongside the metrics,
+holding the sandbox environment only - a target environment stays a hand edit, because widening where a write may land
+is not a thing setup should do quietly.
+
+`D-L-04` **`guardian run` turns on what is configured; it does not wait to be told.** GitHub login needed
+`--auth github`, so an operator who had set up a login got a UI without one and no indication why. Login is now on
+whenever the three values are present and a repository is known. Doing this silently is sound in one direction only:
+turning login on *narrows* who may approve - from anyone reaching the port to owners and admins of the repository - so
+it can never widen access by surprise. `--auth github` still demands it and refuses to start when it cannot work,
+because someone who asked for a login must never be handed an open UI, and `--no-auth` is the way back. A half-configured
+login reports which value is missing, by name, and starts without it, the same way a broken notifier does (`D-K-06`).
+
+`D-L-05` **The demo profile offers Slack and the login.** It used to skip steps 2 to 10 wholesale, so the one install a
+newcomer tries first was the one that could never tell them a gate had opened. Notices need no Flagsmith or GitHub
+credential, and the fake world opens real gates: a real `Runner.tick` on it posted eight notices to a real channel
+(`D-K-09`). The same holds for the login, since the UI is the same UI.
+
+`D-L-06` **Setup prints a relative path for the secret store, and asks nothing it can answer itself.** `SecretStore.set`
+reported an absolute path, so every transcript of a setup run carried the operator's home directory; it now reports the
+path relative to where they are standing. Step 9 also stopped prompting for a primary metric when an experiment has only
+one - rich rendered the same string as both the only choice and the default, which reads as a question with no answer.
+
+
+`D-L-07` **`guardian.yaml` is not tracked.** It is per-install config - one organisation and project id, one environment
+id, one Slack channel id, one local repository path - and tracking it meant a clone started holding somebody else's
+install with nothing to say so, which is the same class of problem as `D-L-03` but across every field at once. It is
+gitignored now, along with `policy.draft.yaml`. This is safe because `load()` has always worked with no file present
+(its own docstring says so, and the whole suite passed with the file absent), and `guardian setup` writes one. What
+stays tracked is `policy.yaml`, because thresholds are *approved* values that belong in review - a clone edits the live
+half of it or drafts a replacement with `--only metrics`.
+
+`D-L-08` **Setup collects credentials and the configuration to use them. It does not survey experiments.** Step 9 walked
+every experiment in the environment and asked, per metric, for a kind and a criticality - on a real project that is
+dozens of questions about the operator's own data, in the middle of what they ran to store a token. It is also the one
+step nothing downstream waits on: `policy.yaml` already answers for the experiments it knows, and an experiment with no
+entry reports `no_primary_metric` in `guardian verdicts` rather than failing quietly, so the cost of not asking is
+visible in the place that would make someone ask. It is out of the default run and stays as `--only metrics`, and the
+summary says it was not asked so that a step vanishing does not read as a bug. The one thing it owned that is *not* a
+survey - `allowed_environments` (`D-L-03`) - moved to step 3, where the environment is chosen, so a clone still gets it.
+Both steps now write through `_merge_policy_draft`, which extends `policy.draft.yaml` rather than replacing it.
+
+## D-N — the mean metric family in the calculation engine
+
+`D-N-01` **Two families, one ladder.** Flagsmith declares four aggregations (`count`, `sum`, `mean`,
+`occurrence`); the engine judged only `occurrence`. The gap was never a missing mean - every metric's value
+is already `sum/n` - it was that three pieces of arithmetic assumed that value is a *proportion*:
+`wilson_lower` raises `math domain error` once `sum/n > 1`, `min_conversions_occurrence` compares a summed
+quantity against 5 "conversions" and so passes trivially, and `abs_ceiling` was validated into (0,1) so a
+250 ms ceiling could not be written. So `count`/`sum`/`mean` become ONE new family, `mean`, which differs
+from `proportion` only in those three places. Every gate, threshold and verdict is shared: a family is a
+reading of the numbers, not a second set of rules.
+
+`D-N-02` **A computed inference is normal, not Student's t.** The ladder runs on `lift`, `ci_low`, `ci_high`
+and `chance_to_win`, which Flagsmith computes. Whether it populates them for a mean metric was UNVERIFIED when
+this was built - **now SETTLED, it does** (`D-N-08`). Since `sum_squares`
+is already in the payload, `guardian/aggregates.py` can form the same four numbers itself. It uses the
+log-ratio form the recorded occurrence payload shows (`r = value_arm / value_control`, `se_lift = r * se_log`,
+`P = Phi(lift / se_lift)`) so that the approved thresholds keep their meaning across both families, and the
+normal CDF rather than t: there is no scipy, and the ladder refuses any arm under 50 identities, where z and
+t differ by under 3%. Revisit if `min_identities_per_variation` ever drops below ~30.
+
+`D-N-03` **Everything new is off by default.** `supported_aggregations` defaults to `("occurrence",)` and
+`allow_computed_inference` to false, so merging this changes no verdict anywhere. Widening the repo's
+`policy.yaml` is a separate, human decision - the same rule every other threshold here follows. The mean
+scenarios carry their own `policy_overrides`, which is also the proof that the default is inert.
+
+`D-N-04` **A number Flagsmith sent is never replaced by one we computed.** A complete inference block always
+wins, opt-in or not; ours is a fallback for its absence, not a second opinion. Each row records
+`inference_source` (`flagsmith` | `guardian`), `guardian verdicts` prints `[computed by guardian]`, and the
+verdict carries an info reason `inference_computed`. With the opt-in off, a mean metric lacking an inference
+reports `computed_inference_disabled` naming the policy key, then blocks as before. Computing for an
+*occurrence* metric is deliberately out of scope: it already works, and it would move live verdicts.
+
+`D-N-05` **The mean scenarios are `M15..M19`, not `E15..E19`.** `sources/fixture.py` globs `E*.json` and
+serves each as a live experiment, so the E set *is* the demo world that the monitor tests, the soak and
+S1..S14 run over. Adding to it moved pinned counts in `test_sources` and nine `test_monitor` assertions for
+no gain - under the shipped policy every mean fixture reads DATA_UNTRUSTED anyway. The verdict table reads
+both sets (`verdicts.dummy_files`); the fixture source still serves only the demo world.
+
+`D-N-06` **`ceiling_unit` instead of a third `kind`.** A mean ceiling is in the metric's own units, so the
+(0,1) validation cannot simply be dropped - that check is what catches `60` typed for `0.60`. `ceiling_unit:
+rate | absolute` is orthogonal to `kind` (which still decides *whether* a ceiling is active) and costs one
+line of validation. A `rate` ceiling on a mean metric is refused at evaluation time with
+`ceiling_unit_mismatch` rather than compared: 0.60 against a 180 ms latency breaches instantly, and a
+control-side breach is SYSTEMIC_FAILURE, which outranks everything below it.
+
+`D-N-07` **`mean_z` is 1.959963985, the exact two-sided 95% quantile, not 1.96.** Solved out of live
+experiment 1542: dividing each reported interval half-width by the standard error our own formula produces
+gives z = 1.959963985 to nine places for *both* arms, which is `NormalDist().inv_cdf(0.975)`. With 1.96 a
+computed interval is out by ~1e-6; with the exact quantile it matches Flagsmith's to 1e-11. Small either way,
+but a number the row attributes to a Flagsmith-equivalent calculation should not carry our rounding.
+`wilson_z` stays 1.96: it is an approved threshold on a different interval, and moving it would move verdicts.
+
+`D-N-08` **SETTLED live: Flagsmith reports a full inference for a mean metric, and our own arithmetic
+reproduces it.** Live experiment 1542 ("lesson loading", project 56888 Development) carries metric 1613
+`lesson_load_ms`, `aggregation: mean`, `direction: down`, three arms, n = 77/77/74. Recorded in
+`fixtures/real/call_get_experiment{,_results,_exposures}_1542.json` and asserted by
+`tests/fixtures/test_mean_live.py`. What it establishes, none of it previously verified:
+
+* `lift`, `ci_low`, `ci_high` and `chance_to_win` are all present for both treatment arms, so the computed
+  path is a fallback for an absence we have not actually seen - not the normal case.
+* `sum_squares` is a genuine second moment (212,948,038 against a sum of 123,820), unlike occurrence where
+  `sum_squares == sum` because a 0/1 value squared is itself.
+* `metric_value` is `sum/n` (1608.05 ms), `lift` is relative, the interval is symmetric about the lift, and
+  `chance_to_win` is in the metric's GOOD direction - the faster arm has 1.0, the slower 0.0328. The same
+  four conventions the occurrence ladder was calibrated on, which is what makes one ladder legitimate for
+  both families.
+* **Our inference reproduces theirs**: lift and win probability to floating point (5e-17 and 0.0), interval
+  to 1e-11. Stripping Flagsmith's inference and recomputing from the moments gives the same verdict and the
+  same harmful arm.
+
+End to end on that experiment: stale on arrival (as_of 69 minutes old, past `max_results_age_minutes`), so
+`guardian refresh 1542` recomputed it (202, nothing served changed), and the ladder then read
+**HARMFUL_VARIANT -> create_rollback_proposal**, harmful arm `Variant_2` - the arm 8% slower than control
+with `chance_to_win` 0.0328, under the 0.05 harm bar. `Variant_1` is 26% faster with `chance_to_win` 1.0, but
+harm outranks a winner, which is the ladder working. Under the shipped policy the same evidence reads
+DATA_UNTRUSTED / `unsupported_aggregation`, which is `D-N-03` demonstrated on live data rather than argued.
+
+Not done: no rollback was proposed or approved against 1542 - the run stopped at the verdict, and
+`policy.yaml` was widened in memory only, so the repo's approved policy still judges occurrence alone.
+
+`D-N-09` **`mean` APPROVED in policy.yaml for metric 1613, and verified through the normal runner.**
+After `D-N-08` settled the arithmetic against live experiment 1542, the user approved widening the
+approved policy: `supported_aggregations: [occurrence, mean]`, `metrics."1613": {kind: standard,
+criticality: standard}`, `primary_metric_map."1542": "1613"`. `allow_computed_inference` stays **false** -
+Flagsmith reports an inference for 1613, so nothing needs the computed path, and leaving it off keeps every
+number on these rows Flagsmith's own.
+
+1613 is deliberately `standard` rather than `failure_rate`: a ceiling would need `ceiling_unit: absolute`
+and a number in milliseconds, and no live run has shown what an acceptable lesson load time is. Control is
+at 1608 ms and the arms at 1186 and 1737, so any ceiling guessed now would decide the verdict by itself -
+and a control-side breach is SYSTEMIC_FAILURE, which would mask the real harm on Variant_2.
+`min_sum_mean` is left at 0, so the mean family's volume floor is effectively off; 1542's sums are five
+digits so nothing is gated by it, but a real floor is still an unmade decision.
+
+Then the whole path, not just the ladder: preflight OK (policy v2 loads with the new keys,
+`allowed_environments [121707]` covers this install), `guardian refresh 1542`, and one
+`guardian watch --cycles 1` over live Flagsmith with `RESULTS_SOURCE=mcp`, `GUARDIAN_MODE=dry_run`.
+It evaluated all three live experiments and created **`prop_8ba080439f02`, kind ROLLBACK, HARMFUL_VARIANT,
+1542** - the first proposal this system has ever produced from a mean-aggregation metric. Soak check over
+that cycle: 13 reads, no write, no duplicate, audit chain intact.
+
+**The safe state is `Variant_1`, not control.** `stats.evaluate` picks the best non-harmful arm that clears
+`winner_min_win_probability` on every harmed metric, and Variant_1 is 26% faster than control with
+`chance_to_win` 1.0, so rolling back to control would be worse than moving to it. The two-step plan reads:
+(1) contain - set the experiment rollout to 0% (reversible), (2) end the experiment and serve Variant_1
+(option 38451) to everyone (irreversible). A2/A3 wording calls that a rollback, which it is in the sense
+that matters - it removes the harmful arm - but the arm it lands on is a variation.
+
+Dry-run approval through the same ApprovalDecision JSON a person produces (no bypass): both steps logged
+`PLANNED` with `dry_run=1`, `DRY_RUN_PREVIEW` in the audit trail, chain intact. Flagsmith re-read afterwards
+is byte-identical to the recorded `from_state` - still `running`, `rollout_percentage` 100, split 33/33,
+`rollout_decision` null. The guarantee is structural, not conventional: `gateway/core.py` returns
+`WriteResult("DRY_RUN", ...)` before it ever reaches `self.backends[...].call(...)`.
+
+Not done: the proposal stands APPROVED in dry run and was never executed live, so experiment 1542 is
+untouched and still serving three arms.
+
+`D-N-10` **Three tests had to be rewritten when `mean` was approved, which is the point of having them.**
+`test_the_default_policy_judges_occurrence_only`, `test_a_mean_metric_is_refused_until_policy_names_its_aggregation`
+and `test_the_shipped_policy_refuses_it` all asserted "off by default" by reading policy.yaml, so approving
+`mean` contradicted them. They were conflating two different facts. Now: the **library** default is asserted
+on `pol.Policy()` (what a fresh install gets, and still occurrence-only), the **gate** is asserted against an
+explicitly occurrence-only policy, and the **approved** values get their own test naming 1613 and 1542 so
+they cannot come or go unnoticed. `test_mean_live.py` additionally asserts that the committed policy.yaml,
+with no in-memory override, reproduces the verdict the live monitor cycle produced - the configuration in
+the repo is now the configuration that was tested.
+
+`D-LAB-01` **Five experiments, one per rung, rather than five experiments that each look realistic.**
+The guardian's ladder has five reachable outcomes and nothing in the project had ever driven all of them
+from live data: `WINNER` and `SEVERE_HARM` came from recorded payloads of two different experiments in a
+project that no longer exists, and `SYSTEMIC_FAILURE` had only ever been produced by *mutating* a policy
+in a test (`test_a_production_realistic_ceiling_would_mask_the_harm_on_demo_traffic`). The lab assigns one
+flag per verdict and tunes the traffic, not the thresholds, so `policy.yaml` is the shipped file in every
+one of the five. `tests/fixtures/test_lab_verdicts.py` asserts the five verdicts are all different, which
+is the property that would silently rot.
+
+`D-LAB-02` **`support_ticket_opened` carries the only ceiling in the lab, and it is set BELOW control's
+own bound.** That is the opposite of metric 381, whose ceiling has to sit strictly between control and the
+bad variant (`test_the_381_ceiling_sits_in_the_window_that_keeps_the_harm_visible`) or the harm verdict is
+masked. Here the masking IS the demonstration: control at 0.2279 with a Wilson bound of 0.2060 against a
+realistic 0.05 ceiling produces `SYSTEMIC_FAILURE`, `notify_only`, HIGH and an alert — and the variant is
+*slightly better* than control, which changes nothing, because the ceiling check sits above harm and
+winner on the ladder. `D-I5-02` described this trap in prose; the lab makes it observable.
+
+`D-LAB-03` **Experiment 1728 is deliberately absent from `primary_metric_map`, and a test asserts the
+absence.** It declares two goal metrics, and with more than one the ladder refuses to infer a primary
+(the single-metric inference added at `D-L-06` does not apply), so it reports `no_primary_metric` and can
+never reach WINNER whatever its numbers do. The alternative — engineering an A/A experiment — cannot be
+made reliable: under a true null the win probability is uniform, so ~10% of runs land outside
+(0.05, 0.95) however large the sample. Belt and braces: its two lifts are +3.4% and −0.5%, so it would
+read INCONCLUSIVE on the numbers too. `test_the_inconclusive_experiment_has_no_primary_metric_on_purpose`
+exists because the obvious "fix" for a missing map entry is to add one.
+
+`D-LAB-04` **The app's conversion calls were restructured so `keep_patterns` has something to protect.**
+`cleanup.yaml` says every `track_event(` line must survive a cleanup, but the app routed all of them
+through one `once(event, value)` helper — so the guard covered a single line in `flags.py` and none of the
+call sites. `app.py` now has `first_time(event)` for the per-session dedupe and a literal
+`flags.track_event(...)` at each conversion, and `sdk_calls` lists this app's real readers
+(`read_experiment_flag`, `read_flag`, `arm`, `outcome_table`, `serve`) instead of the two names
+`guardian setup` defaults to, which this app never called. A conversion metric outlives the experiment
+that measured it; the config now says so in a way the cleanup validator can enforce.
+
+`D-LAB-05` **One test file per experiment flag, with the arm logic pulled out of `app.py`.**
+`tests/test_app.py` held all 13 flags in one file, so a flag's references spanned ~400 lines and
+`locality_band` would have authorised an edit across the whole file — the opposite of what
+`window_lines: 15` is for. Each flag now occupies one block in `app.py`, one in
+`learnloop/experiments.py`, one in `knobs.py`, one line in `flags.py` and one file in `tests/`. The knob
+tests assert the *margin* each verdict needs (E2's worsening under 25%, E4's over it, E3's control above
+the ceiling), so a later tweak fails a named test instead of quietly moving a verdict.
+
+`D-LAB-06` **A simulator learner costs one identity request, not eleven.** `get_experiment_flag` is
+`get_identity_flags` plus `track_exposure_event`, so `flags.resolve_identity` + `flags.arm_of` send
+Flagsmith exactly what the SDK method sends, with the same four guards, while resolving the identity
+once. 3,000 learners took under two minutes at 16 workers; the per-call path would have been ~33,000
+requests. The two names are separate from `read_experiment_flag` on purpose: the app keeps the simple
+call, and `sdk_calls` still finds both.
+
+`D-LAB-07` **`cleanup.yaml`'s test command had two independent bugs, both only visible against a real
+cleanup worktree, never against the fixture/scenario suite.** `test: python -m pytest -q` failed every
+`guardian cleanup` baseline with `no_tests`:
+
+1. `python` on this machine resolves to the MSYS64 interpreter (no pytest/streamlit/flagsmith
+   installed), not the one `requirements.txt` was installed into. Fixed to `py`, the launcher this
+   app's own README/SETUP already use.
+2. Independently, the app's `pytest.ini` already sets `addopts = -ra -q`. A command that ALSO passes
+   `-q` stacks to `-qq`, and pytest 9.2.0 suppresses its final `N passed in Xs` summary line entirely
+   under `-qq` - exit code stays 0, but `guardian/cleanup.py:run_checks` parses exactly that summary
+   line to count tests, reads zero, and `baseline()` reports `no_tests` even though every test passed.
+   Fixed by dropping the redundant `-q`: `test: py -m pytest`.
+
+Both were verified against the live worktrees for all three already-started proposals
+(`pricing_layout`, `quiz_timer`, `lesson_loading`): `py -m pytest -q` → rc 0, `passed=0 ran=0` →
+`no_tests`; `py -m pytest` → rc 0, `passed=91 ran=91` → baseline passes. Fixed on `test-suite` and, as
+a committed follow-up commit on each affected `guardian/cleanup-*` branch (not a dirty edit - `
+generate_edits` hard-resets an unclean worktree to `base_sha` on its next run), inside each of the
+three already-created worktrees so "Retry cleanup" succeeds without recreating the jobs. No guardian
+code changed: this was entirely a target-repo configuration bug, the kind `cleanup.yaml`'s own header
+comment warns a `test` command is required and judged on.
+
+---
+
+## M — concurrent cleanups and the live `guardian run` chain (2026-11-29)
+
+`D-M-01` **Two cleanups that cross A3 at the same time produced two pull requests that each looked
+verified and were not, so A3 is now a queue per target repository.** `load_job` takes `base_sha =
+git.head_sha(target repo)` and the guardian never moves that HEAD, so every concurrent cleanup
+branches from the SAME commit; each baseline, verification, diff, diff-hash and residual-reference
+list therefore describes the pre-merge tree. "N tests passed" at A3 was evidence about branch + base,
+never about branch + base + the other cleanup, and once the first PR merged the second one's whole
+A3 evidence described a tree that no longer existed. This was not hypothetical: the archived live
+state of 2026-11-29 holds `prop_0c8fe736c875` (quiz_timer) at PR_RAISED and `prop_0da814332652`
+(pricing_layout) at PR_PENDING_APPROVAL with a third job at BASELINED, **all three on base
+`86820e2799`** — one PR open and a second A3 question already waiting on the same commit. New
+`guardian/cleanup_lane.py`: the first cleanup to reach A3 holds its repository's lane (states
+PR_PENDING_APPROVAL and PR_RAISED), and `request_a3` returns `pr_in_flight` for every other cleanup
+on that repository instead of asking. Nothing is auto-approved and nothing is merged by this; the
+lane only decides which cleanup is allowed to ask.
+
+`D-M-02` **The lane is taken when the first cleanup ASKS, not when it pushes.** Gating on PR_RAISED
+alone would let two A3 questions open in the same tick, and a person answering both in a row still
+gets two pull requests on one commit. PR_MERGED does **not** hold the lane: the code is in the base
+branch by then, so the next cleanup can honestly build on it while the flag deletion (A4) runs
+independently.
+
+`D-M-03` **A cleanup whose base has moved is thrown away and rebuilt, never approved.**
+`cleanup_lane.base_moved` compares the job's `base_sha` with the tip of the LOCAL base branch — what
+`load_job` would branch from if it started now, which is the only comparison that terminates;
+comparing against the remote would rebuild onto the same commit for ever on a checkout nobody has
+pulled. `request_a3` and `check_a3` both check it, because the diff hash cannot: neither the worktree
+nor its base pointer changes when main moves, so what a person approved still hashes the same while
+no longer being what gets merged. `rebuild_on_new_base` resets our own worktree to the new tip, clears
+`file_edits`, `verification_runs`, `pull_requests` and the job's artefacts, sets `base_sha` and job
+status `A2_OK`, and the existing graph regenerates the edits, re-runs the repository's own checks and
+asks A3 again with the new numbers. A base that has DIVERGED is left to `unrelated_base`, which
+refuses: rebuilding onto an unrelated line would be worse than either.
+
+`D-M-04` **`commit` can commit again after a rebuild.** The action log is append-only, so A2 step 102
+stays "done" for ever and a rebuilt job would have been offered as a pull request with no commit on
+its branch at all. Same shape as the existing worktree recreate (`D-I9-14`): its own `:again`
+idempotency key, logged and audited, taken only when the step reads SKIPPED **and** the worktree head
+is still `base_sha`.
+
+`D-M-05` **A pull request closed without merging stops holding the lane.** `check_merged` now records
+`pull_requests.status='CLOSED'` and `lane.holder` skips it. The proposal stays PR_RAISED, because
+reopening or redoing it is a person's call — but with the lane in place, leaving it held would have
+blocked every other cleanup on that repository for ever, a wedge the lane itself introduced.
+
+`D-M-06` **`guardian run --live` could not raise its first alert at all, so the runner asks for the
+recompute itself.** Results carry an `as_of` from the last recompute only, so on a real project every
+experiment reads `stale_results`, every verdict is DATA_UNTRUSTED (`D-I5-04`, `D-I8-09`) and the
+monitor cycles for ever over data it will not trust. `guardian refresh` fixed that when a person typed
+it; a service has to do it itself. New `refresh.recompute_port` (environment key resolved from the
+source, allow-list, production refusal, kill switch, audit row and `{}` body all unchanged) is built
+into the live runtime as `Runtime.recompute` and called by `Runner._recompute` before each cycle,
+under the new policy key `refresh_before_cycle` (default **true**; `false` is the way back to the
+hand-typed command). A recompute that fails is logged and the cycle still runs — the staleness gate is
+still there and will say DATA_UNTRUSTED.
+
+`D-M-07` **Preflight now demands the two things the live chain needed and never checked.** The coder's
+key: `build_coder` silently falls back to the SCRIPTED coder when `OPENROUTER_API_KEY` is absent, so a
+live run started green, a person approved A2, and the cleanup then stopped at `generate_edits` with
+`no_coder`. And the target repository: `load_job` answered "is it a git top level of its own, and is
+it clean" only after that same A2 approval. Both are local checks, so both belong at startup with
+everything else.
+
+`D-M-08` **The base a cleanup is judged against is the one ON THE REMOTE, not the one in the
+operator's checkout.** `D-M-03` compared `base_sha` with the local base branch, on the reasoning that
+this is what `load_job` reads and the only comparison that terminates. That was wrong, and it failed
+on the first real pair of experiments: a pull request is merged **on GitHub**, which does not move the
+checkout, so the local branch sits on the commit the cleanup was built on for ever. `experiment_lab`
+on 2026-11-29: local `main` stayed at `75db9d0875` while the remote went to `cdcb7e8121` carrying pull
+request 1's merge; `base_moved` therefore answered None, the quiz_timer cleanup was never rebuilt, and
+[pull request 2](https://github.com/dtw-code/experiment_lab/pull/2) opened against a base it had never
+been verified against and conflicted on `tests/test_flags_client.py` — the file both cleanups edited.
+The lane itself worked: quiz_timer's PR was raised 22 s after lesson_loading reached FLAG_DELETED, and
+`CLEANUP_REBUILT` and `CLEANUP_RECOMMITTED` each fired once, so serialisation and the rebuild machinery
+were sound. Only the question they asked was the wrong one.
+
+`cleanup_lane.remote_tip` now fetches the base branch into `refs/guardian/base-<branch>` — guardian's
+own ref namespace, so no branch of the operator's is touched and they never have to pull — and
+`base_moved` prefers it, falling back to the local branch when there is no remote to ask. It still
+terminates: a rebuild resets onto the commit returned and records it as the new `base_sha`, so the
+next call compares that commit with itself. A remote that is BEHIND a local branch with unpushed
+commits is not a move, because the old base must be an ancestor of the candidate.
+
+`D-M-09` **`unrelated_base` had to learn the same thing, and exactly that much.** A cleanup rebuilt
+onto the remote tip is deliberately AHEAD of the operator's local branch, which judged against the
+local ref alone reads as "built on a commit that is not on main" — so the rebuild that had just made
+the job correct would have wedged it. The fetched remote ref is now accepted as the base too. Being
+ahead of the base is **not** in itself enough: a cleanup branched from someone's working branch is
+ahead of main as well, and that is the case this gate exists to refuse
+(`test_a_cleanup_branched_off_an_unrelated_branch_is_refused` pins it). What makes the rebuilt one
+acceptable is that its commit is ON the remote's base branch. The rule is therefore strictly one
+acceptance wider than before, so nothing that passed this gate before can fail it now.
+
+`D-M-10` **`keep_patterns` protected prose, which made a file impossible to remove.** `cleanup.validate`
+compared the multiset of every line CONTAINING a keep pattern, across the whole file, with no notion of
+code versus comment. `experiment_lab`'s `tests/test_exp_pricing_layout.py` says in its own docstring that
+`cleanup.yaml` protects every `track_event(` line — and that sentence alone made the file undeletable,
+because removing the file removes the line. The file exists only for that experiment, so the pricing_layout
+cleanup had no legal move: three attempts, all `keep_pattern_changed`, then CLEANUP_FAILED. It is a per-file
+lottery — quiz_timer passed because its docstring happens not to mention the pattern. `cleanup.code_only`
+now blanks comments and string literals (same length, same columns, Python only; anything else and anything
+that will not tokenize is returned untouched, so their behaviour is exactly as before) and
+`keep_pattern_lines` matches against that. The guard is unchanged where it matters: a call's name and
+bracket are code, and all six `flags.track_event(` calls in `app.py` are still protected, while the prose
+line in the same file no longer is.
+
+`D-M-11` **A red test suite is feedback, not the end of the cleanup.** `generate_edits` retried three times
+and fed the validator's problems back to the model; `verify` had no loop at all, so a single failing test
+went straight to `fail()`. That is the wrong shape for this job: removing a flag invalidates assumptions in
+shared tests that never name the flag, and the information needed to fix it — the exact test id — was
+already sitting in `after["test"]["failed"]` and was never shown to anyone but the operator. `experiment_lab`'s
+lesson_loading died this way on `tests/test_sim.py::test_a_learner_not_enrolled_produces_no_exposure_and_no_events`,
+which asserts no events when nobody is enrolled and broke because `lesson_load_ms` is a product metric that
+correctly outlives the flag. The test sat at lines 57-60 and the flag's own band in that file was 56-98, so
+the fix was **legal and in reach** — the model simply got one shot. The repository's own checks now run
+inside the existing attempt budget: green ends it, red becomes `feedback` naming the failing tests and the
+worktree is reset for another go. Nothing is loosened — the validator still runs first every time, `cl.compare`
+is still the judge, and the budget is the same three attempts.
+
+Two things that had to hold while doing it. The worktree is **not** reset after the LAST attempt, because the
+alert tells the operator it is kept for them to look at and a reset would wipe the one thing they were pointed
+at (`test_s11_red_tests_offer_no_pr_and_keep_the_worktree` pins it). And the checks do not run twice on the
+normal path: `generate_edits` records the run through the shared `_record_verification` and sets `CHECKED`,
+and `verify` returns early on that status rather than running the suite again. `verify` still fails closed —
+the status is only ever set after `cl.compare` came back empty, and a rebuild (`D-M-03`) clears it along with
+the stored runs.
+
+`D-M-12` **A failing test says whether a cleanup is even allowed to fix it.** A file with no reference to the
+flag is untouchable by rule, so a model told only "this test fails" can spend every remaining attempt trying
+to edit something it may not, and an operator cannot tell a cleanup's bug from their own. `_reach_hints` adds
+one line per failing test, in the model's feedback and in the final failure message, saying whether that file
+mentions the flag at all.
