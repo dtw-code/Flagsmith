@@ -280,7 +280,7 @@ def test_a_live_write_to_production_is_refused_by_the_gateway_and_the_backend(tm
     from guardian.gateway import Refused
     server = FakeFlagsmith()
     rt, conn = _runtime(tmp_path, server)
-    rt.gateway.env_keys["PHdJeihFuN7pb3DwibkJof"] = 119157           # Production's key, as discovery would register it
+    rt.gateway.env_keys["PRODFAKE00000000000000"] = 119157           # Production's key, as discovery would register it
     plan = [{"n": 1, "backend": "mgmt", "tool": "experiment_complete", "reversible": False,
              "description": "end it", "args": {"environment_id": 119157, "experiment_id": 1,
                                                "body": {"rollout_decision": "control"}}}]

@@ -640,7 +640,7 @@ def test_a_server_side_key_is_rejected_for_the_identity_probe():
     assert "SERVER-side" in detail and "client-side" in detail.lower()
     assert probed == [], "it must be rejected on shape, before any call is made"
 
-    ok, detail = V.client_env_key(probe, "PHdJeihFuN7pb3DwibkJof")   # 22 chars, no prefix
+    ok, detail = V.client_env_key(probe, "PRODFAKE00000000000000")   # 22 chars, no prefix
     assert ok is True and "7 flag" in detail
 
 

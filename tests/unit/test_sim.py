@@ -13,7 +13,7 @@ import pytest
 from guardian.sim.traffic import (CONVERSION_FLOOR, SimError, TrafficSimulator, arm_of,
                                   render_metrics)
 
-CLIENT = "PHdJeihFuN7pb3DwibkJof"          # 22 chars, no prefix: a client-side key
+CLIENT = "PRODFAKE00000000000000"          # 22 chars, no prefix: a client-side key
 FEATURE = "instant_refund"
 EVENT = "refund_requested"
 

@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from guardian.gateway import toolpolicy as tp
 load_dotenv()
 KEY = os.environ["FLAGSMITH_API_KEY"]; URL = os.environ["FLAGSMITH_MCP_URL"]
-PROD_MARKERS = ("119157", "PHdJeihFuN7pb3DwibkJof")
+PROD_MARKERS = ("119157", "PRODFAKE00000000000000")
 EXTRA_WRITES = {"create_feature", "create_feature_multivariate_option", "create_metric", "create_experiment", "update_feature"}
 
 async def main(name, args, out):
