@@ -36,17 +36,27 @@ Every action that changes the outside world needs an approval token that is cryp
 to the exact plan and the exact evidence you were shown. If the numbers move while you're thinking,
 your approval stops being valid and you get asked again.
 
-## It has actually been run for real, once
+## It has actually been run for real
 
-Not a demo of a demo. On a real Flagsmith project and a real GitHub repository:
+Not a demo of a demo. Three experiments have gone the whole way — verdict, approval, traffic shift,
+model-written cleanup, a real pull request merged by a person, and the flag deleted — on a real
+Flagsmith project and a real GitHub repository. The first one, in detail:
 
 - **A real experiment really ended.** Experiment 661, `payment_failure_guard`, a harmful variant. Ended live via the Flagsmith Management API; 20 of 20 probed users were then served `control`.
 - **A model wrote the cleanup, code policed it.** `app.py`, +7 −89 lines: the dead branch and the flag read gone, the conversion tracking kept, lint and build green.
 - **A real pull request** — [dtw-code/Flagsmith_dummy#1](https://github.com/dtw-code/Flagsmith_dummy/pull/1) — opened only after approval, and **merged by a human**. This codebase has no merge call in it.
 - **The flag was really deleted**, after the merge, behind a typed confirmation, and confirmed gone by re-listing the project's features.
 
-That run is what found most of the bugs worth finding — ten of them, each written down in
-[docs/dev/DECISIONS.md](docs/dev/DECISIONS.md).
+Then two more pairs of live experiments, run concurrently, because two cleanups racing each other is
+where this gets genuinely hard. `lesson_loading` and `quiz_timer` each reached a deleted flag. Two
+others failed and are worth reading about more than the successes: one hit a protection rule that had
+no legal move left, and one produced a correct diff that broke a neighbouring test and never got a
+second attempt. Both are written up, neither is papered over.
+
+Running it for real is what found the bugs worth finding — the concurrency problem among them, where
+two pull requests each showed a person "tests passed" about a tree that no longer existed. Every one
+is recorded in [docs/dev/DECISIONS.md](docs/dev/DECISIONS.md), with the live evidence in
+[docs/dev/checkpoints/](docs/dev/checkpoints/).
 
 ---
 
@@ -115,17 +125,29 @@ serves the web UI where you answer. It stops at every gate and waits for a human
 time; a crash mid-step is safe — run the same command again and it continues without repeating a
 write.
 
-On startup it prints one line each for the mode, the login and the notifier, so a wrong token shows
-up immediately instead of as silence three hours later:
+Before it starts anything it prints a preflight — the mode, the target, every check it ran, and one
+line each for the login and the Slack notifier. A wrong token shows up here rather than as silence
+three hours later. It looks like this (your ids, repo and checks will differ):
 
 ```
 mode    LIVE   <-- approvals WRITE to the real service
-source  mcp    target: project 56888, environment 121707 (Development)
-login   GitHub login on: owners and admins of dtw-code/your-repo
-notices ready: slack #C0123ABCD
-web UI  http://127.0.0.1:8765/
+source  mcp   target: Flagsmith project 56888, repo C:/code/my-app
+kill switch: off
+  [ok] policy: policy.yaml v2 loaded, no unknown keys
+  [ok] mode: LIVE: approvals write to the real service
+  [ok] environments: allowed_environments [121707] covers this install's environment(s) [121707]
+  [ok] recompute: results are recomputed before each cycle
+  [ok] target repo: my-app on branch main
+  [ok] github: REAL: pull requests are opened on github.com/you/my-app
+  [ok] credentials: present: APPROVAL_HMAC_SECRET, FLAGSMITH_API_KEY, ...
+login   GitHub: only owners/admins of you/my-app  (configured, so on by default)
+notices ready: posting ask, alert, reminder to C0123ABCD
+web UI  http://127.0.0.1:8765/   (localhost only)
 runner  started. Ctrl-C to stop. It never approves anything: it stops at every gate and waits for you.
 ```
+
+If any check says `FAIL`, the UI still comes up so you can read the failures, but the runner does not
+start.
 
 Drop `--live` and it runs the same way against the fixture world. That's the safe way to learn the UI.
 
@@ -139,6 +161,44 @@ So before you point this at a repo, paste the prompt in
 **[docs/TEST_READINESS_PROMPT.md](docs/TEST_READINESS_PROMPT.md)** into any coding agent (Claude Code,
 Cursor, Copilot — whatever you use), pointed at that repo, and merge the test suite it writes. It's a
 one-off per repository, not per cleanup. More copy-paste prompts are in [docs/PROMPTS.md](docs/PROMPTS.md).
+
+---
+
+## A ready-made target: `experiment_lab`
+
+Don't have a repository with live experiments handy? This one ships with a small one, **LearnLoop** —
+a Streamlit app vendored in as the **[`experiment_lab`](https://github.com/dtw-code/experiment_lab)**
+submodule, pinned at a commit known to be clean. It exists for exactly one reason: to be something
+Experiment Guardian can point at and cleanly run its whole lifecycle against, end to end, with nothing
+to configure by hand.
+
+```powershell
+git submodule update --init --recursive
+```
+
+It carries five flags, each wired to a different experiment that is built to land on a different
+verdict — a winner, a harmful variant, a systemic failure, a severe-harm mean metric, and an
+inconclusive two-metric case. Each flag's code is a **self-contained block**: the flag's name never
+appears outside its own block, so `guardian cleanup`'s locality check can delete a block (and the
+import or constant that only it uses) without the edit reaching into a neighbour's code — the thing a
+real cleanup pack has to get right. It already has a committed `cleanup.yaml` and a real test suite
+that fails when the flag's own behaviour breaks, so it needs no trip through
+[`TEST_READINESS_PROMPT.md`](docs/TEST_READINESS_PROMPT.md) first.
+
+To generate the traffic that gives those experiments a verdict:
+
+```powershell
+cd experiment_lab
+py -m learnloop.sim --users 3000
+```
+
+Results land in the warehouse a few minutes later; refresh them with `guardian refresh <id>` or in
+the Flagsmith console. If the flags, metrics or experiments themselves ever need recreating — after a
+reset, or to run the lab against your own Flagsmith project — see
+**[experiment_lab/SETUP.md](experiment_lab/SETUP.md)** for the exact, idempotent recipe
+(`spikes/seed_lab.py --apply --start`), and
+**[docs/PROMPTS.md](docs/PROMPTS.md#4-create-the-flags-metrics-and-experiments-for-a-demo-app)** for
+a copy-paste prompt that does the same for a target repository of your own.
 
 ---
 
@@ -266,11 +326,13 @@ Stated plainly, because a limit nobody wrote down is a limit somebody will meet.
 
 - **Slack can tell you a gate is open; it can never answer one.** There's no inbound route at all, so "nothing is auto-approved" holds by construction rather than by a check.
 - **The web UI's GitHub login has never met github.com.** The OAuth flow is tested against a fake GitHub API only. The first real login is, as far as this repo knows, untested.
+- **The concurrency fix itself hasn't had a live run yet.** One pull request per repository at a time, and rebuilding a cleanup when its base moves, are covered by the suites against a real git repository and a fake GitHub. They have not yet been through a live `guardian run` on a second concurrent cleanup.
+- **A cleanup gets one attempt at a diff.** If its edit is correct but breaks a neighbouring test, the run fails rather than trying again — which is what happened to one of the live cleanups above.
 - **A cleanup can turn passing tests into *skipped* ones and still read green.** The comparison looks for new failures and for "no tests at all", so coverage loss is invisible to it. It is stated in the pull request body and it blocks nothing — the call is yours.
 - **Only a Python cleanup pack exists.** Other languages aren't built.
 - **One project, one environment.** Everything is scoped to the single Development environment you configure.
 - **Some `policy.yaml` numbers ship demo-calibrated** (a 0.60 metric ceiling, `min_runtime_hours: 0`). They're commented as such. Put real numbers in before real traffic.
-- **The flag the live run used is gone** — it was deleted, which was the point. Reproducing that end-to-end run needs a fresh experiment created in the Flagsmith UI; [docs/RUNBOOK.md](docs/RUNBOOK.md) says how.
+- **The flags the live runs used are gone** — they were deleted, which was the point. Reproducing an end-to-end run needs a fresh experiment created in the Flagsmith UI; [docs/RUNBOOK.md](docs/RUNBOOK.md) says how. The agent never creates experiments.
 
 ---
 
@@ -284,6 +346,7 @@ Stated plainly, because a limit nobody wrote down is a limit somebody will meet.
 | **[docs/PROMPTS.md](docs/PROMPTS.md)** | Copy-paste prompts to make this easier: getting a repo cleanup-ready, filling in `policy.yaml`, debugging a run. |
 | **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | How it's built and where to change it: layers, the single gateway all writes pass through, the decision ladder, durability, known gaps. |
 | **[docs/dev/](docs/dev/)** | The build history — design decisions and their reasons, what the live API calls really returned, and the per-milestone reports. Read this before re-litigating a decision. |
+| **[experiment_lab/](experiment_lab/)** | A submodule: a small, pre-wired demo app to point this at, covering all five verdicts. [SETUP.md](experiment_lab/SETUP.md) has the recipe to (re)create its flags, metrics and experiments. |
 
 Python 3.13, LangGraph, SQLite, Starlette. ~13,800 lines in `guardian/`, ~800 tests. The policy lives
 in `policy.yaml`, which is strict: an unknown key is an error, not a warning.
